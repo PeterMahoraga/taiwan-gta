@@ -77,6 +77,13 @@
 - 確認：截圖 `h1-deck-traffic`、`h2-deck-traffic`（新生高架上有車）、`h3-below`；
   `npm run test-traffic` PASS（15 台在高架上、11 台開上匝道、84% 在動）
 
+### 線上版
+- 已部署到 petermahoraga.github.io/taiwan-gta/（GitHub Actions 部署成功）。用雲端瀏覽器開線上版，`data/island/index.json` 讀得到
+- 雲端瀏覽器沒有 WebGL，遊戲畫面在那裡開不起來，所以**線上版的遊戲畫面未截圖**。上面的截圖都是同一份程式碼在本機建置（`npm run build` + `npm run preview`）截的
+- 這次順便改了載入畫面：會顯示正在載入哪一步；瀏覽器不能用 WebGL 時，會直接寫出原因和要開的設定，不會一直停在「載入北科大周邊…」
+- 部署後在本機同版重截：`f-1-spawn-pistol`（出生點，手槍 17/17）、`f-2-map`（M 地圖，圖例有「捷運與輕軌 17 條線」）、
+  `f-3-taichung`（左下角「臺中・最近 建國路 21 m」、小地圖有街道）、`f-4-kaohsiung`（自強三路，85 大樓 0.1 km）、`f-5-cck`（清泉崗停機坪 5 架戰鬥機）
+
 ### 第十一輪的測試
 - `npm run build`：成功
 - `npm test`：43 PASS / 0 FAIL
