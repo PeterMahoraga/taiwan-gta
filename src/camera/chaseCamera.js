@@ -56,7 +56,8 @@ export class ChaseCamera {
       if (this.arm === undefined || free < this.arm) this.arm = free;
       else this.arm += (free - this.arm) * Math.min(1, dt * 3);
       cam.position.copy(target).addScaledVector(dir, this.arm);
-      if (cam.position.y < 0.55) cam.position.y = 0.55;
+      const gy = this.groundAt ? this.groundAt(cam.position.x, cam.position.z) : 0;
+      if (cam.position.y < gy + 0.55) cam.position.y = gy + 0.55;
       cam.lookAt(target);
       return { target, hit };
     }

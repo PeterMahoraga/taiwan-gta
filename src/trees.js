@@ -78,7 +78,9 @@ function hash2(i, j, k){ let h = (i * 374761393 + j * 668265263 + k * 2147483647
 // the ground is above the city floor and not a cliff. Full trees near the
 // centre, 20-triangle trees further out. Returns a Group, or null when there
 // is no hill here.
-export function hillForest(cx, cz, heightAt, quality = 'high'){
+// allow(x, z, h): chance 0..1 that a tree may stand here, or null for the
+// default (thin out toward the town by height)
+export function hillForest(cx, cz, heightAt, quality = 'high', allow = null){
   const F = TREES.forest, cell = F.cell, qf = F.quality[quality] ?? 1, R = F.radius * qf, RN = F.nearRadius * qf;
   const i0 = Math.floor((cx - R) / cell), i1 = Math.floor((cx + R) / cell);
   const j0 = Math.floor((cz - R) / cell), j1 = Math.floor((cz + R) / cell);
@@ -89,7 +91,9 @@ export function hillForest(cx, cz, heightAt, quality = 'high'){
     const d2 = (x - cx) ** 2 + (z - cz) ** 2;
     if (d2 > R * R) continue;
     const h = heightAt(x, z);
-    if (h < F.minH[0] || hash2(i, j, 7) > (h - F.minH[0]) / (F.minH[1] - F.minH[0])) continue; // thin out toward town
+    const a = allow ? allow(x, z, h) : null;
+    if (a === null) { if (h < F.minH[0] || hash2(i, j, 7) > (h - F.minH[0]) / (F.minH[1] - F.minH[0])) continue; } // thin out toward town
+    else if (hash2(i, j, 7) >= a) continue;
     const sl = Math.hypot(heightAt(x + 4, z) - heightAt(x - 4, z), heightAt(x, z + 4) - heightAt(x, z - 4)) / 8;
     if (sl > F.maxSlope) continue;
     // trees stand in the slope: sink the trunk base a little on the low side
@@ -108,7 +112,7 @@ export function hillForest(cx, cz, heightAt, quality = 'high'){
     for (let k = 0; k < n; k++) {
       const a = list[k * 6 + 3], b = list[k * 6 + 4], sc = (F.scale[0] + (F.scale[1] - F.scale[0]) * b) * list[k * 6 + 5];
       q.setFromAxisAngle(up, a * Math.PI * 2);
-      m.compose(v.set(list[k * 6], list[k * 6 + 1], list[k * 6 + 2]), q, s.set(sc * (0.9 + a * 0.2), sc, sc * (0.9 + b * 0.2)));
+      m.compose(v.set(list[k * 6] - cx, list[k * 6 + 1], list[k * 6 + 2] - cz), q, s.set(sc * (0.9 + a * 0.2), sc, sc * (0.9 + b * 0.2)));
       im.setMatrixAt(k, m);
       let t = (a * 7.31 + b * 3.17) % 1;
       im.setColorAt(k, leafColor(() => (t = (t * 9.73 + 0.37) % 1), c));
@@ -117,6 +121,7 @@ export function hillForest(cx, cz, heightAt, quality = 'high'){
     im.computeBoundingSphere();
     grp.add(im);
   }
+  grp.position.set(cx, 0, cz); // instances relative to the centre (small numbers far from the origin)
   grp.userData.count = (near.length + far.length) / 6;
   return grp;
 }

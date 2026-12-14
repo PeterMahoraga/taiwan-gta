@@ -65,7 +65,7 @@ world.step();
   }
   check(n > 100 && maxErr < 0.6, `physics heightfield vs height function: ${n} points on the hill, largest difference ${maxErr.toFixed(2)} m (8 m grid)`);
   const p = terrain.near.geometry.attributes.position; let meshErr = 0;
-  for (let k = 0; k < p.count; k += 97) { const h = heightAt(p.getX(k), p.getZ(k)); if (h > 0.05) meshErr = Math.max(meshErr, Math.abs(p.getY(k) - h)); }
+  for (let k = 0; k < p.count; k += 97) { const h = heightAt(p.getX(k) + terrain.near.position.x, p.getZ(k) + terrain.near.position.z); if (h > 0.05) meshErr = Math.max(meshErr, Math.abs(p.getY(k) - h)); }
   check(meshErr < 1e-3, `drawn mesh vertices on the height function: largest difference ${meshErr.toFixed(4)} m`);
 }
 // 4. drive up 象山 from 1.2 km west of the summit
@@ -141,7 +141,7 @@ world.step();
     const g = hillForest(x, z, heightAt); if (!g) continue;
     let t = 0; const m = new THREE.Matrix4();
     for (const im of g.children) { t += im.count * tris(im.geometry); total += im.count;
-      for (let i = 0; i < im.count; i++) { im.getMatrixAt(i, m); if (heightAt(m.elements[12], m.elements[14]) < 1) onStreet++; } }
+      for (let i = 0; i < im.count; i++) { im.getMatrixAt(i, m); if (heightAt(m.elements[12] + g.position.x, m.elements[14] + g.position.z) < 1) onStreet++; } }
     worst = Math.max(worst, t);
   }
   check(onStreet === 0, `hill forest: ${total} trees around 5 places, ${onStreet} on flat city ground`);
@@ -154,7 +154,7 @@ world.step();
   let hits = 0;
   if (nearIm) { const m = new THREE.Matrix4(); w2.step();
     for (let i = 0; i < 20; i++) { nearIm.getMatrixAt(i * 7, m); const e = m.elements;
-      const ray = new RAPIER.Ray({ x: e[12] - 5, y: e[13] + 1.2, z: e[14] }, { x: 1, y: 0, z: 0 });
+      const ray = new RAPIER.Ray({ x: e[12] + tr.forest.position.x - 5, y: e[13] + 1.2, z: e[14] + tr.forest.position.z }, { x: 1, y: 0, z: 0 });
       const hit = w2.castRay(ray, 10, true); if (hit && hit.timeOfImpact > 4 && hit.timeOfImpact < 5) hits++; } }
   check(nearIm && tr.trunks.length === nearIm.count && hits >= 15, `tree trunks solid: ${tr.trunks.length} trunk colliders for ${nearIm ? nearIm.count : 0} near trees, ${hits}/20 rays stop at a trunk`);
   check(st <= 400 && sc <= 700, `street tree ${st} triangles (<=400), parked scooter ${sc} (<=700)`);

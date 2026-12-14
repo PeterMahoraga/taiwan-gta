@@ -3,6 +3,7 @@ import { METRO } from './config/metro.js';
 import { TRAIN } from './config/train.js';
 import { Geo } from './metro.js';
 import { TrainLines } from './trainline.js';
+import { Passengers, carLayout } from './passengers.js';
 // Drawing the MRT trains and tunnels, the platform screen door leaves, the
 // next-train boards, and riding (src/trainline.js runs the trains).
 //
@@ -24,7 +25,7 @@ const _c = new THREE.Color();
 const lin = (h) => { _c.setHex(h); return [_c.r, _c.g, _c.b]; };
 
 // ---- a small geometry builder with vertex colours --------------------------
-class Mesh3 {
+export class Mesh3 {
   constructor(){ this.parts = new Map(); }
   part(k){ let p = this.parts.get(k); if(!p){ p = { pos: [], col: [], idx: [] }; this.parts.set(k, p); } return p; }
   // quad p0..p3 (in order round the edge), turned to face n; colour c (hex or [r,g,b]) times shade
@@ -60,7 +61,7 @@ class Mesh3 {
 }
 
 // colours (self-chosen)
-const C = {
+export const C = {
   body: 0xc9cdd2, bodyLo: 0xa9aeb4, band: 0x23272c, dark: 0x16181b, skirt: 0x3a3e44,
   wall: 0xd6d8d5, wallLo: 0xb4b8b9, floor: 0x585b60, floorMid: 0x676a6f, ceil: 0xc4c8cb,
   seat: 0x2a5f9f, seatBack: 0x356cae, steel: 0xc6cacf, cab: 0x2a2e33, light: [1.7, 1.7, 1.65], lamp: [2.4, 2.3, 2.0], tail: [1.6, 0.12, 0.1],
@@ -74,10 +75,10 @@ function sideLayout(z0, z1){
   for(let i = 0; i + 1 < edges.length; i += 2){ const a = edges[i] + (i === 0 ? 0.5 : 0.75), b = edges[i + 1] - (i + 2 === edges.length ? 0.5 : 0.75); if(b - a > 0.6) wins.push([a, b]); }
   return { doors, wins };
 }
-const Y = { skirt: -0.75, stripe0: 0.5, stripe1: 0.75, band0: 0.82, win0: 0.9, win1: 1.85, door: TRAIN.doorHeight, band1: 2.0, eave: 2.25 };
+export const Y = { skirt: -0.75, stripe0: 0.5, stripe1: 0.75, band0: 0.82, win0: 0.9, win1: 1.85, door: TRAIN.doorHeight, band1: 2.0, eave: 2.25 };
 
 // one car; cab = 1 (cab at the front, +z), -1 (cab at the back), 0 (none)
-function buildCar(cab){
+export function buildCar(cab){
   const M = new Mesh3(), half = TRAIN.body / 2;
   const zf = cab === 1 ? half + 0.3 : half, zb = cab === -1 ? -half - 0.3 : -half;       // body ends (cab noses stick out 0.3)
   const pz = 9.4;                                                                         // cab partition
@@ -189,7 +190,7 @@ function buildCar(cab){
 
 // one door leaf (car or platform screen door), centred on z = 0, floor at y = 0;
 // outer face +x
-function buildLeaf(w, h, t, outer, inner, win){
+export function buildLeaf(w, h, t, outer, inner, win){
   const M = new Mesh3(), x0 = -t / 2, x1 = t / 2, hz = w / 2;
   const [w0, w1, wz] = win;
   const ys = [0, w0, w1, h], zs = [-hz, -wz, wz, hz];
@@ -217,6 +218,9 @@ export class Trains {
   }
   addTo(scene){
     this.buildTunnels(); this.buildCars(); this.buildPsdLeaves(); this.buildBoards();
+    // passengers in the cars (src/passengers.js), unlit like the cars
+    this.pax = new Passengers(this.maxTrains * N * 18, () => new THREE.MeshBasicMaterial({ vertexColors: true }));
+    this.pax.renderOrder = UNDER_ORDER; this.group.add(this.pax.group); this.paxLayouts = new Map();
     scene.add(this.group);
   }
   // ---- tunnels ---------------------------------------------------------------
@@ -399,6 +403,7 @@ export class Trains {
     const counts = [0, 0, 0], col = new THREE.Color();
     let nl = 0;
     const leafW = TRAIN.doorWidth / 2;
+    this.pax.begin(); if(this.paxLayouts.size > 3000) this.paxLayouts.clear();
     for(const t of this.lines.trains.slice(0, this.maxTrains)){
       col.setHex(METRO.lines[t.track.line]?.color ?? 0x888888);
       for(let k = 0; k < N; k++){
@@ -407,6 +412,9 @@ export class Trains {
         m.makeBasis(X, Yv, Z); m.setPosition(pose.x, pose.y, pose.z);
         const set = this.carMeshes[type], idx = counts[type]++;
         for(const mesh of set.list){ mesh.setMatrixAt(idx, m); if(mesh.instanceColor) mesh.setColorAt(idx, col); }
+        { const key = (t.id ?? this.lines.trains.indexOf(t)) * 16 + k; let lay = this.paxLayouts.get(key);
+          if(!lay){ lay = carLayout(key + 1, type === 0 ? 1 : type === 2 ? -1 : 0); this.paxLayouts.set(key, lay); }
+          this.pax.add(m, lay); }
         // door leaves (left side opens at a station)
         for(const s of [-1, 1]){
           // the leaves of the right side face out the other way (turned half round)
@@ -423,6 +431,7 @@ export class Trains {
     }
     for(let i = 0; i < 3; i++) for(const mesh of this.carMeshes[i].list){ mesh.count = counts[i]; mesh.instanceMatrix.needsUpdate = true; if(mesh.instanceColor) mesh.instanceColor.needsUpdate = true; }
     for(const mesh of this.leafMeshes){ mesh.count = nl; mesh.instanceMatrix.needsUpdate = true; }
+    this.pax.end();
   }
   // dark fog in the tunnels and on the platforms (trains come out of the dark)
   fog(scene, camY){

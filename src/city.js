@@ -118,6 +118,8 @@ export function classifyBuilding(b,levels,area,frontage){
   return {archetype:a, variant:Math.floor(hash(b.id*7+3)*4)};
 }
 
+// position key of a street prop (25 cm grid), for props that are gone
+export const propKey=(x,z)=>Math.round(x*4)+','+Math.round(z*4);
 export class CityStreamer{
   constructor(scene,{onColliders=null}={}){
     this.scene=scene; this.onColliders=onColliders;
@@ -385,6 +387,18 @@ export class CityStreamer{
     if(this.keepClear) for(const list of [trees,lamps,bins,hydrants,boxes,busPoles,scooters]){
       for(let i=list.length-1;i>=0;i--) if(this.keepClear(list[i][0],list[i][2],list===trees?1.0:0.6)) list.splice(i,1);
     }
+    // props shot loose or ridden away stay gone when the chunk is rebuilt
+    const broken=this.broken||(this.broken=new Set());
+    if(broken.size) for(const list of [bins,hydrants,boxes,busPoles,scooters]){
+      for(let i=list.length-1;i>=0;i--) if(broken.has(propKey(list[i][0],list[i][2]))) list.splice(i,1);
+    }
+    // street props that can be shot loose (src/combat.js): each InstancedMesh
+    // carries an owner telling which instance is what and which are gone
+    const breakable=(im,kinds,list)=>{ const dead=new Set();
+      im.userData.owner={kind:'prop',list,
+        alive:i=>i>=0&&i<list.length&&!dead.has(i)&&kinds[i]!=='fixed',
+        type:i=>kinds[i],
+        kill:i=>{ dead.add(i); broken.add(propKey(list[i][0],list[i][2])); }}; };
     // 4 draw calls per chunk: every pole/trunk/bin/hydrant is one scaled
     // unit cylinder with a per-instance colour, plus leaves, lamp heads, glow.
     const dummy=new THREE.Object3D();
@@ -395,8 +409,10 @@ export class CityStreamer{
     for(const b2 of bins) cyl.push([b2[0],b2[1],b2[2],0.32,0.85,0x2e6a4a]);
     for(const h of hydrants) cyl.push([h[0],h[1],h[2],0.18,0.62,0xc23a2a]);
     for(const p of busPoles) cyl.push([p[0],p[1],p[2],0.05,3.1,0xb9bec4]);
+    const cylKinds=[...(KL?[]:lamps.map(()=>'fixed')),...bins.map(()=>'bin'),...hydrants.map(()=>'hydrant'),...busPoles.map(()=>'busPole')];
     if(cyl.length){
       const im=new THREE.InstancedMesh(G.cyl,this.propMats.pole,cyl.length);
+      breakable(im,cylKinds,cyl);
       const c=new THREE.Color();
       cyl.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,0,0);
         dummy.scale.set(p[3],p[4],p[3]); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
@@ -419,6 +435,7 @@ export class CityStreamer{
     // boxes (transformers, mailboxes, bus-stop panels): one unit-box InstancedMesh
     if(boxes.length){
       const im=new THREE.InstancedMesh(G.box,this.propMats.pole,boxes.length), c=new THREE.Color();
+      breakable(im,boxes.map(()=>'box'),boxes);
       boxes.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3],0);
         dummy.scale.set(p[4],p[5],p[6]); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
         im.setColorAt(i,c.set(p[7])); });
@@ -427,6 +444,7 @@ export class CityStreamer{
     if(scooters.length){
       const SC=[0xd8d8d8,0x1d1d1f,0xb8202a,0x2d4f8c,0xe8d9b0,0x6f7a80,0xf2f2ee];
       const im=new THREE.InstancedMesh(scooterGeometry(),scooterMaterial(),scooters.length), c=new THREE.Color();
+      breakable(im,scooters.map(()=>'scooter'),scooters); im.userData.parkedScooters=true;
       scooters.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3],0);
         dummy.scale.set(1,1,1); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
         im.setColorAt(i,c.set(SC[Math.floor(p[4]*SC.length)%SC.length])); });
@@ -477,6 +495,7 @@ export class CityStreamer{
         this.loading.delete(key);
         const old=this.loaded.get(key);
         if(old) this.disposeEntry(key,old,true);
+        entry.bounds=w.meta.bounds;
         this.loaded.set(key,entry);
         this.scene.add(entry.group);
         if(entry.lod===0&&this.onColliders) this.onColliders(key,entry.colliders);
@@ -484,6 +503,16 @@ export class CityStreamer{
       }).catch(e=>{ this.loading.delete(key); console.warn('chunk load failed',key,e); });
     }
     this.refreshStats();
+  }
+  // street-prop InstancedMeshes that can be shot loose, in chunks near (x,z)
+  breakables(x,z,r){
+    const out=[];
+    for(const e of this.loaded.values()){
+      const b=e.bounds; if(!b||!e.group) continue;
+      if(x<b.minX-r||x>b.maxX+r||z<b.minZ-r||z>b.maxZ+r) continue;
+      e.group.traverse(o=>{ if(o.isInstancedMesh&&o.userData.owner) out.push(o); });
+    }
+    return out;
   }
   disposeEntry(key,e,keepColliders=false){
     this.scene.remove(e.group);
@@ -776,6 +805,21 @@ function makePropGeos(){
 // bounds reach kilometres further along a few long roads.
 const outskirtsRect={value:new THREE.Vector4()};
 export function setOutskirtsArea(a){ if(a) outskirtsRect.value.set(a.minX,a.minZ,a.maxX,a.maxZ); }
+// Where the fields go past the street data: 1 = fields, 0 = town ground.
+// Starts all fields; setOutskirtsLand fills it from the island land cover so
+// the built-up basin (三重, 板橋, 新莊 ...) is pavement, not farmland.
+const landTex={value:(()=>{ const t=new THREE.DataTexture(new Uint8Array([255,255,255,255]),1,1); t.needsUpdate=true; return t; })()};
+const landRect={value:new THREE.Vector4(0,0,1,1)};
+// field(x,z) -> 0..1, sampled every `cell` m over rect {minX,maxX,minZ,maxZ}
+// (the whole flat basin: the base plane follows the player across it)
+export function setOutskirtsLand(field,rect,cell=OUTSKIRTS.landCell){
+  const nx=Math.ceil((rect.maxX-rect.minX)/cell), nz=Math.ceil((rect.maxZ-rect.minZ)/cell), x0=rect.minX, z0=rect.minZ;
+  const d=new Uint8Array(nx*nz*4);
+  for(let j=0;j<nz;j++) for(let i=0;i<nx;i++){ const v=Math.round(255*field(x0+(i+0.5)*cell,z0+(j+0.5)*cell)), k=(j*nx+i)*4; d[k]=d[k+1]=d[k+2]=v; d[k+3]=255; }
+  const t=new THREE.DataTexture(d,nx,nz); t.magFilter=THREE.LinearFilter; t.minFilter=THREE.LinearFilter; t.needsUpdate=true;
+  const old=landTex.value; landTex.value=t; old.dispose();
+  landRect.value.set(x0,z0,x0+nx*cell,z0+nz*cell);
+}
 export function buildBase(scene){
   const colliders=[]; const stats={props:0};
   const net=getNetwork();
@@ -796,14 +840,16 @@ export function buildBase(scene){
     sh.uniforms.uRect=outskirtsRect;
     sh.uniforms.uFade={value:new THREE.Vector2(O.start,O.blend)};
     sh.uniforms.uField={value:new THREE.Color(O.color)};
+    sh.uniforms.uLand=landTex; sh.uniforms.uLandRect=landRect;
     sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec2 vWxz;')
       .replace('#include <worldpos_vertex>','#include <worldpos_vertex>\nvWxz=(modelMatrix*vec4(transformed,1.0)).xz;');
     sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>
-varying vec2 vWxz; uniform vec4 uRect; uniform vec2 uFade; uniform vec3 uField;
+varying vec2 vWxz; uniform vec4 uRect; uniform vec2 uFade; uniform vec3 uField; uniform sampler2D uLand; uniform vec4 uLandRect;
 float oHash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }`)
       .replace('#include <map_fragment>',`#include <map_fragment>
 { vec2 d=max(max(uRect.xy-vWxz,vWxz-uRect.zw),0.0);
   float t=smoothstep(0.0,1.0,(length(d)-uFade.x)/uFade.y);
+  t*=smoothstep(0.3,0.7,texture2D(uLand,(vWxz-uLandRect.xy)/(uLandRect.zw-uLandRect.xy)).r);
   if(t>0.0){
     vec2 cell=floor(vWxz/vec2(${O.plot[0]}.0,${O.plot[1]}.0));   // field plots, each its own shade
     float h=oHash(cell), g=oHash(floor(vWxz/9.0));
@@ -819,7 +865,7 @@ float oHash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }`)
   ground.rotation.x=-Math.PI/2; ground.position.set(cx,-0.12,cz);
   ground.receiveShadow=true; scene.add(ground);
   buildLandmarks(scene,colliders);
-  if(net){ const el=buildElevated(scene,net); stats.bridges=el.stats.roads+el.stats.footbridges; stats.elevated=el.stats; colliders.push(...el.colliders); }
+  if(net){ const el=buildElevated(scene,net); net.deckLanes=el.lanes; stats.bridges=el.stats.roads+el.stats.footbridges; stats.elevated=el.stats; colliders.push(...el.colliders); }
   return {colliders,stats,ground,lampHeads:null,trafficLights:null,lampGlow:null,propGroup:null};
 }
 // NTUT main gate on the campus driveway that meets 忠孝東路三段 (OSM: the

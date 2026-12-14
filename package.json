@@ -41,7 +41,9 @@
     "test-metro": "node tools/test-metro.mjs",
     "test-train": "node tools/test-train.mjs",
     "test-flight": "node tools/test-flight.mjs",
-    "test-airliners": "node tools/test-airliners.mjs"
+    "test-airliners": "node tools/test-airliners.mjs",
+    "test-mrt": "node tools/test-mrt.mjs",
+    "test-traffic": "node tools/test-traffic.mjs"
   },
   "type": "module",
   "version": "0.1.0",

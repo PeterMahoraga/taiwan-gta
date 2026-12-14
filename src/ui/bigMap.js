@@ -5,12 +5,14 @@
 // whole island), drag pans, click sets the waypoint, click on it clears it.
 // The game is paused while the map is open (main.js).
 //
-// Only the area in data/chunks has streets; the rest of the island shows
-// landmarks only, and the map says so.
+// The whole island (setIsland, src/ui/islandMap.js): relief and land cover,
+// main roads, rail and place names everywhere; zoomed in, every road of the
+// 1 km tiles in view. Taipei's own street data is drawn over it.
 //
 // MRT (setMetro): the tracks the game's trains run on, in each line's
 // colour, the stations and, zoomed in, the numbered exits.
 import { drawAirport } from './airportMap.js';
+import { relief, drawIslandMap } from './islandMap.js';
 const COLORS = {
   sea: '#1d3a4f', land: '#2e3236', dataArea: '#34383c', green: '#36503a', water: '#3f7ea6',
   road: '#9ea3a7', main: '#e8e4d8', bridge: '#b9ab84', walk: '#4c5156', subway: '#e0503c', rail: '#d8d8d8',
@@ -51,8 +53,74 @@ export class BigMap {
   }
   // info: { lines: {code: {name, color}}, tracks: [{line, pts}], stations: [{name, c, lines}], exits: [{ref, c}] }
   setMetro(info) { this.metro = info; }
+  // the island's MRT and light rail lines (src/mrt.js): line paths, one dot per station
+  setMrt(lines) {
+    const o = { x: 0, z: 0 }, seen = new Map();
+    this.mrt = lines.map(L => {
+      const pts = [];
+      for (let i = 0; i < L.n; i += 4) pts.push(L.x[i], L.z[i]);
+      pts.push(L.x[L.n - 1], L.z[L.n - 1]);
+      let bb = [1e9, -1e9, 1e9, -1e9];
+      for (let i = 0; i < pts.length; i += 2) bb = [Math.min(bb[0], pts[i]), Math.max(bb[1], pts[i]), Math.min(bb[2], pts[i + 1]), Math.max(bb[3], pts[i + 1])];
+      const stations = L.stations.map(st => {
+        L.at(st.s, 0, o);
+        const key = st.name, prev = seen.get(key), here = { x: o.x, z: o.z, name: st.name, label: true };
+        if (prev && Math.hypot(prev.x - o.x, prev.z - o.z) < 400) here.label = false; else seen.set(key, here);
+        return here;
+      });
+      return { name: L.name, color: '#' + L.color.toString(16).padStart(6, '0'), pts, bb, stations, light: L.light };
+    });
+  }
+  drawMrt(g, s, x0, z0, x1, z1) {
+    if (!this.mrt) return;
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    const vis = L => L.bb[1] >= x0 && L.bb[0] <= x1 && L.bb[3] >= z0 && L.bb[2] <= z1;
+    for (const pass of [0, 1]) for (const L of this.mrt) {
+      if (!vis(L)) continue;
+      g.strokeStyle = pass ? L.color : '#15181b';
+      g.lineWidth = pass ? Math.max(2, 5 * s) : Math.max(4, 9 * s);
+      g.beginPath();
+      for (let i = 0; i < L.pts.length; i += 2) { const [X, Y] = this.toScreen(L.pts[i], L.pts[i + 1]); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }
+      g.stroke();
+    }
+    if (s < 0.012) return;
+    const r = Math.max(2.5, Math.min(7, 10 * s));
+    g.font = 'bold 12px sans-serif'; g.textAlign = 'left';
+    for (const L of this.mrt) {
+      if (!vis(L)) continue;
+      for (const st of L.stations) {
+        const [X, Y] = this.toScreen(st.x, st.z);
+        if (X < -20 || Y < -20 || X > this.W + 20 || Y > this.H + 20) continue;
+        g.fillStyle = '#ffffff'; g.strokeStyle = L.color; g.lineWidth = 2;
+        g.beginPath(); g.arc(X, Y, r, 0, 7); g.fill(); g.stroke();
+        if (st.label && s > 0.05) {
+          g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.75)'; g.strokeText(st.name, X + r + 4, Y + 4);
+          g.fillStyle = '#ffffff'; g.fillText(st.name, X + r + 4, Y + 4);
+        }
+      }
+    }
+  }
   // airport: info = Airport.mapInfo(); live() -> { airliners, aircraft } for the markers
   setAirport(info, live) { this.airport = info; this.airportLive = live; }
+  setIsland(data) { this.island = data; this.relief = relief(data); this.layerKey = ''; data.onMapTile = () => { this.layerKey = ''; }; }
+  // island layer cached in its own canvas until the view changes
+  drawIsland(g, W, H, dpr) {
+    const D = this.island, s = this.scale;
+    const key = [this.cx, this.cz, s, W, H, dpr, D.tiles.size].join(',');
+    if (!this.layer) this.layer = document.createElement('canvas');
+    const L = this.layer;
+    if (key !== this.layerKey) {
+      this.layerKey = key;
+      L.width = Math.round(W * dpr); L.height = Math.round(H * dpr);
+      const lg = L.getContext('2d'); lg.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const R = this.relief, [rx, ry] = this.toScreen(R.minX, R.minZ);
+      lg.imageSmoothingEnabled = true;
+      lg.drawImage(R.canvas, rx, ry, R.canvas.width * R.cell * s, R.canvas.height * R.cell * s);
+      const [x0, z0] = this.toWorld(0, 0), [x1, z1] = this.toWorld(W, H);
+      drawIslandMap(lg, D, (x, z) => this.toScreen(x, z), s, [x0, z0, x1, z1], { W, H, request: (tx, tz) => D.requestForMap(tx, tz) });
+    }
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(L, 0, 0); g.restore();
+  }
   drawMetro(g, s) {
     const M = this.metro; if (!M) return;
     const hex = c => '#' + c.toString(16).padStart(6, '0');
@@ -111,6 +179,7 @@ export class BigMap {
     const g = cv.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = COLORS.sea; g.fillRect(0, 0, W, H);
+    if (this.island) this.drawIsland(g, W, H, dpr);
     const net = this.getNetwork(), s = this.scale;
     const [x0, z0] = this.toWorld(0, 0), [x1, z1] = this.toWorld(W, H);
     const poly = (flat, close) => {
@@ -153,11 +222,12 @@ export class BigMap {
           done.add(r.name); g.fillText(r.name, X, Y - 4);
         }
       }
-      if (s < 0.25) {
+      if (s < 0.25 && !this.island) {
         g.font = '12px sans-serif'; g.fillStyle = '#c9c9c9'; g.textAlign = 'center';
         g.fillText('目前只有這一塊有街道資料', (ax + bx) / 2, by + 16);
       }
     }
+    this.drawMrt(g, s, x0, z0, x1, z1);
     this.drawMetro(g, s);
     if (this.airport) drawAirport(g, this.airport, (x, z) => this.toScreen(x, z), s, this.airportLive ? this.airportLive() : {});
     // route
@@ -187,8 +257,8 @@ export class BigMap {
     g.beginPath(); g.moveTo(0, 12); g.lineTo(-8, -9); g.lineTo(0, -4); g.lineTo(8, -9); g.closePath(); g.fill(); g.stroke();
     g.restore();
     // legend, scale bar
-    const legendH = (this.metro ? 162 : 118) + (this.airport ? 22 : 0);
-    g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 330, legendH);
+    const legendH = (this.metro ? 162 : 118) + (this.airport ? 22 : 0) + (this.island ? 22 : 0) + (this.mrt ? 22 : 0);
+    g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 440, legendH);
     g.fillStyle = COLORS.text;
     g.fillText('地圖（M 或 Esc 關閉，遊戲暫停中）', 22, 34);
     g.fillText('滾輪縮放、拖曳移動、點一下設導航點', 22, 56);
@@ -207,7 +277,9 @@ export class BigMap {
       g.fillText('捷運：彩色線可搭乘，在月台按 E 上車', 22, ly + 22);
       ly += 44;
     }
-    if (this.airport) { g.fillText('藍圈 H 直升機、綠圈 ✈ 戰鬥機：走近按 E 駕駛', 22, ly); ly += 22; }
+    if (this.mrt) { g.fillText(`捷運與輕軌 ${this.mrt.length} 條線：走到車站入口按 E 候車`, 22, ly); ly += 22; }
+    if (this.airport) { g.fillText('藍圈 H 直升機、綠圈 ✈ 戰鬥機、停機坪上的民航機：走近按 E 駕駛', 22, ly); ly += 22; }
+    if (this.island) { g.fillText('設好導航點後按 F：快速移動過去', 22, ly); ly += 22; }
     g.fillStyle = COLORS.text; g.fillText('© OpenStreetMap contributors', 22, ly);
     const nice = [1, 2, 5]; let len = 1;
     for (let e = 0; e < 7; e++) for (const n of nice) { const L = n * 10 ** e; if (L * s <= 160) len = L; }

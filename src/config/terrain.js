@@ -20,7 +20,9 @@ export const TERRAIN = {
   noise: 0.12,         // relative height of the ridge noise
   noiseMax: 60,        // m, cap so big mountains do not get cliffs
   near: { size: 2048, cell: 8, recenter: 256 }, // drawn + physics mesh around the player
-  far: { minX: -17000, maxX: 13000, minZ: -19000, maxZ: 12000, cell: 200, scale: 0.1 },
+  far: { minX: -17000, maxX: 13000, minZ: -19000, maxZ: 12000, cell: 200, scale: 0.1,
+    // with the whole island loaded: a square this wide around the player, rebuilt after `recenter` m
+    island: { size: 60000, cell: 160 }, recenter: 12000 },
   hiddenY: -0.5,       // flat terrain is pushed under the city ground
   // real heights from tools/fetch-dem.mjs (Copernicus GLO-30): grid cell,
   // building removal radius (pixels of about 30 m), city floor ramp in metres
@@ -47,4 +49,5 @@ export const OUTSKIRTS = {
   plot: [60, 35],                 // m, field plot size (x, z)
   fallow: '0.16,0.11,0.06',
   path: '0.19,0.15,0.10', pathW: '0.7',
+  landCell: 64,                   // m, cell of the town/field mask from the island land cover
 };

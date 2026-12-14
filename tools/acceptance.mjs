@@ -141,7 +141,7 @@ check('HUD protagonist two lines',
     if (!hero.setState(st)) ok = false;
     for (let i = 0; i < 40; i++) hero.animate(1 / 60, 3, true, false, { state: st });
   }
-  check('character 14 anim states (incl. climb) + blend', ok && ANIM_STATES.length === 14,
+  check('character 16 anim states (incl. climb, aimwalk, punch) + blend', ok && ANIM_STATES.length === 16,
     `hero ${hero.triangles} tris`);
   const sigs = new Set(NPC_STYLES.map(s => JSON.stringify(s)));
   const npcTris = NPC_STYLES.map(s => buildCharacter(s).triangles);
@@ -397,6 +397,15 @@ await RAPIER.init();
   catch (e) { ok = false; out = (e.stdout || '').toString(); }
   const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
   check('airliners: runway matches RCSS, land / taxi / park / take off on the paving, clear of buildings, terrain and each other', ok, `${n}/${t} cases`);
+}
+
+// 26. traffic on the elevated roads and their ramps (tools/test-traffic.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-traffic.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('traffic: cars drive up the ramps, along the elevated roads on the deck surface and back down', ok, `${n}/${t} cases`);
 }
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);

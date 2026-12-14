@@ -1,27 +1,93 @@
 # 狀態（只寫畫面上實際看到的）
 
-更新：2026-12-14（第十輪）
+更新：2026-12-14（第十一輪）
 
 ## 畫面上實際看到的
 
-這一輪第一次真的看到遊戲畫面。截圖用雲端工作區的 Chrome for Testing（SwiftShader 軟體繪圖，不是 GPU），
-開本機 `npm run preview` 的遊戲，用 `?shot=` 機位只渲染一格。**不是在你的 Windows 上截的**，
-GPU 上的顏色、效能可能不同。下面只寫截圖上看到的：
+截圖都是在雲端工作區用 Chrome for Testing 的 SwiftShader 軟體繪圖截的，開本機 `npm run preview` 或線上版。
+**不是在你的 Windows 上截的**，GPU 上的顏色、效能可能不同。下面只寫截圖上看到的，第十一輪的細節見下一節。
 
-| 機位 | 看到的 |
+| 範圍 | 看到的 |
 |---|---|
-| 北科大校門口、忠孝新生路口、華山 | 建築牆面有窗、沒看到浮空或破面；道路、標線、斑馬線、人行道清楚；行道樹是一團一團的樹冠，中間沒有黑縫；停放的機車看得出是機車；玩家車是模型 |
-| 校園、公園 | 校園地面改成灰米色，不再是大片紅土；校園和公園裡有樹，沒有長在建築裡 |
-| 象山（遠看、山腳、山坡上） | 山的形狀照真實高程；山坡上整片樹林；遠處的山和近處的山顏色一致，沒有接縫；樹林邊緣長在綠色地面上 |
-| 從高空看台北盆地 | 四周的山一圈一圈退到霧裡 |
+| 北科大周圍（原本的 OSM 資料） | 建築有窗、道路標線、斑馬線、人行道、行道樹、停放機車；高架橋上有車在開 |
+| 全台灣（第十一輪新增） | 三重、板橋、清泉崗、台中、阿里山、花蓮、高雄都有街道、建築、地形；建築是依 OSM 外框擠出的方塊加窗格貼圖，比台北市區原本的建築簡單 |
+| M 地圖 | 整個台灣島、所有街道、17 條捷運與輕軌路線和車站；可以縮放、拖曳 |
+| 清泉崗 | 跑道、滑行道、停機坪上停著戰鬥機，可以上機滑行、起飛 |
+| 捷運 | 車站、列車、車上坐著和站著的乘客；按 E 上車，坐到下一站下車 |
 
-截圖上看到但還沒處理的：
-- 地圖資料以外（北科大周圍約 2 × 1.7 km 以外）沒有街道和建築資料。第十輪起那裡畫成田地（程式產生的色塊和田埂），
-  **不是真實地景**：真實的台北盆地是市區
-- `xinsheng-viaduct`、`bade` 兩個機位的鏡頭在建築裡面，要改機位
-
-沒看到、**未截圖**的：開車、騎車、走路時的動態畫面、追車鏡頭 5 種模式、F3 面板、M 全地圖、晚上與黃昏、手機。
+**未截圖**：晚上與黃昏、手機、F3 面板數字、聲音（截圖聽不到）、在你的 GPU 上的效能。
 5 張驗收截圖仍請照本檔最後一節在 Windows 上自己截一次。
+
+## 2026-12-14 第十一輪：武器、E 上車、全台灣、清泉崗、全台捷運、戰機武器、駕駛民航機、高架車流
+
+這一輪照你 14:13 和 14:17 的 8 項清單做。每一項下面分「做了什麼」和「怎麼確認的」；沒截到的寫**未截圖**。
+
+### 1. 看得到的槍、射擊有物理破壞（`src/weapons.js`、`src/combat.js`、`src/fx.js`、`src/sfx.js`、`src/config/weapons.js`）
+- 武器：拳頭、手槍（17 發）、衝鋒槍（30 發），數字鍵 1/2/3 切換，R 換彈；槍拿在主角手上
+- 射擊：槍口火光、彈道、打到牆和地面有火花和彈孔；打到人會倒地；打到車會凹陷、掉保險桿、起火、爆炸；打消防栓會噴水柱
+- 聲音（槍聲、命中、爆炸、換彈）用 Web Audio 在程式裡合成，沒有音檔
+- 確認：截圖 `c1-aim-pistol`（手槍瞄準，HUD「手槍 17/17」）、`c3-npc-down`（路人中槍倒地）、`c4-smg-aim`、`c5-car-hit`、`c6-car-burning`（車中彈後冒煙起火）
+- **未截圖**：消防栓水柱、彈孔近照、聲音
+
+### 2. 按 E 上車（`src/main.js`）
+- 停在路邊的汽車、機車，以及路上車流裡的車，走近按 E 都能上（車流裡的車被你開走後，別處會補一台新的；原本的駕駛不會下車，這部分**未做**）
+- 確認：截圖 `e-parked-car-0/1`、`e-parked-scooter-0/1`、`e-traffic-1`、`e-city-scooter-1`、`t4-taken`（都看到主角坐上車、HUD 出現車速）
+
+### 3. 全台灣的街道和建築，M 開地圖（`tools/osm-pbf.mjs`、`tools/build-island.mjs`、`src/island.js`、`src/islandData.js`、`src/ui/bigMap.js`、`src/ui/islandMap.js`）
+- 資料：你上傳到 Release「osm-data」的 Geofabrik `taiwan-261213.osm.pbf`（ODbL），加上 Copernicus GLO-30 高程。
+  轉成 `public/data/island/`：1024 m 一塊，共 35,263 塊，約 92 MB，走到附近才下載
+- 每塊有地形、道路（依道路等級給寬度）、建築（OSM 外框擠出，沒寫高度的照用途給預設高度）、湖泊河流、農田森林等地面分類、鐵路、機場
+- 北科大周圍原本那塊 OSM 資料照舊（建築細節比全台的多）；全台的地形在那塊的邊上漸漸接過去
+- 高架道路、橋：照 OSM 的 bridge 標籤架高，車可以開
+- M 地圖：從全島縮放到街道；畫出全台所有道路和 17 條捷運與輕軌路線、車站名
+- 確認：截圖 `s1`–`s3`（三重）、`s5`–`s7`（板橋）、`s8`、`i-taichung`、`i-alishan`、`i-hualien`、`i-kaohsiung`、`m-island`、`m-taichung`、`m-w-map1/2`
+- 和真實的差別：建築是方塊加窗格貼圖，沒有屋頂造型、招牌；OSM 沒畫到的建築就沒有
+
+### 4. 清泉崗基地與戰鬥機（`src/config/aviation.js`、`src/aviationGame.js`）
+- 清泉崗（RCMQ）在台中，跑道、滑行道、停機坪、機庫照 OSM 的機場資料（跑道 18/36、寬 61 m）；C 停機坪的 312 到 316 號機位停著 5 架戰鬥機
+- 走近按 E 上機，滑行、起飛
+- 確認：截圖 `c1-cck-apron`（停機坪上 3 架戰鬥機，左上角「清泉崗戰鬥機 0.0 km」）、`c3-in-jet`、`c4-taxi`、`c5-runway`、`c6-takeoff-roll`、`c7-airborne`
+- 松山機場的那架戰鬥機還在
+
+### 5. 其他捷運線與車站、車上有乘客（`tools/build-mrt.mjs`、`src/mrt.js`、`src/mrtline.js`、`src/passengers.js`、`src/config/mrt.js`）
+- 17 條：板南、淡水信義、新北投支線、松山新店、小碧潭支線、中和新蘆（兩支）、文湖、環狀、機場捷運、三鶯、
+  淡海輕軌、安坑輕軌、台中綠線、高雄紅線、高雄橘線、高雄環狀輕軌。路線和車站位置取自 OSM 的路線資料
+- 高架站有月台和屋頂；地下站在路面有出入口，車廂在地下隧道裡跑；輕軌平面站是開放式月台加欄杆
+- 每節車廂坐 10 人、站 6 人（輕軌減半），每班車固定一組乘客；乘客不會在站上上下車（**未做**）
+- 走到車站入口按 E 候車，車來了上車，到站有下一站提示，按 E 下車
+- 車廂節數、班距、停站秒數是遊戲設定，不是營運資料
+- 確認：
+  - 截圖 `m-br1`–`m-br6`（文湖線高架）、`m-bl1`–`m-bl6`、`m-p-a/b/c`（板南線地下：車廂內有乘客、到站、下車）、`m-w-br-ug`（大直站出入口）、`m-w-kc`（高雄環狀輕軌）、`m-v-v-station`（淡海輕軌紅樹林）
+  - `npm run test-mrt` ALL PASS
+- 修掉的問題：地下段鏡頭被拉到路面、車站被 OSM 建築蓋住、車站和車廂背光面發黑
+- 原本北科大附近的地下捷運站（松江南京、忠孝新生等）和那兩條地下線照舊，它們的列車上也有乘客
+
+### 6. 戰鬥機的武器（`src/jetWeapons.js`）
+- 機砲（左鍵）、飛彈（右鍵，5 枚，停妥後補充）；飛彈會鎖定前方的飛機，HUD 顯示鎖定目標和距離
+- 打中的飛機會冒煙、墜落、爆炸
+- 確認：截圖 `w1-aim-airliner`、`w2-cannon`、`w4-lock`（紅框鎖定民航機）、`w5-missile`、`w6-hit`、`w7-falling`、`w8-end`
+
+### 7. 可以駕駛民航機（`src/airliners.js`、`src/flight.js`）
+- 松山機場的民航機走近按 E 上機，和戰鬥機同一套操作（W/S 機頭、A/D 滾轉、空白鍵/Shift 油門、G 起落架），比戰鬥機重、轉得慢
+- 沒人開的民航機照舊自己起降
+- 確認：截圖 `a1-near-liner`、`a2-in-liner`、`a3-liner-runway`、`a4-liner-air`（離地 64 m、305 km/h）、`a5-liner-air2`；`npm run test-flight` ALL PASS（民航機轉彎、降落、煞停）
+
+### 8. 車流開上高架橋（`src/traffic.js`）
+- 路上的車會從匝道開上高架道路、在橋面上開、再從匝道下來
+- 確認：截圖 `h1-deck-traffic`、`h2-deck-traffic`（新生高架上有車）、`h3-below`；
+  `npm run test-traffic` PASS（15 台在高架上、11 台開上匝道、84% 在動）
+
+### 第十一輪的測試
+- `npm run build`：成功
+- `npm test`：43 PASS / 0 FAIL
+- `test-mrt`、`test-traffic`、`test-flight`、`test-airliners`、`test-terrain`、`test-metro`、`test-train`、`test-elevated`、
+  `test-buildings`、`test-surfaces`、`test-map`、`test-physics`、`test-ground`、`test-climb`、`test-car`、`test-drive`、`test-merge`：全部 PASS
+
+### 第十一輪還沒做到或沒確認的
+- 全台的建築只有方塊和窗格，沒有台灣街屋的招牌、鐵窗、屋頂水塔
+- 全台只有北科大周圍有路燈、行道樹排列、停放機車、紅綠燈；其他地方的街道只有路面
+- 全台的車流和路人只在北科大周圍那塊；其他城市的街上沒有車和人
+- 上面截圖的顏色是軟體繪圖，**在你的 GPU 上未截圖**
 
 ## 2026-12-14 第十輪：松山機場、直升機、戰鬥機、民航機（`src/airport.js`、`src/flight.js`、`src/aviationGame.js`、`src/airliners.js`）
 
@@ -360,6 +426,7 @@ Peter 實際玩 S1 的截圖（120 km/h、離北科大 1.7 km、台北車站 0.3
 ## 數字檢查（2026-12-14 實際執行）
 
 - `npm run build`：成功
+- `npm test`：43 PASS / 0 FAIL（第十一輪）
 - `npm test`：42 PASS / 0 FAIL（第十輪，含 test-flight 24/24、test-airliners 13/13）
 - `npm run test-merge`：PASS
 - `SKIP_BUILD=1 npm test`：39 PASS / 0 FAIL（第八輪；含 test-car、test-map、test-ground、test-buildings、test-surfaces、test-terrain、test-elevated、test-climb、test-metro）

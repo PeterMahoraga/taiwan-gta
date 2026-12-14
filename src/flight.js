@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { HELI, JET } from './config/aviation.js';
+import { HELI, JET, LINER } from './config/aviation.js';
 // Flight physics for the player's helicopter and fighter jet (no drawing).
 //
 // Body frame: x = left, y = up, z = forward (like the cars). Angular velocity
@@ -14,7 +14,7 @@ import { HELI, JET } from './config/aviation.js';
 // Helicopter (spec 6.6): lift = collective x rotor speed^2 x max thrust, plus
 // ground effect near the ground; W/S tilt the nose down/up (fly forward/back),
 // A/D turn, Space/Shift climb/descend (collective).
-// Jet (spec 6.6): thrust, lift L = 1/2 rho v^2 S CL(alpha) with the lift
+// Jet and airliner (kind 'liner', its own numbers in LINER) (spec 6.6): thrust, lift L = 1/2 rho v^2 S CL(alpha) with the lift
 // falling off past the stall angle, induced and gear drag; W/S nose down/up
 // (the stick asks for an angle of attack, like a fly-by-wire jet, and can
 // still pull it past the stall), A/D roll, Space/Shift throttle, G gear.
@@ -26,11 +26,11 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
 export class Aircraft {
   constructor(kind, x, y, z, yaw){
-    this.kind = kind; this.cfg = kind === 'heli' ? HELI : JET;
+    this.kind = kind; this.cfg = kind === 'heli' ? HELI : kind === 'liner' ? LINER : JET;
     this.p = new THREE.Vector3(x, y, z);
     this.q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
     this.v = new THREE.Vector3(); this.w = new THREE.Vector3();
-    const m = this.cfg.mass, r = kind === 'heli' ? [1.6, 2.2, 1.2] : [4.6, 5.2, 2.2];
+    const m = this.cfg.mass, r = kind === 'heli' ? [1.6, 2.2, 1.2] : kind === 'liner' ? [10, 12, 4] : [4.6, 5.2, 2.2];
     this.I = new THREE.Vector3(m * r[0] * r[0], m * r[1] * r[1], m * r[2] * r[2]);
     this.engine = false; this.rpm = 0; this.throttle = 0; this.gear = 1; this.gearDown = true;
     this.crashed = false; this.crashReason = ''; this.contacts = 0; this.t = 0;
@@ -57,7 +57,7 @@ export class Aircraft {
 
   // ground contacts (skids / wheels): spring + damper + friction; adds to F and T (world)
   contactForces(env, F, T, dt, opt){
-    const pts = this.kind === 'heli' ? HELI.skids : (this.gear > 0.95 ? JET.gear : []);
+    const pts = this.kind === 'heli' ? HELI.skids : (this.gear > 0.95 ? this.cfg.gear : []);
     const n = this.kind === 'heli' ? 4 : 3, m = this.cfg.mass;
     const k = m * G / (n * 0.07), c = 2 * 0.8 * Math.sqrt(k * m / n);
     const { X, Z } = this.axes(), wW = _c.copy(this.w).applyQuaternion(this.q);
@@ -153,24 +153,34 @@ export class Aircraft {
       const a = clamp((this.rpm - 0.3) / 0.5, 0, 1) * clamp(this.collective * this.rpm * HELI.thrustMax * 1.4, 0.2, 1);
       auth.set(a, a, a);
     } else {
+      const C = this.cfg;
       this.throttle = this.engine ? clamp(this.throttle + (input.thr || 0) * 0.55 * dt, 0, 1) : 0;
       if(input.gear && this.contacts === 0) this.gearDown = !this.gearDown;
-      this.gear = clamp(this.gear + (this.gearDown ? 1 : -1) * dt / JET.gearDown, 0, 1);
-      F.addScaledVector(Z, this.throttle * JET.thrust);
+      this.gear = clamp(this.gear + (this.gearDown ? 1 : -1) * dt / C.gearDown, 0, 1);
+      F.addScaledVector(Z, this.throttle * C.thrust);
+      // the airliner on its wheels at idle: Shift backs it up slowly (a push-back from the gate)
+      // (only a fresh press while standing still, so Shift held through a landing roll still brakes)
+      const back = (input.thr || 0) < 0, V0 = this.v.length();
+      this.stillT = V0 < 0.5 && this.contacts > 0 ? (this.stillT || 0) + dt : 0;
+      if(!back) this.pushing = false;
+      else if(!this.pushing && !this.backWas && this.stillT > 0.3) this.pushing = !!C.pushBack;
+      this.backWas = back;
+      if(this.pushing && (!this.contacts || this.throttle > 0.01)) this.pushing = false;
+      if(this.pushing) F.addScaledVector(Z, m * clamp((-C.pushBack - vb.z) * 0.8, -1.2, 1.2));
       const V = this.v.length(), qd = 0.5 * RHO * V * V;
       let alpha = 0, beta = 0;
       if(V > 1){
         alpha = Math.atan2(-vb.y, vb.z); beta = Math.asin(clamp(vb.x / V, -1, 1));
-        const st = JET.stall * D2R, aa = Math.abs(alpha);
-        const cl = aa < st ? JET.clAlpha * alpha : Math.sign(alpha) * JET.clAlpha * st * Math.max(0.35, 1 - (aa - st) / st * 1.3);
+        const st = C.stall * D2R, aa = Math.abs(alpha);
+        const cl = (C.cl0 || 0) * Math.max(0, 1 - aa / (2 * st)) + (aa < st ? C.clAlpha * alpha : Math.sign(alpha) * C.clAlpha * st * Math.max(0.35, 1 - (aa - st) / st * 1.3));
         this.stalled = aa > st && V > 15;
         const vh = _v.copy(this.v).divideScalar(V);
         const liftDir = vh.clone().cross(X).normalize();
-        F.addScaledVector(liftDir, qd * JET.wing * cl);
-        const cd = JET.cd0 + JET.k * cl * cl + JET.gearCd * this.gear + (input.brake && this.contacts === 0 ? JET.brakeCd : 0) + (aa > Math.PI / 2 ? 0.8 : 0)
-          + JET.waveK * Math.max(0, V - JET.vCrit) ** 2;   // game top speed (no supersonic flight over a 2 km city)
-        F.addScaledVector(vh, -qd * JET.wing * cd);
-        F.addScaledVector(X, -qd * JET.wing * 1.1 * beta);
+        F.addScaledVector(liftDir, qd * C.wing * cl);
+        const cd = C.cd0 + C.k * cl * cl + C.gearCd * this.gear + (input.brake && this.contacts === 0 ? C.brakeCd : 0) + (aa > Math.PI / 2 ? 0.8 : 0)
+          + C.waveK * Math.max(0, V - C.vCrit) ** 2;   // game top speed (no supersonic flight over a 2 km city)
+        F.addScaledVector(vh, -qd * C.wing * cd);
+        F.addScaledVector(X, -qd * C.wing * 1.1 * beta);
       }
       this.alpha = alpha;
       const a = clamp(qd / (0.5 * RHO * 85 * 85), 0.04, 1);
@@ -178,17 +188,21 @@ export class Aircraft {
       // pitch: the stick asks for an angle of attack once flying, a pitch rate on the ground
       let wx;
       if(air && V > 35){
-        const aCmd = (input.pitch || 0) > 0 ? 2 * D2R - input.pitch * 12 * D2R : 2 * D2R - (input.pitch || 0) * (JET.alphaMax - 2) * D2R;
-        wx = clamp(-(aCmd - alpha) * 2.6, -JET.pitchRate, JET.pitchRate);
-        if(this.stalled) wx += (Math.abs(alpha) - JET.stall * D2R) * 1.6 * Math.sign(alpha);
-      } else wx = (input.pitch || 0) * 0.7;
-      const wz = (input.roll || 0) * JET.rollRate;
-      const wy = clamp(beta * 3, -JET.yawRate, JET.yawRate);
+        const aCmd = (input.pitch || 0) > 0 ? 2 * D2R - input.pitch * 12 * D2R : 2 * D2R - (input.pitch || 0) * (C.alphaMax - 2) * D2R;
+        wx = clamp(-(aCmd - alpha) * 2.6, -C.pitchRate, C.pitchRate);
+        if(this.stalled) wx += (Math.abs(alpha) - C.stall * D2R) * 1.6 * Math.sign(alpha);
+      } else {
+        wx = (input.pitch || 0) * (C.groundPitchRate || 0.7);
+        // on the wheels the nose stops at groundPitchMax (the airliner's tail stays off the runway)
+        if(C.groundPitchMax && wx < 0 && Math.asin(clamp(Z.y, -1, 1)) > C.groundPitchMax * D2R) wx = 0;
+      }
+      const wz = (input.roll || 0) * C.rollRate;
+      const wy = clamp(beta * 3, -C.yawRate, C.yawRate);
       wt.set(wx, air ? wy : 0, air ? wz : 0);
       auth.set(a, air ? a : 0, air ? a : 0);
     }
-    const steer = this.kind === 'jet' ? -(input.roll || 0) * 0.6 * clamp(1 - this.v.length() / 45, 0.08, 1) : 0;
-    const brake = this.kind === 'jet' ? (this.throttle < 0.02 || input.brake ? 1 : 0) : 0;
+    const steer = this.kind !== 'heli' ? -(input.roll || 0) * 0.6 * clamp(1 - this.v.length() / 45, 0.08, 1) : 0;
+    const brake = this.kind !== 'heli' && !this.pushing ? (this.throttle < 0.02 || input.brake ? 1 : 0) : 0;
     const hardest = this.contactForces(env, F, T, dt, { steer, brake });
     if(hardest < -this.cfg.crashSpeed) this.wreck('落地太重');
     return this.integrate(dt, F, T, wt, auth, env);

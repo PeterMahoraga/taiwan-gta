@@ -18,8 +18,12 @@
 
 - © OpenStreetMap contributors — ODbL 1.0
   （https://www.openstreetmap.org/copyright）
-  遊戲畫面角落亦有標註。資料經 Overpass API 下載，
-  腳本 `tools/fetch-osm.mjs`。
+  遊戲畫面角落亦有標註。
+  - 北科大周邊街道：經 Overpass API 下載，腳本 `tools/fetch-osm.mjs`。
+  - 全台灣街道、建築、鐵路、水域與捷運路線：Geofabrik 的台灣 OSM 匯出檔
+    （taiwan-261213.osm.pbf，由專案擁有者上傳到本 repo 的 Release「osm-data」），
+    `tools/osm-pbf.mjs` 讀檔，`tools/build-island.mjs` 產生 `public/data/island/`，
+    `tools/build-mrt.mjs` 產生 `public/data/mrt.json`（檔內附 ODbL 標註）。
 
 ## 地形高程
 
@@ -27,8 +31,9 @@
   © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018
   provided under COPERNICUS by the European Union and ESA; all rights reserved.
   依資料集說明「available on a free basis for the general public」使用。
-  從 copernicus-dem-30m.s3.amazonaws.com（AWS Open Data）下載臺北周邊 6 塊 1°×1° 圖幅，
-  腳本 `tools/fetch-dem.mjs` 移除建物高度後重取樣成 40 m 格網，輸出 `public/data/terrain/dem.bin`。
+  從 copernicus-dem-30m.s3.amazonaws.com（AWS Open Data）下載。
+  臺北周邊 6 塊 1°×1° 圖幅：`tools/fetch-dem.mjs` 移除建物高度後重取樣成 40 m 格網，輸出 `public/data/terrain/dem.bin`。
+  全台灣：`tools/build-island.mjs` 重取樣成 32 m 格網，存進 `public/data/island/`。
 
 ## 自製程序化素材（原創）
 
@@ -46,6 +51,11 @@
 - 松山機場（跑道、滑行道、停機坪、航廈、塔台、棚廠、跑道燈、標線）— `src/airport.js` 程序化建模；只有 10/28 跑道兩端門檻座標、長度、寬度取自 pilotnav.com 的 RCSS 頁面（2026-12-14 讀取，公開航空資料），其餘配置是遊戲自訂，不是真實機場平面圖
 - 民航機、直升機、戰鬥機 — `src/aircraftModels.js` 程序化低多邊形（旋轉體、擠出平面、方塊），不使用外部模型；民航機塗裝與「藍鵲航空 BLUE MAGPIE AIR」是虛構的航空公司，不是任何真實航空公司的標誌
 - 飛行物理 — `src/flight.js`（直升機升力 = 集體槳距 × 轉速²、地面效應；戰鬥機 L = ½ρv²SC_L(α)、15° 失速、起落架），參數為自訂
+- 全島捷運與輕軌（17 條線的高架橋、車站、地下站入口亭、隧道、列車）— `src/mrt.js`、`src/mrtline.js` 程序化建模（方塊與頂點色），列車車廂沿用 `src/train.js`；路線、站名、高架或地下的分段來自 OSM（ODbL，見上），月台長度、車廂數、發車間隔是遊戲自訂
+- 車廂乘客（坐姿與站姿各 4 種配色）— `src/passengers.js` 程序化方塊人
+- 槍枝、槍口火光、彈道、火花、彈孔、爆炸、消防栓水柱 — `src/weapons.js`、`src/combat.js`、`src/fx.js` 程序化建模
+- 音效（槍聲、拳擊、命中、爆炸、換彈）— `src/sfx.js` 以 Web Audio 即時合成，不使用錄音檔
+- 戰鬥機機砲、飛彈 — `src/jetWeapons.js` 程序化
 - 街道資料以外的田地（色塊、田埂）— `src/city.js` 底面 shader 程序產生，不是真實地景
 
 ## 缺少素材（未取得，不以方塊冒充）
@@ -53,7 +63,6 @@
 - Quaternius 角色／車輛／街道：2026-12-13 重試官方連結，Google Drive 配額仍超限，待 24 小時後重試
 - Mixamo 骨架動畫：需 Adobe 登入，未取得；目前用程序化動畫替代
 - 內政部 20 m DTM 地形：TGOS 下載連結對自動化存取回 403；目前改用 Copernicus GLO-30（見上方「地形高程」）
-- 全台灣 OSM（Geofabrik）：2026-12-14 重試，連線中途被切斷，未取得；街道資料仍只有北科大周邊約 2 km × 1.7 km
 - 詳見 `docs/ASSETS.md`
 
 ## 壓縮工具

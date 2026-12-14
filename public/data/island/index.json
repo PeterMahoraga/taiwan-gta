@@ -1,0 +1,23 @@
+{
+ "format": "TGI1",
+ "tile": 1024,
+ "demCell": 32,
+ "lcCell": 16,
+ "q": 10,
+ "tx0": -226,
+ "tz0": -34,
+ "ntx": 277,
+ "ntz": 379,
+ "tiles": 35263,
+ "lo": {
+  "cell": 256,
+  "minX": -231424,
+  "minZ": -34816,
+  "nx": 1109,
+  "nz": 1517
+ },
+ "attribution": [
+  "© OpenStreetMap contributors (ODbL 1.0)",
+  "Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA"
+ ]
+}

@@ -3,10 +3,10 @@ import * as THREE from 'three';
 // Mixamo skeletal animation is a documented gap (needs Adobe login, not
 // obtained); procedural keyframe poses with cross-fade blending are used
 // instead. States: idle walk run sprint jump land swim enterVehicle ride
-// aim shoot hit fall climb. One-shots (land/shoot/hit/enterVehicle) play for a
+// aim shoot hit fall climb aimwalk punch. One-shots (land/shoot/hit/enterVehicle/punch) play for a
 // fixed duration then blend back to the locomotion state.
 export const ANIM_STATES=['idle','walk','run','sprint','jump','land','swim',
-  'enterVehicle','ride','aim','shoot','hit','fall','climb'];
+  'enterVehicle','ride','aim','shoot','hit','fall','climb','aimwalk','punch'];
 const mat=(c,r=0.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
 function limb(w,len,color){
   const g=new THREE.Group();
@@ -78,7 +78,8 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
     shoe.position.set(0,-0.44,0.05); shoe.castShadow=true; knee.add(shoe);
     return {hip,knee};
   };
-  const armL=mkArm(-1),armR=mkArm(1),legL=mkLeg(-1),legR=mkLeg(1);
+  // the figure faces +z, so its own right side is -x
+  const armL=mkArm(1),armR=mkArm(-1),legL=mkLeg(1),legR=mkLeg(-1);
   root.scale.setScalar(height);
   let phase=0, state='idle', prevState='idle', blendT=1;
   let oneShot=null, oneShotT=0;
@@ -134,6 +135,16 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
         p.shRx=-1.42; p.elR=-0.06; p.shLx=-0.9; p.elL=-0.85;
         p.torsoY=-0.28; p.hipLx=0.18; p.hipRx=-0.22;
         p.kneeL=0.12; p.kneeR=0.2; p.hipsY=0.93; break;
+      case 'aimwalk': {
+        // walking while aiming: legs walk, arms hold the aim
+        p.hipLx=s*0.55; p.hipRx=-s*0.55;
+        p.kneeL=Math.max(0,-c)*0.7+0.04; p.kneeR=Math.max(0,c)*0.7+0.04;
+        p.hipsY=0.95+Math.abs(c)*0.025;
+        p.shRx=-1.42; p.elR=-0.06; p.shLx=-0.9; p.elL=-0.85; p.torsoY=-0.28; break; }
+      case 'punch': {
+        const k=Math.sin(Math.min(1,oneShotT/0.3)*Math.PI);
+        p.shRx=-0.4-1.15*k; p.elR=-1.6+1.5*k; p.shLx=-0.9; p.elL=-1.7;
+        p.torsoY=-0.45+0.75*k; p.torsoX=0.12*k; p.hipLx=-0.3; p.hipRx=0.2; p.kneeL=0.3; p.kneeR=0.15; p.hipsY=0.92; break; }
       case 'shoot': {
         const k=Math.max(0,1-oneShotT/0.22);
         p.shRx=-1.42+k*0.22; p.elR=-0.06-k*0.3;
@@ -178,7 +189,7 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
   }
   function setState(name){
     if(!ANIM_STATES.includes(name)) return false;
-    if(['land','shoot','hit','enterVehicle'].includes(name)){ oneShot=name; oneShotT=0; }
+    if(['land','shoot','hit','enterVehicle','punch'].includes(name)){ oneShot=name; oneShotT=0; }
     else if(name!==state){ prevState=state; state=name; blendT=0; }
     return true;
   }
@@ -190,7 +201,7 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
       if(opts.riding) target='ride';
       else if(opts.swimming) target='swim';
       else if(!grounded) target='jump';
-      else if(aiming) target='aim';
+      else if(aiming) target=speed>0.25?'aimwalk':'aim';
       else if(speed>5.6) target='sprint';
       else if(speed>2.2) target='run';
       else if(speed>0.25) target='walk';
@@ -201,7 +212,7 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
     let pose;
     if(oneShot){
       oneShotT+=dt;
-      const dur={land:0.32,shoot:0.22,hit:0.45,enterVehicle:0.65}[oneShot];
+      const dur={land:0.32,shoot:0.22,hit:0.45,enterVehicle:0.65,punch:0.3}[oneShot];
       pose=poseFor(oneShot);
       if(oneShotT>=dur) oneShot=null;
     }else{

@@ -6,37 +6,54 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { sampleTimecycle } from './timecycle.js';
-import { buildBase, CityStreamer } from './city.js';
+import { buildBase, CityStreamer, setOutskirtsLand } from './city.js';
+import { LANDCOVER } from './config/island.js';
 import { loadNetwork, getNetwork, pointAt, curbSpots, sidewalkLines } from './streets.js';
 import { buildCharacter, NPC_STYLES, HERO_STYLE } from './character.js';
 import { fmtKm, landmarkLine, wantedStyle, tutorialShouldFade, moneyLine } from './hud.js';
 import { waterDepthAt, surfaceTypeAt } from './water.js';
 import { buildCar, buildScooter, buildParkedCar } from './vehicle.js';
 import { VehicleDamage } from './damage.js';
-import { Traffic, applyTrafficLights } from './traffic.js';
+import { Traffic, applyTrafficLights, loadTrafficModels } from './traffic.js';
 import { loadKenneyCars } from './assets.js';
-import { loadDrivableCar, KENNEY_SCALE } from './playercar.js';
+import { loadDrivableCar, KENNEY_SCALE, WHEELS } from './playercar.js';
 import { HANDLING } from './config/handling.js';
 import { createCar } from './vehicle/carPhysics.js';
 import { ChaseCamera } from './camera/chaseCamera.js';
 import { createFollowGround, FallGuard } from './physics/worldGround.js';
 import { BigMap } from './ui/bigMap.js';
+import { IslandMinimap } from './ui/islandMap.js';
 import { RoadGraph } from './gps.js';
-import { Terrain, setFlatArea, loadDem } from './terrain.js';
+import { Terrain, setFlatArea, loadDem, heightAt, landAt, hiddenGround, setIslandData } from './terrain.js';
+import { IslandData, LC } from './islandData.js';
+import { Island } from './island.js';
+import { installPhysicsOrigin, updatePhysicsOrigin } from './physorigin.js';
+import { TERRAIN } from './config/terrain.js';
 import { animateWater, swimWaterAt } from './waterSurface.js';
 import { findLedge, startClimb, climbStep } from './climb.js';
 import { Metro, loadMetro, punchHoles } from './metro.js';
+import { Mrt } from './mrt.js';
 import { Trains } from './train.js';
 import { TRAIN } from './config/train.js';
 import { METRO } from './config/metro.js';
 import { Aviation } from './aviationGame.js';
+import { JetWeapons } from './jetWeapons.js';
 import { drawAirport } from './ui/airportMap.js';
-import { AIRPORT } from './config/aviation.js';
+import { AIRPORT, CCK } from './config/aviation.js';
+import { WEAPONS, COMBAT } from './config/weapons.js';
+import { PlayerWeapons } from './weapons.js';
+import { Combat } from './combat.js';
+import { FX } from './fx.js';
+import { sfx, unlockAudio } from './sfx.js';
 let metro=null;                       // underground stations (src/metro.js)
+let mrt=null;                         // island MRT and light rail (src/mrt.js)
 let trains=null;                      // MRT trains and tunnels (src/train.js)
 const groundHandles=new Set();        // street ground colliders the walker leaves out underground
 let climbing=null, spaceWas=false;   // walker climbing state (src/climb.js)
-let aviation=null;                    // airport, airliners, helicopters, fighter (src/aviationGame.js)
+let aviation=null, jetWeapons=null;   // jetWeapons: the fighter's cannon and missiles (src/jetWeapons.js)
+let aviationDummy=null;                    // airport, airliners, helicopters, fighter (src/aviationGame.js)
+let weapons=null, combat=null, fx=null; // guns in hand, shots and what they do (src/weapons.js, src/combat.js, src/fx.js)
+let carSkin=null, scooterSkin=null;  // what the drivable car / scooter looks like now (changes when another is taken)
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -46,7 +63,7 @@ const ORIGIN = { lat: 25.04216, lon: 121.53535 };
 const LANDMARKS = [
   ['北科大',25.04216,121.53535],['台北101',25.03396,121.56447],
   ['台北車站',25.04775,121.51702],['松山機場',25.0696,121.5525],['桃園機場',25.07770,121.23300],
-  ['清泉崗戰鬥機',24.26500,120.62083],['日月潭',23.85379,120.91981],
+  ['清泉崗戰鬥機',24.25662,120.60909],['日月潭',23.85379,120.91981],
   ['高雄85大樓',22.61167,120.30000],
 ];
 const $ = id => document.getElementById(id);
@@ -133,7 +150,7 @@ function setupPost(){
 }
 
 const state = {
-  money:1250, wanted:0, health:100, weapon:0, weapons:['拳頭','手槍','衝鋒槍'],
+  money:1250, wanted:0, health:100, weapon:0, weapons:WEAPONS.map(w=>w.name), aimHeld:false, aimHoldT:0, aimK:0, punchT:0,
   hour: parseFloat(params.get('time') ?? '12'), timeSpeed: 1/240,
   inVehicle:false, vehicleKind:null, debug:false, postfx:false, quality:'high',
   tutorialShownAt: performance.now(), tutorialDone:false, startPos:null,
@@ -142,12 +159,34 @@ const state = {
 };
 let world, playerBody, playerCollider, charController, hero;
 let carBody, carPhys, carVisual, carDamage, parked=[];
-const chase=new ChaseCamera(camera);
+const chase=new ChaseCamera(camera); chase.groundAt=(x,z)=>camGround(x,z);
 const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
-let ground=null, baseGround=null, terrain=null; const fallGuard=new FallGuard();
+let ground=null, baseGround=null, terrain=null, island=null, islandData=null;
+// the hand-built Taipei (city chunks, street network) and the DEM rectangle around it
+const CITY_RECT={minX:-1024,maxX:1318,minZ:-1280,maxZ:847};
+const inCityRect=(x,z,m=0)=>x>CITY_RECT.minX-m&&x<CITY_RECT.maxX+m&&z>CITY_RECT.minZ-m&&z<CITY_RECT.maxZ+m;
+const inTaipeiRect=(x,z)=>{ const F=TERRAIN.far; return x>F.minX&&x<F.maxX&&z>F.minZ&&z<F.maxZ; };
+// water surface under (x,z) from the island land cover: sea at the ocean plane,
+// lakes and rivers just above the DEM; null on land and inside the Taipei rectangle
+function islandWaterLevel(x,z){
+  if(!islandData||inTaipeiRect(x,z)) return null;
+  const l=landAt(x,z), h=heightAt(x,z);
+  if(l===LC.sea||h<-0.3) return h<0.4?-0.6:null;
+  if(l===LC.water) return h+0.25;
+  return null;
+}
+// ground under the camera (0 on the flat city)
+const camGround=(x,z)=>!islandData||inTaipeiRect(x,z)?0:Math.max(heightAt(x,z),-0.6);
+// lowest a walker's capsule centre may go at (x,z)
+function walkFloor(x,z){
+  if(!islandData||inTaipeiRect(x,z)) return 0.95;
+  const w=islandWaterLevel(x,z);
+  return Math.max(heightAt(x,z)-0.15+0.95, w===null?-1e9:w+0.95);
+}
+const fallGuard=new FallGuard({groundAt:(x,z)=>islandData&&!inTaipeiRect(x,z)?heightAt(x,z):0});
 let bigMap=null, roadGraph=null, routeT=0;
 const projectLL=(lat,lon)=>[(lon-ORIGIN.lon)*111320*Math.cos(ORIGIN.lat*Math.PI/180),-(lat-ORIGIN.lat)*110574];
 const chunkColliders=new Map(); // key -> [{body,collider}]
@@ -224,11 +263,26 @@ function spawnParked(spots){
     const [type,color]=types[i], {x,z,ry}=spots[i];
     const v = type==='scooter' ? buildScooter({color}) : buildParkedCar({type,color});
     v.group.position.set(x,0.02,z); v.group.rotation.y=ry; scene.add(v.group);
-    const body=world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x,0.8,z)
-      .setRotation({x:0,y:Math.sin(ry/2),z:0,w:Math.cos(ry/2)}));
-    world.createCollider(RAPIER.ColliderDesc.cuboid(v.width/2,0.8,v.length/2),body);
-    parked.push(v);
+    addParked(v,type==='scooter'?'scooter':'car',type);
   }
+}
+// a parked vehicle: drawn group + fixed collider; E takes it, guns hit it
+function addParked(v,kind,type){
+  const p=v.group.position, ry=v.group.rotation.y;
+  const body=world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(p.x,p.y+(kind==='scooter'?0.55:0.8),p.z)
+    .setRotation({x:0,y:Math.sin(ry/2),z:0,w:Math.cos(ry/2)}));
+  const collider=world.createCollider(kind==='scooter'?RAPIER.ColliderDesc.cuboid(0.3,0.55,0.9)
+    :RAPIER.ColliderDesc.cuboid((v.width||1.86)/2,0.8,(v.length||4.6)/2),body);
+  const e={v,body,collider,kind,type,hp:undefined,burnt:false};
+  parked.push(e); registerOccluder(v.group);
+  if(combat) combat.register(collider,{kind:'parked',ref:e});
+  return e;
+}
+function removeParked(e){
+  const i=parked.indexOf(e); if(i>=0) parked.splice(i,1);
+  if(combat) combat.unregister(e.collider);
+  world.removeRigidBody(e.body);
+  unregisterOccluder(e.v.group);
 }
 function spawnNPCs(){
   const lines=sidewalkLines(0,10,260);
@@ -237,7 +291,8 @@ function spawnNPCs(){
     const line=lines[(i*5)%lines.length];
     const s=(i*37)%Math.max(1,line.len);
     scene.add(c.group);
-    const n={c,line,s,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,flee:0};
+    const n={c,line,s,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,flee:0,hp:100,dead:false};
+    c.group.userData.owner={kind:'npc',ref:n};
     for(let k=0;k<200&&npcBlocked(n,n.s);k++) n.s=(n.s+1)%Math.max(1,line.len);
     placeNPC(n); npcs.push(n);
   }
@@ -276,8 +331,18 @@ addEventListener('keydown',e=>{
     if(bigMap.toggle(p.x,p.z)){ keys.clear(); if(document.pointerLockElement) document.exitPointerLock(); }
     return;
   }
-  if(bigMap&&bigMap.open) return;
-  keys.add(e.code);
+  if(bigMap&&bigMap.open){
+    // F: fast travel to the waypoint (on foot or in the car)
+    if(e.code==='KeyF'&&bigMap.waypoint&&islandData){
+      const wp=bigMap.waypoint;
+      if(state.flying||state.onTrain||state.onMrt||(state.inVehicle&&state.vehicleKind!=='car')){ state.vehToast={t:3,text:'走路或開車時才能快速移動'}; return; }
+      bigMap.toggle(0,0); state.vehToast={t:4,text:'移動中⋯⋯'};
+      teleportTo(wp.x,wp.z).then(p=>{ state.vehToast={t:3,text:p?'已到達'+(p.name?'：'+p.name:''):'這裡不能快速移動'}; bigMap.waypoint=null; bigMap.route=null; });
+    }
+    return;
+  }
+  keys.add(e.code); unlockAudio();
+  if(e.code==='KeyR'&&!state.inVehicle&&!state.flying&&weapons&&weapons.reload()){ sfx.reload(); updateHUD(); }
   if(e.code==='F3'){ e.preventDefault(); state.debug=!state.debug;
     if(debugGroup) debugGroup.visible=state.debug;
     $('debug').style.display=state.debug?'block':'none'; }
@@ -307,21 +372,35 @@ addEventListener('pointermove',e=>{ if(!dragging) return;
   if(state.inVehicle) chase.drag((e.clientX-lastMX)*0.005);
   if(state.flying) airLook((e.clientX-lastMX)*0.005,(e.clientY-lastMY)*0.004);
   state.camYaw-=(e.clientX-lastMX)*0.005;
-  state.camPitch=THREE.MathUtils.clamp(state.camPitch+(e.clientY-lastMY)*0.004,-0.15,1.1);
+  state.camPitch=THREE.MathUtils.clamp(state.camPitch+(e.clientY-lastMY)*0.004,-0.5,1.1);
   lastMX=e.clientX; lastMY=e.clientY; });
 // mouse look without holding a button: click the game to lock the pointer
 // (browser pointer lock), Esc releases it. Left/right turns the view.
+// Some browsers send one bogus jump (often half the window) right after the
+// lock starts or when the cursor is warped: skip the first event and any
+// single event over MOUSE_SPIKE pixels.
+const MOUSE_SPIKE=400; let lockSkip=0;
+document.addEventListener('pointerlockchange',()=>{ lockSkip=1; });
 addEventListener('mousemove',e=>{ if(document.pointerLockElement!==renderer.domElement) return;
-  if(state.inVehicle) chase.drag(e.movementX*0.003);
-  if(state.flying) airLook(e.movementX*0.003,e.movementY*0.0025);
-  state.camYaw-=e.movementX*0.003;
-  state.camPitch=THREE.MathUtils.clamp(state.camPitch+e.movementY*0.0025,-0.15,1.1); });
+  if(lockSkip>0){ lockSkip--; return; }
+  const mx=e.movementX, my=e.movementY;
+  if(Math.abs(mx)>MOUSE_SPIKE||Math.abs(my)>MOUSE_SPIKE) return;
+  if(state.inVehicle) chase.drag(mx*0.003);
+  if(state.flying) airLook(mx*0.003,my*0.0025);
+  state.camYaw-=mx*0.003;
+  state.camPitch=THREE.MathUtils.clamp(state.camPitch+my*0.0025,-0.5,1.1); });
 addEventListener('wheel',e=>{ state.camDist=THREE.MathUtils.clamp(state.camDist+e.deltaY*0.01,4.5,18); });
 renderer.domElement.addEventListener('click',()=>{
   if(document.pointerLockElement!==renderer.domElement&&renderer.domElement.requestPointerLock&&!params.has('shot'))
     try{ const r=renderer.domElement.requestPointerLock(); if(r&&r.catch) r.catch(()=>{}); }catch(e){}
-  if(state.weapon>0&&!state.inVehicle){ state.wanted=Math.min(5,state.wanted+1); updateHUD(); if(hero) hero.setState('shoot'); }
 });
+// left button fires (held: automatic weapons keep firing), right button aims
+renderer.domElement.addEventListener('mousedown',e=>{ unlockAudio();
+  if(e.button===0){ if(weapons) weapons.trigger=true; state.firePress=true; if(jetWeapons) jetWeapons.trigger=!!state.flying; }
+  if(e.button===2){ state.aimHeld=true; if(jetWeapons&&state.flying) jetWeapons.firePress=true; } });
+addEventListener('mouseup',e=>{ if(e.button===0&&weapons) weapons.trigger=false; if(e.button===0&&jetWeapons) jetWeapons.trigger=false; if(e.button===2) state.aimHeld=false; });
+renderer.domElement.addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('blur',()=>{ if(weapons) weapons.trigger=false; if(jetWeapons) jetWeapons.trigger=false; state.aimHeld=false; });
 // MRT: E at an open train door gets on, E in the train at a station gets off
 function trainAction(){
   if(state.onTrain){
@@ -341,8 +420,32 @@ function trainAction(){
   state.camYaw=Math.atan2(-cp.fx,-cp.fz);
   return true;
 }
+// island MRT: E at a station's street door waits for the next train and gets
+// on it, E in the train with the doors open gets off at that station's door
+function mrtAction(){
+  if(state.onMrt){
+    const p=mrt.alight(); if(!p){ state.vehToast={t:2,text:'列車停妥、開門後才能下車'}; return true; }
+    state.onMrt=false; playerCollider.setEnabled(true); hero.group.visible=true;
+    playerBody.setTranslation({x:p.x,y:p.y+0.95+0.05,z:p.z},true);
+    hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.yaw;
+    state.camYaw=p.yaw+Math.PI; vy=0; grounded=false;
+    state.vehToast={t:2.5,text:'已下車：'+p.name};
+    return true;
+  }
+  if(mrt.wait){ mrt.cancelWait(); hero.group.visible=true; return true; }
+  if(state.inVehicle) return false;
+  const p=hero.group.position, S=mrt.stationNear(p.x,p.z);
+  if(!S) return false;
+  mrt.startWait(S); state.mrtWaitAt={x:p.x,z:p.z};
+  return true;
+}
+function mrtBoarded(){
+  state.onMrt=true; playerCollider.setEnabled(false); hero.group.visible=true;
+  const rp=mrt.riderPose(); state.mrtYaw=rp.carYaw; state.camYaw=rp.carYaw+Math.PI*0.5;
+  state.mrtHeroRel=mrt.ride.yawRel;
+}
 const wrapAngle=a=>Math.atan2(Math.sin(a),Math.cos(a));
-function setWeapon(i){ state.weapon=i; updateHUD(); }
+function setWeapon(i){ state.weapon=i; if(weapons) weapons.set(i); updateHUD(); }
 // mouse look around the aircraft; it swings back behind after 1.5 s
 const airView={yaw:0,pitch:0,idle:9};
 function airLook(dx,dy){ airView.yaw-=dx; airView.pitch=THREE.MathUtils.clamp(airView.pitch+dy,-0.6,1.0); airView.idle=0; }
@@ -359,6 +462,210 @@ function exitAircraft(){
   hero.group.position.set(p.x,p.y,p.z); hero.group.visible=true; hero.group.rotation.set(0,Math.atan2(p.x-camera.position.x,p.z-camera.position.z),0);
   state.camYaw=Math.atan2(camera.position.x-p.x,camera.position.z-p.z); vy=0; grounded=false;
 }
+// left button: fist punches, guns fire through the crosshair. A shot from
+// the hip first turns the hero to the crosshair (aim pose), then fires.
+const _camDir=new THREE.Vector3(), _mz=new THREE.Vector3();
+function handleWeapons(dt,grounded){
+  if(!weapons||!combat) return;
+  const w=weapons.w;
+  if(w.melee){
+    state.punchT=Math.max(0,state.punchT-dt);
+    if(state.firePress&&state.punchT<=0){
+      state.firePress=false; state.punchT=1/w.rate;
+      const ry=state.camYaw+Math.PI; hero.group.rotation.y=ry;
+      const fwd=new THREE.Vector3(Math.sin(ry),0,Math.cos(ry));
+      const from=hero.group.position.clone().add(new THREE.Vector3(0,1.35,0));
+      hero.setState('punch'); combat.punch(from,fwd,w);
+    }
+    weapons.step(dt); return;
+  }
+  const wants=state.firePress||weapons.trigger;
+  if(wants) state.aimHoldT=COMBAT.aimHold;
+  if(wants&&!state.aiming) return;           // turning to the crosshair this frame
+  const r=weapons.step(dt,state.firePress); state.firePress=false;
+  if(r.empty) sfx.empty();
+  if(r.reloading&&!state.reloadSound){ state.reloadSound=true; sfx.reload(); }
+  if(!r.reloading&&weapons.reloadT<=0) state.reloadSound=false;
+  for(let i=0;i<r.shots;i++){
+    camera.getWorldDirection(_camDir);
+    const sp=w.spread*(grounded?1:2.5)*(state.aimK>0.8?1:1.8);
+    _camDir.x+=(Math.random()-0.5)*2*sp; _camDir.y+=(Math.random()-0.5)*2*sp; _camDir.z+=(Math.random()-0.5)*2*sp;
+    _camDir.normalize();
+    // start the ray just past the hero, so nothing behind him is hit
+    const o=camera.position.clone(), hp=hero.group.position;
+    const t0=Math.max(0,(hp.x-o.x)*_camDir.x+(hp.y+1.3-o.y)*_camDir.y+(hp.z-o.z)*_camDir.z)+0.45;
+    const muzzle=weapons.muzzleWorld(_mz);
+    combat.shoot(o,_camDir.clone(),w,muzzle?muzzle.clone():null,t0);
+    hero.setState('shoot');
+    state.camPitch=Math.max(-0.5,state.camPitch-w.kick);
+  }
+}
+// While a gun is up the right arm points at whatever is under the crosshair
+// (the animation only gives a rough pose; this turns the shoulder so the
+// barrel, which runs along the arm, lines up with the camera ray).
+const _aq=new THREE.Quaternion(),_aq2=new THREE.Quaternion(),_av=new THREE.Vector3(),_as=new THREE.Vector3(),_DOWN=new THREE.Vector3(0,-1,0);
+function aimArm(){
+  if(!weapons||weapons.w.melee||state.inVehicle||state.aimK<0.02) return;
+  const k=Math.min(1,state.aimK), sh=hero.parts.armR.sh, el=hero.parts.armR.el;
+  hero.group.updateMatrixWorld(true);
+  camera.getWorldDirection(_av);
+  const P=_av.multiplyScalar(COMBAT.armReach||10).add(camera.position);
+  sh.getWorldPosition(_as);
+  const d=P.sub(_as).normalize();
+  sh.parent.getWorldQuaternion(_aq).invert();
+  d.applyQuaternion(_aq);
+  _aq2.setFromUnitVectors(_DOWN,d);
+  sh.quaternion.slerp(_aq2,k);
+  el.rotation.x*=1-k; el.rotation.y*=1-k; el.rotation.z*=1-k;          // straight arm, keeps the shot recoil
+}
+// ---- taking vehicles --------------------------------------------------------
+// There is one drivable car body and one scooter body. Taking another car
+// (parked, or one driving past) moves that body there and swaps its look
+// (the "skin": the drawn meshes); the look it had stays behind as a parked
+// car where the body was, so it can be taken again later.
+const VEH_RANGE={car:4.2,scooter:2.6,traffic:4.6,city:2.4};
+const leftBehind=[];
+const yawOf=q=>new THREE.Euler().setFromQuaternion(q,'YXZ').y;
+const _vm=new THREE.Matrix4(), _vp=new THREE.Vector3(), _vq=new THREE.Quaternion(), _vs=new THREE.Vector3();
+function moveChildren(from,to){ for(const ch of [...from.children]) to.add(ch); }
+function vehicleCandidate(p){
+  let best=null;
+  const consider=(d,lim,c)=>{ if(d<lim&&(!best||d<best.d)){ c.d=d; best=c; } };
+  const flat=(a)=>Math.hypot(a.x-p.x,a.z-p.z)+Math.max(0,Math.abs(a.y-p.y)-1.5)*3;
+  if(!combat||!combat.carBurnt) consider(flat(carBody.translation()),VEH_RANGE.car,{kind:'car',from:'own'});
+  if(scooterBody&&(!combat||!combat.scooterBurnt)) consider(flat(scooterBody.translation()),VEH_RANGE.scooter+0.4,{kind:'scooter',from:'own'});
+  for(const e of parked){ if(e.burnt) continue;
+    consider(flat(e.v.group.position),e.kind==='scooter'?VEH_RANGE.scooter:VEH_RANGE.car,{kind:e.kind,from:'parked',ref:e,bus:e.type==='bus'}); }
+  if(traffic) for(const c of traffic.cars){ if(c.dead||c.gone) continue;
+    consider(flat(c.v.group.position),c.type==='bus'?6:VEH_RANGE.traffic,{kind:'car',from:'traffic',ref:c,bus:c.type==='bus'}); }
+  if(streamer) for(const im of streamer.breakables(p.x,p.z,4)){
+    if(!im.userData.parkedScooters) continue;
+    const own=im.userData.owner;
+    for(let i=0;i<im.count;i++){ if(!own.alive(i)) continue;
+      im.getMatrixAt(i,_vm); _vp.setFromMatrixPosition(_vm).applyMatrix4(im.matrixWorld);
+      if(Math.abs(_vp.x-p.x)>3||Math.abs(_vp.z-p.z)>3) continue;
+      consider(flat(_vp),VEH_RANGE.city,{kind:'scooter',from:'city',im,i}); }
+  }
+  return best;
+}
+function vehicleName(c){
+  if(c.from==='own') return c.kind==='scooter'?'機車':'車';
+  if(c.kind==='scooter') return '路邊的機車';
+  const t=c.from==='traffic'?c.ref.type:c.ref.type;
+  return ({taxi:'計程車',police:'警車',sports:'跑車',sport:'跑車',van:'廂型車',bus:'公車',truck:'貨車',delivery:'貨車',suv:'休旅車',lux:'休旅車'})[t]||(c.from==='traffic'?'路上的車':'路邊的車');
+}
+function trackLeft(e){ leftBehind.push(e);
+  while(leftBehind.length>10){ const o=leftBehind.shift(); if(parked.includes(o)){ scene.remove(o.v.group); removeParked(o); } } }
+function leaveCarSkin(){
+  const g=carVisual.group, wrap=new THREE.Group();
+  wrap.position.copy(g.position); wrap.quaternion.copy(g.quaternion);
+  moveChildren(g,wrap); scene.add(wrap);
+  const v={group:wrap,length:carVisual.length,width:carVisual.width,
+    skin:{wheels:carVisual.wheels,wheelBaseY:carVisual.wheelBaseY,doors:carVisual.doors,type:carVisual.skinType||'sedan'}};
+  const e=addParked(v,'car',v.skin.type);
+  if(combat&&combat.carBurnt){ e.burnt=true; e.hp=0; }
+  trackLeft(e);
+}
+function wearCarSkin(group,skin){
+  moveChildren(group,carVisual.group); if(group.parent) group.parent.remove(group);
+  carVisual.wheels=skin.wheels||[]; carVisual.wheelBaseY=skin.wheelBaseY||null;
+  carVisual.doors=skin.doors||[]; carVisual.skinType=skin.type||'sedan';
+  if(skin.length) carVisual.length=skin.length; if(skin.width) carVisual.width=skin.width;
+  for(const w of carVisual.wheels) w.rotation.order='YXZ';
+  if(combat) combat.carBurnt=false;
+  carDamage.repair(); state.carFlooded=false;
+}
+function placeCarBody(pos,yaw,speed){
+  carBody.setEnabled(true);
+  carBody.setTranslation({x:pos.x,y:pos.y+carPhys.yc+0.05,z:pos.z},true);
+  carBody.setRotation({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)},true);
+  const vx=Math.sin(yaw)*speed, vz=Math.cos(yaw)*speed;
+  carBody.setLinvel({x:vx,y:0,z:vz},true); carBody.setAngvel({x:0,y:0,z:0},true);
+  for(const w of carPhys.wheels){ w.omega=speed/carPhys.radius; w.x=0; }
+  prevVel.set(vx,0,vz);
+  carVisual.group.position.set(pos.x,pos.y,pos.z); carVisual.group.rotation.set(0,yaw,0);
+}
+// fast travel (map waypoint, tests): on foot or in the car, to the nearest
+// surface road around (x,z) outside the city; builds the place before moving
+async function teleportTo(x,z){
+  if(state.flying||state.onTrain||state.onMrt||(state.inVehicle&&state.vehicleKind!=='car')) return null;
+  let p={x,z,yaw:state.inVehicle?yawOf(carVisual.group.quaternion):hero.group.rotation.y};
+  const out=islandData&&!inCityRect(x,z,-60);
+  if(out){
+    await island.prepare(x,z);
+    const r=island.nearestRoad(x,z,1500); if(r) p=r;
+    await island.prepare(p.x,p.z);
+  }else if(streamer) await streamer.update(p.x,p.z);
+  updatePhysicsOrigin(p.x,p.z);
+  if(terrain) terrain.update(p.x,p.z,camera);
+  const gy=islandData&&!inTaipeiRect(p.x,p.z)?Math.max(heightAt(p.x,p.z),-0.6):0;
+  if(ground){ const flat=!islandData||inTaipeiRect(p.x,p.z)||!(terrain&&terrain.near); ground.follow(p.x,flat?p.z:p.z-1e5,baseGround); }
+  if(state.inVehicle) placeCarBody({x:p.x,y:gy+0.3,z:p.z},p.yaw,0);
+  else{
+    playerBody.setTranslation({x:p.x,y:gy+1.1,z:p.z},true);
+    hero.group.position.set(p.x,gy+0.15,p.z); hero.group.rotation.y=p.yaw;
+  }
+  chase.reset(); state.teleported=0.5;
+  return p;
+}
+function leaveScooterSkin(){
+  const g=scooterVisual.group, wrap=new THREE.Group();
+  wrap.position.copy(g.position); wrap.rotation.set(0,yawOf(g.quaternion),0);
+  moveChildren(g,wrap); scene.add(wrap);
+  const e=addParked({group:wrap,length:1.9,width:0.65,skin:{wheels:scooterVisual.wheels,steering:scooterVisual.steering}},'scooter','scooter');
+  if(combat&&combat.scooterBurnt){ e.burnt=true; e.hp=0; }
+  trackLeft(e);
+}
+function wearScooterSkin(group,skin){
+  moveChildren(group,scooterVisual.group); if(group.parent) group.parent.remove(group);
+  scooterVisual.wheels=skin.wheels||[]; scooterVisual.steering=skin.steering||new THREE.Object3D();
+  if(combat){ combat.scooterBurnt=false; combat.scooterHp=COMBAT.scooterHp; }
+}
+function placeScooterBody(pos,yaw){
+  scooterBody.setEnabled(true);
+  scooterBody.setTranslation({x:pos.x,y:pos.y+0.62,z:pos.z},true);
+  scooterBody.setRotation({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)},true);
+  scooterBody.setLinvel({x:0,y:0,z:0},true); scooterBody.setAngvel({x:0,y:0,z:0},true);
+  scooterVisual.group.position.set(pos.x,pos.y,pos.z); scooterVisual.group.rotation.set(0,yaw,0);
+}
+// a parked street scooter (one instance of the chunk's scooter mesh) as its own group
+function cityScooterGroup(im,i){
+  im.getMatrixAt(i,_vm); const m=_vm.clone().premultiply(im.matrixWorld);
+  m.decompose(_vp,_vq,_vs);
+  const holder=new THREE.Group(); holder.position.copy(_vp); holder.rotation.set(0,yawOf(_vq),0); holder.updateMatrixWorld(true);
+  const mesh=new THREE.InstancedMesh(im.geometry,im.material,1);
+  mesh.setMatrixAt(0,holder.matrixWorld.clone().invert().multiply(m));
+  if(im.instanceColor){ const c=new THREE.Color(); im.getColorAt(i,c); mesh.setColorAt(0,c); }
+  mesh.castShadow=true; mesh.frustumCulled=false; holder.add(mesh);
+  im.userData.owner.kill(i); im.setMatrixAt(i,_vm.makeScale(0,0,0)); im.instanceMatrix.needsUpdate=true;
+  return holder;
+}
+// take the vehicle c (from vehicleCandidate); returns false if it can't be driven
+function takeVehicle(c){
+  if(c.bus){ state.vehToast={t:2.5,text:'公車太長，還不能開'}; return false; }
+  if(c.from==='own') return true;
+  if(c.kind==='car'){
+    let group,skin,pos,yaw,speed=0;
+    if(c.from==='parked'){
+      const e=c.ref; group=e.v.group; pos=group.position.clone(); yaw=group.rotation.y;
+      skin=e.v.skin||{wheels:e.v.wheels||[],length:e.v.length,width:e.v.width,type:e.type};
+      removeParked(e);
+    }else{
+      const car=c.ref, old=traffic.take(car,hero.group.position);
+      group=old.group; pos=group.position.clone(); yaw=yawOf(group.quaternion); speed=Math.max(0,car.speed||0);
+      skin=Traffic.skinOf(old,car.type);
+      group.rotation.z=0;
+    }
+    leaveCarSkin(); wearCarSkin(group,skin); placeCarBody(pos,yaw,speed);
+  }else{
+    let group,skin;
+    if(c.from==='parked'){ const e=c.ref; group=e.v.group; skin=e.v.skin||{wheels:e.v.wheels,steering:e.v.steering}; removeParked(e); }
+    else { group=cityScooterGroup(c.im,c.i); skin={}; }
+    const pos=group.position.clone(), yaw=group.rotation.y;
+    leaveScooterSkin(); wearScooterSkin(group,skin); placeScooterBody(pos,yaw);
+  }
+  return true;
+}
 function toggleVehicle(){
   if(!hero||climbing) return;
   if(state.flying){
@@ -366,16 +673,16 @@ function toggleVehicle(){
     return;
   }
   if(trains&&trainAction()) return;
+  if(mrt&&mrtAction()) return;
   const p=hero.group.position;
   if(!state.inVehicle&&aviation){ const c=aviation.nearest(p.x,p.y,p.z); if(c){ enterAircraft(c); return; } }
   if(!state.inVehicle){
-    const c=carBody.translation(), sc=scooterBody?scooterBody.translation():null;
-    const dCar=Math.hypot(p.x-c.x,p.z-c.z);
-    const dSco=sc?Math.hypot(p.x-sc.x,p.z-sc.z):1e9;
-    if(Math.min(dCar,dSco)>4.2) return;
+    const cand=vehicleCandidate(p);
+    if(!cand){ state.vehToast={t:2,text:'附近沒有可以上的車'}; return; }
+    if(!takeVehicle(cand)) return;
     state.inVehicle=true; chase.reset();
     hero.setState('enterVehicle');
-    if(dSco<dCar){
+    if(cand.kind==='scooter'){
       state.vehicleKind='scooter'; hero.group.visible=true; // seated, ride pose
     }else{
       state.vehicleKind='car';
@@ -402,7 +709,7 @@ function updateHUD(){
   $('money').textContent=moneyLine(state.money);
   const stars=$('stars'), ws=wantedStyle(state.wanted);
   stars.textContent=ws.text; stars.style.opacity=ws.opacity; stars.style.color=ws.color;
-  $('weapon').textContent='武器：'+state.weapons[state.weapon]+'（1/2/3 切換）';
+  $('weapon').textContent='武器：'+(weapons?weapons.hudText():state.weapons[state.weapon])+'（1/2/3 切換）';
 }
 // tyre surface under the player car: asphalt on a drivable road, paving
 // elsewhere (sidewalks, plazas). Grass / sand need ground-cover data per
@@ -421,7 +728,24 @@ function nearestRoad(x,z){
   const n=net.nearest(x,z,r=>r.name&&r.drivable&&!r.bridge,400);
   return {road:n.road,dist:n.dist};
 }
-function updateLandmarks(x,z){
+// outside the Taipei street data: the nearest named road of the island tiles
+// and the town or village it is in (map.bin labels); refreshed every 0.4 s
+let placeCache={t:0,x:1e9,z:1e9,text:''};
+function islandPlaceText(x,z){
+  if(!island) return '台灣';
+  const now=performance.now();
+  if(now-placeCache.t<400&&Math.hypot(x-placeCache.x,z-placeCache.z)<30) return placeCache.text;
+  let place='';
+  const m=islandData.map;
+  if(m){ let best=8000*8000;
+    for(const l of m.labels){ if(l.kind>4) continue; const d=(l.x-x)**2+(l.z-z)**2; if(d<best){ best=d; place=l.name; } } }
+  const r=island.nearestRoad(x,z,150,true);
+  const road=r?(Math.hypot(r.x-x,r.z-z)<12?r.name:'最近 '+r.name+' '+Math.round(Math.hypot(r.x-x,r.z-z))+' m'):'';
+  const text=[place,road].filter(Boolean).join('・')||'台灣';
+  placeCache={t:now,x,z,text};
+  return text;
+}
+function updateLandmarks(x,z,y=0){
   const lat=ORIGIN.lat - z/110574, lon=ORIGIN.lon + x/(111320*Math.cos(ORIGIN.lat*Math.PI/180));
   $('landmarks').innerHTML=LANDMARKS.map(([name,la,lo])=>{
     const km=Math.hypot((lo-lon)*111.32*Math.cos(ORIGIN.lat*Math.PI/180),(la-lat)*110.574);
@@ -429,9 +753,12 @@ function updateLandmarks(x,z){
   }).join('<br>');
   // no district data in the map files, so only the road name (the old text
   // always said 台北市大安區, even at 台北車站)
-  const nr=nearestRoad(x,z), net=getNetwork(), b=net&&net.bounds;
+  let nr=nearestRoad(x,z); const net=getNetwork(), b=net&&net.bounds;
+  // up on an elevated road: its name, not the street underneath
+  if(net&&y>3){ const up=net.nearest(x,z,r=>r.name&&r.drivable&&r.bridge,40); if(up.road&&up.dist<=up.road.w/2+2) nr=up; }
   const outside=b&&(x<b.minX-50||x>b.maxX+50||z<b.minZ-50||z>b.maxZ+50);
-  let txt = outside ? '地圖資料範圍外（只有平地，沒有街道和建築）'
+  const A=CCK.area, base=x>A.x0&&x<A.x1&&z>A.z0&&z<A.z1;
+  let txt = base ? CCK.name : outside ? islandPlaceText(x,z)
     : !nr.road||!nr.road.name ? '台北市'
     : nr.dist<=nr.road.w/2 ? nr.road.name
     : '最近 '+nr.road.name+' '+Math.round(nr.dist)+' m';
@@ -444,7 +771,8 @@ function updateLandmarks(x,z){
 // Minimap: the whole OSM street network is drawn once into an offscreen
 // canvas (MM_PX px per metre); each frame only blits it rotated.
 const MM_PX=0.75;
-let minimapCanvas=null, minimapOrigin=null;
+let minimapCanvas=null, minimapOrigin=null, islandMini=null;
+function setMinimapIsland(){ if(islandData) islandMini=new IslandMinimap(islandData,MM_PX); }
 function buildMinimap(){
   const net=getNetwork(); if(!net) return;
   const b=net.bounds, pad=60;
@@ -509,6 +837,10 @@ function drawMinimap(x,z,yaw){
   g.clearRect(0,0,S,S);
   g.save(); g.translate(S/2,S/2); g.rotate(yaw);
   g.fillStyle='#2b2e31'; g.fillRect(-S,-S,S*2,S*2);
+  if(islandMini){
+    islandMini.update(x,z,performance.now());
+    if(islandMini.cv){ const k=scale/MM_PX; g.drawImage(islandMini.cv,(islandMini.minX-x)*scale,(islandMini.minZ-z)*scale,islandMini.cv.width*k,islandMini.cv.height*k); }
+  }
   if(minimapCanvas){
     const k=scale/MM_PX;
     g.drawImage(minimapCanvas,(minimapOrigin.minX-x)*scale,(minimapOrigin.minZ-z)*scale,
@@ -560,6 +892,11 @@ function registerOccluder(group){
     mats.push({m:o.material,opacity:o.material.opacity??1,transparent:o.material.transparent}); }});
   occluders.push({group,mats,faded:false});
 }
+function unregisterOccluder(group){
+  const i=occluders.findIndex(o=>o.group===group); if(i<0) return;
+  for(const m of occluders[i].mats){ m.m.opacity=m.opacity; m.m.transparent=m.transparent; }
+  occluders.splice(i,1);
+}
 const _raycaster=new THREE.Raycaster();
 function updateOccluderFade(target){
   const dir=target.clone().sub(camera.position); const len=dir.length(); dir.normalize();
@@ -591,12 +928,21 @@ async function init(){
   lampHeads=base.lampHeads; trafficLights=base.trafficLights; lampGlow=base.lampGlow;
   world=new RAPIER.World({x:0,y:-9.81,z:0});
   world.timestep=1/60;
+  // floating origin: the physics world is re-centred on the player (src/physorigin.js)
+  installPhysicsOrigin(RAPIER,world);
   // ground collider follows the player (src/physics/worldGround.js); the old
   // fixed ±1200 m box let the car fall out of the world past 1.2 km
   ground=createFollowGround(RAPIER,world); baseGround=base.ground;
   // hills outside the street data (src/terrain.js): drawn mesh + heightfield
   setFlatArea(getNetwork()&&getNetwork().bounds);
   await loadDem();
+  // the whole island (tools/build-island.mjs): heights, land cover, OSM tiles
+  try{ islandData=await new IslandData().load(); setIslandData(islandData);
+    // fields past the street data only where OSM has farmland, grass or woods; elsewhere town ground
+    const GREEN=new Set(['forest','scrub','farm','grass','park'].map(n=>LANDCOVER.indexOf(n)));
+    setOutskirtsLand((x,z)=>GREEN.has(islandData.landAt(x,z))?1:0,TERRAIN.far); }
+  catch(e){ islandData=null; console.warn('island data unavailable:',e); }
+  if(islandData) islandData.loadMap().then(()=>{ if(bigMap&&bigMap.setIsland) bigMap.setIsland(islandData); setMinimapIsland(); }).catch(e=>console.warn('island map unavailable:',e));
   terrain=new Terrain(scene,RAPIER,world);
   for(const c of base.colliders){ const e=c.trimesh?addColliderTrimesh(c):addColliderBox(c); if(c.ground) groundHandles.add(e.collider.handle); }
   groundHandles.add(ground.body.collider(0).handle);
@@ -611,11 +957,31 @@ async function init(){
     trains=new Trains(metro,metroData); trains.addTo(scene);
     const mi=metroMapInfo(metroData,trains); addMetroToMinimap(mi); if(bigMap) bigMap.setMetro(mi);
   }
+  // the island MRT and light rail lines (src/mrt.js, data from tools/build-mrt.mjs);
+  // the stations src/metro.js already builds round NTUT are left to it
+  try{
+    const md=await (await fetch('data/mrt.json')).json();
+    const oldSt=metroData?metroData.stations:[];
+    const covered=(L,x,z)=>oldSt.some(o=>Math.hypot(o.c[0]-x,o.c[1]-z)<260&&o.lines.includes(L.id.split('-')[0]));
+    mrt=new Mrt(md,{groundAt:camGround,cityRect:(x,z)=>inCityRect(x,z,40),skipStation:(L,st,x,z)=>covered(L,x,z)});
+    mrt.addTo(scene);
+    if(bigMap&&bigMap.setMrt) bigMap.setMrt(mrt.lines);
+  }catch(e){ console.warn('island MRT unavailable:',e); }
   // Songshan airport, airliners, the player's helicopters and fighter (src/aviationGame.js)
   aviation=new Aviation(scene,RAPIER,world);
   { const pad=AIRPORT.cityPad, kc=streamer.keepClear;   // no trees or props on the city helipad
     streamer.keepClear=(x,z,r)=>Math.hypot(x-pad.x,z-pad.z)<16+r||(kc?kc(x,z,r):false); }
   if(bigMap) bigMap.setAirport(aviation.mapInfo,()=>aviation.live());
+  // the 清泉崗 aircraft sit on the island ground once the terrain collider covers them
+  if(islandData) aviation.ground={height:camGround,
+    ready:(x,z)=>!!(terrain&&terrain.collider)&&Math.abs(x-terrain.cx)<800&&Math.abs(z-terrain.cz)<800&&islandData.loadedAround(x,z,64)};
+  if(islandData){
+    island=new Island(scene,RAPIER,world,islandData,{heightAt,
+      exclude:(x,z)=>inCityRect(x,z)||aviation.airport.near(x,z,50),
+      facadeMat:streamer.facadeMat,roofMat:streamer.roofMat});
+    island.hidden=hiddenGround;
+    if(mrt) island.keepClear=(x,z,p,ox,oz)=>mrt.inStation(x,z,p,ox,oz);
+  }
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }
   // spawn on the north sidewalk of 忠孝東路三段, east of the NTUT gate
@@ -670,15 +1036,34 @@ async function init(){
     scooterController.setWheelMaxSuspensionTravel(i,0.24);
     scooterController.setWheelFrictionSlip(i,2.8);
   }
+  // guns, shots and what they break (src/weapons.js, src/combat.js, src/fx.js)
+  fx=new FX(scene);
+  weapons=new PlayerWeapons(hero); weapons.set(state.weapon);
+  combat=new Combat({scene,world,RAPIER,fx,playerCollider,
+    npcs:()=>npcs, get traffic(){ return traffic; }, parked:()=>parked,
+    breakables:(x,z,r)=>streamer?streamer.breakables(x,z,r):[],
+    player:{car:{body:carBody,get visual(){ return carVisual; },get damage(){ return carDamage; }},scooter:{body:scooterBody,get visual(){ return scooterVisual; }}},
+    heroPos:()=>state.inVehicle?(state.vehicleKind==='scooter'?scooterVisual:carVisual).group.position:hero.group.position,
+    onWanted:n=>{ state.wanted=n===0?Math.max(1,state.wanted):Math.min(5,state.wanted+n); updateHUD(); },
+    onPlayerBlast:(pos,k)=>{ if(state.inVehicle||state.flying) return; hero.setState('hit'); if(grounded){ vy=3+4*k; grounded=false; } },
+    onPlayerVehicleExploded:kind=>{ if(state.inVehicle&&state.vehicleKind===kind) toggleVehicle(); }});
+  if(aviation) jetWeapons=new JetWeapons({scene,world,RAPIER,fx,combat,aviation});
+  for(let i=0;i<carBody.numColliders();i++) combat.register(carBody.collider(i),{kind:'playercar'});
+  for(let i=0;i<scooterBody.numColliders();i++) combat.register(scooterBody.collider(i),{kind:'playerscooter'});
   const spots=curbSpots(SPAWN.x,SPAWN.z,220,16).filter(p=>Math.hypot(p.x-14,p.z-11.8)>9);
   const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=16) break; }
   spawnParked(pick.filter(p=>!(metro&&metro.blocked(p.x,p.z,2.5))).slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
-  for(const v of parked) registerOccluder(v.group);
   for(const n of npcs) registerOccluder(n.c.group);
   traffic=new Traffic(scene,14,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
   trafficLights=traffic.lights;
+  loadTrafficModels().then(()=>traffic.useModels());
   window.__hdriReady=hdriReady;
-  window.__assetsReady=loadKenneyCars(scene,pick.slice(8,16)).then(n=>{ state.kenneyCars=n; });
+  // the Kenney cars parked along the curb can be taken with E too
+  window.__assetsReady=loadKenneyCars(scene,pick.slice(8,16),k=>{
+    const wheels=WHEELS.map(n=>k.model.getObjectByName(n)), ok=wheels.every(Boolean);
+    addParked({group:k.group,length:k.length,width:k.width,
+      skin:{wheels:ok?wheels:[],wheelBaseY:ok?wheels.map(w=>w.position.y):null,type:'kenney',length:k.length,width:k.width}},'car','kenney');
+  }).then(n=>{ state.kenneyCars=n; });
   $('postfx').addEventListener('change',e=>state.postfx=e.target.checked);
   $('timeSlider').addEventListener('input',e=>state.hour=parseFloat(e.target.value));
   $('closeSettings').addEventListener('click',()=>$('settings').style.display='none');
@@ -689,14 +1074,14 @@ async function init(){
   const repairBtn=$('repairCar');
   if(repairBtn) repairBtn.addEventListener('click',()=>{
     const cost=Math.round((100-carDamage.health)*4);
-    if(state.money>=cost){ state.money-=cost; carDamage.repair(); state.carFlooded=false; updateHUD(); }
+    if(state.money>=cost){ state.money-=cost; carDamage.repair(); if(combat) combat.repairPlayer('car'); state.carFlooded=false; updateHUD(); }
   });
   updateHUD(); applyTimecycle();
   $('loading').style.display='none';
   const shotName=params.get('shot');
   if(shotName){ await renderShot(shotName); return; }
-  window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
-    streamer,traffic,WORLD_SCALE,ready:true,
+  window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,get jetWeapons(){ return jetWeapons; },groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
+    streamer,traffic,WORLD_SCALE,ready:true,get island(){ return island; },islandData,terrain,teleportTo,heightAt,landAt,npcs,parked,get combat(){ return combat; },get mrt(){ return mrt; },weapons,fx,vehicleCandidate,get carVisual(){ return carVisual; },get scooterVisual(){ return scooterVisual; },
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
   requestAnimationFrame(loop);
@@ -850,7 +1235,23 @@ function frame(now,dt,draw){
   if(bigMap&&bigMap.open){ bigMap.draw(focus,heading); return; }  // paused while the map is open
   let speed=0;
   if(trains) trains.update(dt,camera.position.y);
-  if(state.onTrain&&trains&&trains.ride){
+  if(mrt){ mrt.update(dt,camera.position);
+    if(mrt.ride&&!state.onMrt) mrtBoarded();
+    if(mrt.wait&&state.mrtWaitAt&&Math.hypot(hero.group.position.x-state.mrtWaitAt.x,hero.group.position.z-state.mrtWaitAt.z)>6) mrt.cancelWait(); }
+  if(state.onMrt&&mrt&&mrt.ride){
+    // in the car: walk along it, the view turns with the train
+    const f=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0), s=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
+    const sin=Math.sin(state.camYaw), cos=Math.cos(state.camYaw);
+    let mx=(-sin*f+cos*s), mz=(-cos*f-sin*s); const ml=Math.hypot(mx,mz)||1;
+    if(f||s){ mx=mx/ml*TRAIN.walk; mz=mz/ml*TRAIN.walk; } else { mx=0; mz=0; }
+    speed=Math.hypot(mx,mz);
+    const p=mrt.walk(dt,mx,mz), turn=wrapAngle(p.carYaw-state.mrtYaw);
+    state.camYaw+=turn; state.mrtYaw=p.carYaw;
+    if(speed>0.1) state.mrtHeroRel=Math.atan2(mx,mz)-p.carYaw;
+    playerBody.setNextKinematicTranslation({x:p.x,y:p.y+0.95,z:p.z});
+    hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.carYaw+state.mrtHeroRel;
+    hero.animate(dt,speed,true,false,{});
+  } else if(state.onTrain&&trains&&trains.ride){
     // in the train: walk along the aisle, the view turns with the train
     const f=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0), s=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
     const sin=Math.sin(state.camYaw), cos=Math.cos(state.camYaw);
@@ -871,9 +1272,12 @@ function frame(now,dt,draw){
     const sprint=keys.has('ShiftLeft')||keys.has('ShiftRight');
     // swimming in a pond: slower, no jump, body sinks to the shoulders
     const pb=playerBody.translation();
-    const swimming=!!swimWaterAt(pb.x,pb.z,streamer?streamer.waterBodies:[]);
+    const wl=islandWaterLevel(pb.x,pb.z);
+    const swimming=!!swimWaterAt(pb.x,pb.z,streamer?streamer.waterBodies:[])||(wl!==null&&pb.y<wl+1.3);
     state.swimming=swimming;
-    const sp=swimming?(sprint?3.0:1.8):sprint?7.2:3.6;
+    const aiming=state.weapon>0&&!swimming&&!climbing&&(state.aimHeld||state.aimHoldT>0);
+    state.aiming=aiming;
+    const sp=swimming?(sprint?3.0:1.8):aiming?2.3:sprint?7.2:3.6;
     const f=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0);
     const s=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
     const sin=Math.sin(state.camYaw), cos=Math.cos(state.camYaw);
@@ -907,15 +1311,19 @@ function frame(now,dt,draw){
     charController.computeColliderMovement(playerCollider,desired,undefined,undefined,walkFilter);
     const mv=charController.computedMovement();
     const t=playerBody.translation();
-    const nt={x:t.x+mv.x,y:underground?t.y+mv.y:Math.max(0.95,t.y+mv.y),z:t.z+mv.z};
+    const floor=walkFloor(t.x+mv.x,t.z+mv.z);
+    const nt={x:t.x+mv.x,y:underground?t.y+mv.y:Math.max(floor,t.y+mv.y),z:t.z+mv.z};
     playerBody.setNextKinematicTranslation(nt);
     const wasGrounded=grounded, fallVy=vy;
-    grounded=charController.computedGrounded()||(!underground&&nt.y<=0.96);
+    grounded=charController.computedGrounded()||(!underground&&nt.y<=floor+0.01);
     if(grounded&&!wasGrounded&&fallVy<-2.5) hero.setState('land');
     if(grounded&&vy<0) vy=0;
     hero.group.position.set(nt.x,nt.y-0.95-(swimming?1.25:0),nt.z);
-    if(speed>0.1) hero.group.rotation.y=Math.atan2(mx,mz);
-    hero.animate(dt,speed,grounded,state.weapon>0&&!swimming,{swimming});
+    if(aiming) hero.group.rotation.y=state.camYaw+Math.PI;
+    else if(speed>0.1) hero.group.rotation.y=Math.atan2(mx,mz);
+    hero.animate(dt,speed,grounded,aiming,{swimming});
+    if(!swimming) handleWeapons(dt,grounded);
+    aimArm();
     }
   } else {
     const isScooter=state.vehicleKind==='scooter';
@@ -937,7 +1345,8 @@ function frame(now,dt,draw){
     }else{
       // driven into a pond: the engine floods and stops
       const cb=carBody.translation();
-      if(swimWaterAt(cb.x,cb.z,streamer?streamer.waterBodies:[])){ state.carFlooded=true; carDamage.health=Math.max(0,carDamage.health-dt*4); }
+      const cwl=islandWaterLevel(cb.x,cb.z);
+      if(swimWaterAt(cb.x,cb.z,streamer?streamer.waterBodies:[])||(cwl!==null&&cb.y<cwl+0.4)){ state.carFlooded=true; carDamage.health=Math.max(0,carDamage.health-dt*4); }
       carPhys.enginePower=state.carFlooded?0:enginePower;
       carPhys.step(world.timestep,{
         throttle:keys.has('KeyW')?1:0, brake:keys.has('KeyS')?1:0,
@@ -955,10 +1364,14 @@ function frame(now,dt,draw){
   if(aviation){
     const k=c=>keys.has(c)?1:0, kind=state.flying?aviation.flying.kind:null;
     const input=kind==='heli'?{fwd:k('KeyW')-k('KeyS'),turn:k('KeyD')-k('KeyA'),up:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight'))}
-      :kind==='jet'?{pitch:k('KeyW')-k('KeyS'),roll:k('KeyD')-k('KeyA'),thr:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight')),gear:!!state.gearPress}:{};
+      :kind==='jet'||kind==='liner'?{pitch:k('KeyW')-k('KeyS'),roll:k('KeyD')-k('KeyA'),thr:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight')),gear:!!state.gearPress}:{};
     state.gearPress=false;
     for(const ev of aviation.update(dt,input,focus))
       if(ev.craft===aviation.flying){ state.crashT=0; state.crashToast=3; }
+    if(jetWeapons) jetWeapons.update(dt);
+    // aircraft shot down or blown up: the blast reaches people, cars and props
+    for(const b of aviation.blasts) if(combat) combat.explode(b.pos,b.scale);
+    aviation.blasts.length=0;
     if(state.flying){
       const a=aviation.flying.a, o=aviation.flying.obj;
       hero.group.position.copy(o.position); hero.group.quaternion.copy(o.quaternion);
@@ -967,16 +1380,29 @@ function frame(now,dt,draw){
     }
   }
   if(!(state.inVehicle&&state.vehicleKind==='car')) carPhys.step(world.timestep,CAR_IDLE);
-  if(ground) ground.follow(focus.x,focus.z,baseGround);
+  // the flat city ground only inside the Taipei rectangle, or where the
+  // terrain found nothing but flat land (the island heightfield is the ground elsewhere)
+  if(ground){
+    const flatHere=!islandData||inTaipeiRect(focus.x,focus.z)||!(terrain&&terrain.near);
+    if(flatHere) ground.follow(focus.x,focus.z,baseGround);
+    else ground.follow(focus.x,focus.z-1e5,baseGround);
+    baseGround.visible=flatHere;
+  }
   // a parked car or scooter left more than 1.7 km behind (flying, riding the
   // MRT) has no ground under it; hold it still until the player comes back
   if(ground){ const gc=ground.center;
     for(const [b,k] of [[carBody,'car'],[scooterBody,'scooter']]){
       if(state.inVehicle&&state.vehicleKind===k) continue;
-      const t=b.translation(), on=Math.abs(t.x-gc.x)<1700&&Math.abs(t.z-gc.z)<1700;
+      const t=b.translation(), on=Math.abs(t.x-focus.x)<(islandData&&!inTaipeiRect(focus.x,focus.z)?700:1700)&&Math.abs(t.z-focus.z)<1700;
       if(b.isEnabled()!==on) b.setEnabled(on);
     } }
   if(terrain) terrain.update(focus.x,focus.z,camera);
+  if(island){
+    island.setRadii(state.flying);
+    island.update(focus.x,focus.z,camera);
+    island.ocean.visible=!inTaipeiRect(camera.position.x,camera.position.z)&&camera.position.y>-0.4;
+  }
+  updatePhysicsOrigin(focus.x,focus.z);
   animateWater(now/1000);
   sky.position.copy(camera.position); // the 1.6 km sky sphere used to stay at the origin
   const velBefore=carBody.linvel();
@@ -1031,6 +1457,13 @@ function frame(now,dt,draw){
   if(streamer&&streamT>0.45){ streamT=0; streamer.update(focus.x,focus.z); }
   // NPC pedestrians (sidewalks, occasional crossing, flee from fast car)
   for(const n of npcs){
+    if(n.dead){
+      n.deadT+=dt; n.c.animate(dt,0,true,false,{state:'fall'});
+      // after a while, out of sight: back on a sidewalk elsewhere
+      if(n.deadT>25&&n.c.group.position.distanceTo(camera.position)>60){
+        n.dead=false; n.hp=100; n.flee=0; n.s=(n.s+n.line.len*0.5)%Math.max(1,n.line.len); placeNPC(n); }
+      continue;
+    }
     let sp=n.speed;
     const dx=n.c.group.position.x-carVisual.group.position.x;
     const dz=n.c.group.position.z-carVisual.group.position.z;
@@ -1044,6 +1477,10 @@ function frame(now,dt,draw){
     n.c.animate(dt,sp,true);
   }
   if(traffic){ traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
+  if(combat) combat.update(dt,focus);
+  if(fx) fx.update(dt);
+  if(state.aimHoldT>0) state.aimHoldT-=dt;
+  if(weapons) weapons.show(!state.inVehicle&&!state.flying&&!state.swimming&&!climbing&&hero.group.visible);
   // camera: driving -> src/camera/chaseCamera.js, on foot -> spring arm here
   let target, hit=null;
   if(state.flying){
@@ -1058,12 +1495,19 @@ function frame(now,dt,draw){
     const res=chase.update(dt,activeVisual.group,speed,(o,d,len)=>
       world.castRay(new RAPIER.Ray({x:o.x,y:o.y,z:o.z},{x:d.x,y:d.y,z:d.z}),len,true,undefined,undefined,undefined,exclude));
     target=res.target; hit=res.hit;
+  }else if(state.onMrt&&mrt&&mrt.ride){
+    const h=mrt.camera(camera,dt,state.camYaw,state.camPitch,state.camDist);
+    target=new THREE.Vector3(h[0],h[1],h[2]);
   }else if(state.onTrain&&trains&&trains.ride){
     const h=trains.camera(camera,dt,state.camYaw,state.camPitch,state.camDist);
     target=new THREE.Vector3(h[0],h[1],h[2]);
   }else{
-    target=new THREE.Vector3(focus.x,focus.y+1.7,focus.z);
-    const dist=state.camDist;
+    // aiming: the camera moves in over the right shoulder, so the crosshair
+    // in the middle of the screen sits beside the hero
+    state.aimK+=((state.aiming&&!state.inVehicle?1:0)-state.aimK)*Math.min(1,dt*9);
+    const ak=state.aimK, ryaw=state.camYaw;
+    target=new THREE.Vector3(focus.x+Math.cos(ryaw)*COMBAT.aimSide*ak,focus.y+1.7-0.1*ak,focus.z-Math.sin(ryaw)*COMBAT.aimSide*ak);
+    const dist=state.camDist+(COMBAT.aimDist-state.camDist)*ak;
     const desiredCam=new THREE.Vector3(
       target.x+Math.sin(state.camYaw)*Math.cos(state.camPitch)*dist,
       target.y+Math.sin(state.camPitch)*dist,
@@ -1076,16 +1520,23 @@ function frame(now,dt,draw){
     if(hit&&hit.timeOfImpact<len-0.3){
       camPos=target.clone().add(dir.multiplyScalar(Math.max(1.2,hit.timeOfImpact-0.3)));
     }
-    if(camPos.y<0.55&&!state.underground) camPos.y=0.55;
+    const camFloor=camGround(camPos.x,camPos.z)+0.55;
+    if(camPos.y<camFloor&&!state.underground) camPos.y=camFloor;
     if(state.underground&&metro){ const cap=metro.camCap(camPos.x,camPos.z); if(cap!==null&&camPos.y>cap) camPos.y=cap; }
-    camera.position.lerp(camPos,Math.min(1,dt*10));
+    camera.position.lerp(camPos,state.teleported>0?1:Math.min(1,dt*(10+8*ak)));
     camera.lookAt(target);
   }
   // violation = final camera beyond the spring-arm hit or below ground+0.5
   if(hit&&camera.position.distanceTo(target)>hit.timeOfImpact+0.05)
     state.cameraViolations++;
-  if(camera.position.y<0.5&&!(state.underground&&!state.inVehicle)){ state.cameraViolations++; camera.position.y=0.5; camera.lookAt(target); }
+  { const cf=camGround(camera.position.x,camera.position.z)+0.5;
+    if(camera.position.y<cf&&!(state.underground&&!state.inVehicle)&&!state.onMrt){ state.cameraViolations++; camera.position.y=cf; camera.lookAt(target); } }
+  if(state.teleported>0) state.teleported-=dt;
+  if(fx&&fx.shake>0){ const k=fx.shake*0.35; camera.position.x+=(Math.random()-0.5)*k; camera.position.y+=(Math.random()-0.5)*k; camera.position.z+=(Math.random()-0.5)*k; }
   updateOccluderFade(target);
+  const ch=$('crosshair'); if(ch){ const show=!state.inVehicle&&!state.flying&&state.weapon>0&&!state.swimming&&!state.onTrain&&!state.onMrt;
+    ch.style.display=show?'block':'none'; ch.style.opacity=state.aiming?1:0.45; }
+  if(weapons){ const t='武器：'+weapons.hudText()+'（1/2/3 切換）'; if(t!==state.weaponText){ state.weaponText=t; $('weapon').textContent=t; } }
   if(!state.tutorialDone){
     const moved=state.startPos?hero.group.position.distanceTo(state.startPos):0;
     if(tutorialShouldFade(now-state.tutorialShownAt,moved)){
@@ -1095,7 +1546,13 @@ function frame(now,dt,draw){
   if(metro){ metro.update(focus.x,focus.z);
     applyUnderground(camera.position.y<-0.4, state.onTrain&&trains?{label:trains.label()}:metro.where(focus.x,focus.y,focus.z));
     if(trains) trains.fog(scene,camera.position.y); }
-  updateLandmarks(focus.x,focus.z);
+  // island MRT: the line on screen, and the dark of a tunnel round the train
+  if(mrt&&(state.onMrt||mrt.wait)){
+    if(mrt.inTunnel&&state.onMrt){ applyUnderground(true,{label:mrt.label()}); scene.fog.color.setRGB(0.03,0.032,0.036); scene.fog.near=25; scene.fog.far=160; sky.visible=false; }
+    else{ applyUnderground(false,{label:mrt.label()}); sky.visible=true; }
+  }else if(mrt&&mrt.wasShown){ applyUnderground(camera.position.y<-0.4,null); sky.visible=true; }
+  if(mrt) mrt.wasShown=!!(state.onMrt||mrt.wait);
+  updateLandmarks(focus.x,focus.z,focus.y);
   drawMinimap(focus.x,focus.z,state.camYaw);
   $('speed').innerHTML=state.inVehicle
     ? Math.round(speed*3.6)+' km/h'+(state.vehicleKind==='scooter'
@@ -1103,11 +1560,25 @@ function frame(now,dt,draw){
       : '<br><span style="font-size:14px">'+(carPhys.gear<0?'R':carPhys.gear+' 檔')+'・車況 '+Math.round(carDamage.health)+'%'+
         (carDamage.burning?' 起火！':carDamage.smoking?' 冒煙':'')+'</span>')
     : '';
-  if(state.flying) $('speed').innerHTML=aviation.hud();
-  else if(aviation&&!state.inVehicle&&!state.onTrain){
+  if(state.flying) $('speed').innerHTML=aviation.hud()+(jetWeapons&&aviation.flying.kind==='jet'&&!aviation.flying.a.crashed?'<br><span style="font-size:14px">'+jetWeapons.hud()+'</span>':'');
+  else if(aviation&&!state.inVehicle&&!state.onTrain&&!state.onMrt){
     const c=aviation.nearest(focus.x,focus.y,focus.z);
-    if(c) $('speed').innerHTML='<span style="font-size:14px">按 E 駕駛'+(c.kind==='heli'?'直升機':'戰鬥機')+'</span>';
+    if(c) $('speed').innerHTML='<span style="font-size:14px">按 E 駕駛'+(c.kind==='heli'?'直升機':c.kind==='liner'?'民航機':'戰鬥機')+'</span>';
   }
+  // the missile lock box over the locked target
+  { const lb=$('lockBox'), p=state.flying&&jetWeapons?jetWeapons.lockScreen(camera,innerWidth,innerHeight):null;
+    if(lb){ lb.style.display=p?'block':'none'; if(p){ lb.style.left=(p.x-22)+'px'; lb.style.top=(p.y-22)+'px'; } } }
+  // E prompt for the nearest vehicle on foot (checked 5 times a second)
+  { const vp=$('vehPrompt'); let txt='';
+    if(!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt&&!climbing){
+      state.vehCheckT=(state.vehCheckT||0)-dt;
+      if(state.vehCheckT<=0){ state.vehCheckT=0.2; state.vehNear=vehicleCandidate(hero.group.position);
+        state.mrtNear=mrt&&!mrt.wait?mrt.stationNear(hero.group.position.x,hero.group.position.z):null; }
+      const c=state.vehNear; if(c) txt=c.bus?'公車太長，還不能開':'按 E 上車：'+vehicleName(c);
+      else if(state.mrtNear) txt='按 E 搭捷運：'+state.mrtNear.line.name+' '+state.mrtNear.st.name+' 站';
+    }else state.vehNear=null;
+    if(state.vehToast&&state.vehToast.t>0){ state.vehToast.t-=dt; txt=state.vehToast.text; }
+    if(vp&&vp.textContent!==txt){ vp.textContent=txt; vp.style.display=txt?'block':'none'; } }
   if(state.airToast>0){ state.airToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">要先降落、停穩才能下機</span>'; }
   if(state.crashToast>0&&!state.flying){ state.crashToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">飛機墜毀，你逃出來了</span>'; }
   if(state.wpToast>0){ state.wpToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">到達導航點</span>'; }
@@ -1133,6 +1604,8 @@ function frame(now,dt,draw){
       `車流燈號 EW=${traffic?traffic.lightFor('ew'):'-'} NS=${traffic?traffic.lightFor('ns'):'-'}`;
   }
   if(!draw) return;
+  // tests: a fixed camera (window.__camOverride = {p:[x,y,z], t:[x,y,z]})
+  if(window.__camOverride){ const o=window.__camOverride; camera.position.set(o.p[0],o.p[1],o.p[2]); camera.lookAt(o.t[0],o.t[1],o.t[2]); }
   if(state.postfx&&composer) composer.render(); else renderer.render(scene,camera);
 }
 addEventListener('resize',()=>{

@@ -40,6 +40,8 @@ export const AIRLINER = {
   decel: 2.0, accel: 2.1,
   park: [70, 150],        // s at a stand before leaving
   despawn: 16000,         // m from the airport where a departing plane is removed
+  hp: 320,                // cannon rounds do 40, a missile 400
+  wreckTime: 90,          // s a wreck burns before it is cleared
 };
 
 export const HELI = {
@@ -74,3 +76,63 @@ export const JET = {
   crashSpeed: 6,
   vRotate: 74,
 };
+
+// The airliner the player can fly (kind 'liner', the AI airliners' model).
+// Game numbers in the range of a twin-engine narrow-body, not any one type:
+// cl0 is the extra lift of the flaps at take-off and landing.
+export const LINER = {
+  mass: 62000,
+  thrust: 240000,         // N, both engines at full throttle
+  wing: 130,
+  clAlpha: 5.0, cl0: 0.8,
+  stall: 14,
+  cd0: 0.024, k: 0.045, gearCd: 0.012, brakeCd: 0.04,
+  vCrit: 240, waveK: 2e-5,
+  alphaMax: 12,
+  pitchRate: 0.35, rollRate: 0.75, yawRate: 0.15,
+  groundPitchRate: 0.12,  // rad/s nose up/down on the wheels (about 7 degrees a second)
+  groundPitchMax: 9.5,    // degrees: the nose goes no higher while the wheels are on the ground
+  // wheel bottoms from the physics centre (the fuselage axis, 3.05 m up): nose, right main, left main
+  gear: [[0, -3.05, 15.2], [3.6, -3.05, -0.5], [-3.6, -3.05, -0.5]],   // mains just behind the centre of mass
+  gearDown: 8,
+  pushBack: 3,            // m/s backwards with Shift at idle on the ground
+  // fuselage, rear fuselage, tail, wing tips, engines: the tail touches the
+  // runway past about 11 degrees nose up on the wheels
+  hull: [[0, 0, 17, 1.8], [0, 0, 8, 2], [0, 0, 0, 2], [0, 0.4, -6, 1.7], [0, 1.0, -13, 1.1], [0, 1.8, -19, 0.7],
+    [16.5, 0.1, -6.8, 0.6], [-16.5, 0.1, -6.8, 0.6], [5.8, -1.9, 3.4, 0.9], [-5.8, -1.9, 3.4, 0.9]],
+  crashSpeed: 5,
+  vRotate: 80,
+};
+
+// Ching Chuan Kang air base (清泉崗, RCMQ), Taichung. Positions in game metres
+// (x east, z south of NTUT), taken from the OpenStreetMap aeroway ways in the
+// island tiles (public/data/island/, built by tools/build-island.mjs):
+//   runway 18/36, 61 m wide, from (-92355, 84104) to (-92135, 87752);
+//   apron 「C 停機坪」 with the lead-in taxilanes of stands 312 to 316
+//   (stand end -> taxiway C end, both listed below);
+//   apron 「直昇機停機坪」, centre about (-94115, 86784).
+// The fighters stand on those stands, 9 m in from the stand end, nose toward
+// taxiway C. Heights come from the island ground when the area has loaded.
+export const CCK = {
+  name: '清泉崗基地',
+  runway: { a: { x: -92355, z: 84104 }, b: { x: -92135, z: 87752 }, width: 61 },
+  standIn: 9,             // m from the stand end along the lead-in line
+  stands: [
+    { id: 312, end: [-93339, 86828], taxi: [-93378, 86902] },
+    { id: 313, end: [-93376, 86817], taxi: [-93416, 86891] },
+    { id: 314, end: [-93414, 86806], taxi: [-93454, 86879] },
+    { id: 315, end: [-93454, 86793], taxi: [-93493, 86867] },
+    { id: 316, end: [-93491, 86782], taxi: [-93530, 86856] },
+  ],
+  heli: { x: -94115, z: 86784, yaw: 2.0 },
+  // rough box around the runway, aprons and shelters; the HUD names the base inside it
+  area: { x0: -94500, x1: -91950, z0: 83950, z1: 87950 },
+  spawnNear: 700,         // m: the parked aircraft are set on the ground once the player is this close
+};
+// the parked fighters at CCK: {x, z, yaw} (yaw: the nose points along +(sin, cos))
+export function cckJetPoses(){
+  return CCK.stands.map(s => {
+    const dx = s.taxi[0] - s.end[0], dz = s.taxi[1] - s.end[1], L = Math.hypot(dx, dz);
+    return { x: s.end[0] + dx / L * CCK.standIn, z: s.end[1] + dz / L * CCK.standIn, yaw: Math.atan2(dx, dz), id: s.id };
+  });
+}

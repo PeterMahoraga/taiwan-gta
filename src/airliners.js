@@ -56,7 +56,8 @@ export class Airliners {
   // can walk into, and crash into, them
   constructor(airport, opts = {}){
     this.ap = airport; this.opts = opts; this.planes = []; this.token = null; this.next = 'dep'; this.t = 0;
-    this.stats = { arrivals: 0, departures: 0, maxLat: 0 };
+    this.stats = { arrivals: 0, departures: 0, maxLat: 0, downed: 0 };
+    this.events = [];       // { type: 'down' (hit in the air) | 'boom' (blew up / hit the ground) | 'cleared', pl, pos }
     const tan = Math.tan(AIRLINER.glide * D2R);
     this.approachH = AIRLINER.approachFrom * tan;
     for(let i = 0; i < AIRLINER.count; i++) this.planes.push(this.makePlane(i));
@@ -68,7 +69,7 @@ export class Airliners {
     for(const pl of this.planes) this.place(pl);
   }
   makePlane(i){
-    const pl = { i, phase: 'away', timer: 0, stand: -1, d: 0, v: 0, track: null, reverse: false, pitch: 0, roll: 0, gear: 1,
+    const pl = { i, hp: AIRLINER.hp, fall: new THREE.Vector3(), spin: 0, phase: 'away', timer: 0, stand: -1, d: 0, v: 0, track: null, reverse: false, pitch: 0, roll: 0, gear: 1,
       pos: new THREE.Vector3(), q: new THREE.Quaternion(), yaw: 0, alt: 0, visible: false, _o: {} };
     if(this.opts.model){ pl.obj = this.opts.model(); pl.obj.visible = false; }
     if(this.opts.RAPIER && this.opts.world){
@@ -128,6 +129,27 @@ export class Airliners {
     pl.track = new Track(pts, null, G * Math.tan(25 * D2R));   // in the air: banks up to 25 deg
   }
 
+  // ---- damage -------------------------------------------------------------------
+  // dmg from the fighter's cannon or a missile. At 0 it blows up: in the air it
+  // falls burning, on the ground it burns where it is; the wreck is cleared
+  // after AIRLINER.wreckTime and the plane comes back later as a new arrival.
+  hit(pl, dmg){
+    if(!pl.visible || pl.phase === 'falling' || pl.phase === 'wreck') return false;
+    pl.hp -= dmg; if(pl.hp > 0) return false;
+    if(this.token === pl) this.token = null;
+    pl.stand = -1; this.stats.downed++;
+    if(pl.alt > 3){
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(pl.q);
+      pl.fall.copy(fwd).multiplyScalar(Math.max(pl.v, 60)); pl.spin = (Math.random() < 0.5 ? -1 : 1) * (0.4 + Math.random() * 0.4);
+      pl.phase = 'falling'; this.events.push({ type: 'down', pl, pos: pl.pos.clone() });
+    } else this.wreck(pl);
+    return true;
+  }
+  wreck(pl){
+    pl.phase = 'wreck'; pl.timer = AIRLINER.wreckTime; pl.v = 0; pl.alt = 0; pl.gear = 0; pl.pitch = 0;
+    pl.roll = THREE.MathUtils.clamp(pl.roll, -0.25, 0.25);
+    this.events.push({ type: 'boom', pl, pos: pl.pos.clone() });
+  }
   // ---- update -----------------------------------------------------------------
   update(dt){
     this.t += dt;
@@ -160,6 +182,20 @@ export class Airliners {
     pl.timer -= dt;
     switch(pl.phase){
       case 'parked': case 'away': return;
+      case 'falling': {
+        pl.fall.y -= G * dt; pl.fall.multiplyScalar(Math.exp(-dt * 0.08));
+        pl.pos.addScaledVector(pl.fall, dt);
+        const hs = Math.hypot(pl.fall.x, pl.fall.z);
+        pl.yaw = Math.atan2(pl.fall.x, pl.fall.z); pl.pitch = Math.atan2(pl.fall.y, hs); pl.roll += pl.spin * dt;
+        const gy = this.opts.groundAt ? this.opts.groundAt(pl.pos.x, pl.pos.z) : 0;
+        pl.alt = pl.pos.y - gy;
+        if(pl.pos.y <= gy){ pl.pos.y = gy; this.wreck(pl); }
+        return;
+      }
+      case 'wreck':
+        if(pl.timer <= 0){ pl.phase = 'away'; pl.visible = false; pl.hp = AIRLINER.hp; pl.timer = 40 + Math.random() * 60; pl.gear = 1; pl.roll = 0;
+          this.events.push({ type: 'cleared', pl, pos: pl.pos.clone() }); }
+        return;
       case 'approach': {
         const o = this.move(pl, dt, L.vApproach, 3, 3, false);
         // flare: the last 12 m of height come off more slowly

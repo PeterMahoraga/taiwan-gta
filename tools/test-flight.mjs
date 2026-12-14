@@ -1,4 +1,4 @@
-// Helicopter and fighter jet flight test (node + Rapier, no browser).
+// Helicopter, fighter jet and airliner flight test (node + Rapier, no browser).
 // src/flight.js against a flat ground with a runway-length strip and one
 // 60 m tower. Simple autopilots press the same inputs a player would (W/S,
 // A/D, Space/Shift, G). Checks take-off, hover, forward flight, turning,
@@ -6,7 +6,7 @@
 // the tower wrecks the aircraft. It does NOT show what the screen looks like.
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Aircraft } from '../src/flight.js';
-import { HELI, JET } from '../src/config/aviation.js';
+import { HELI, JET, LINER } from '../src/config/aviation.js';
 
 await RAPIER.init();
 let fail = 0;
@@ -122,6 +122,43 @@ function THREEV(a){ const { Z } = a.axes(); return Z; }
   const t = new Aircraft('jet', 0, 30, 400, 0); t.engine = true; t.throttle = 0.6; t.v.set(0, 0, 90);
   run(t, 10, a => ({ pitch: clamp((a.v.y) * 0.2, -1, 1) }));
   check(t.crashed, `jet: flying into the tower wrecks it (${t.crashReason})`);
+}
+// ---- airliner (the one the player can fly) ---------------------------------
+{
+  const L = new Aircraft('liner', 0, 3.05, -2500, 0); L.engine = true;
+  run(L, 5, {});
+  check(!L.crashed && L.contacts === 3 && L.speed < 0.5, `liner: stands on its 3 wheels (${L.p.y.toFixed(2)} m)`);
+  { const z0 = L.p.z; run(L, 8, { thr: -1 }); const back = z0 - L.p.z;
+    check(!L.crashed && back > 10 && back < 30, `liner: Shift at idle backs it away from the gate (${back.toFixed(1)} m in 8 s)`);
+    run(L, 4, {}); }
+  // the player holds S from rotate speed on: the tail must stay off the runway
+  let lift = null, maxPitch = 0;
+  run(L, 70, a => {
+    maxPitch = Math.max(maxPitch, deg(Math.asin(clamp(a.axes().Z.y, -1, 1))) * (a.contacts ? 1 : 0));
+    if (!lift && a.contacts === 0 && a.p.y > 6) lift = a.p.z + 2500;
+    if (a.contacts) return { thr: 1, pitch: a.speed > LINER.vRotate ? -1 : 0 };
+    return { thr: 1, pitch: clamp((a.v.y - 10) * 0.1, -1, 1), gear: false };
+  });
+  check(!L.crashed && lift !== null && lift < 2500, `liner: full throttle and S at ${(LINER.vRotate * 3.6).toFixed(0)} km/h lifts off within 2.5 km, Songshan's runway is 2.6 km (${lift?.toFixed(0)} m; ${L.crashReason})`);
+  check(!L.crashed && maxPitch < 11, `liner: holding S on the wheels the nose stops at ${maxPitch.toFixed(1)} deg, no tail strike`);
+  check(L.p.y > 150, `liner: climbs (${L.p.y.toFixed(0)} m after 70 s)`);
+  run(L, DT, { gear: true }); run(L, 10, a => ({ pitch: clamp(a.v.y * 0.1, -1, 1), thr: 0.7 }));
+  check(L.gear < 0.05, 'liner: G raises the gear');
+  const hd0 = L.heading;
+  run(L, 12, a => ({ roll: deg(Math.asin(clamp(a.axes().X.y, -1, 1))) < 25 ? 1 : 0, thr: 0.7, pitch: clamp(a.v.y * 0.1, -1, 1) - 0.3 }));
+  let dh = deg(L.heading - hd0); dh = ((dh + 540) % 360) - 180;
+  check(!L.crashed && dh < -15, `liner: D banks and it turns right (${dh.toFixed(0)} deg in 12 s)`);
+}
+{
+  const L = new Aircraft('liner', 0, 45, -3200, 0); L.engine = true; L.throttle = 0.35; L.v.set(0, -3.5, 78); L.gearDown = true; L.gear = 1;
+  let touch = null, vsTouch = 0;
+  run(L, 120, a => {
+    if (touch === null && a.contacts > 0) { touch = a.p.z; vsTouch = a.v.y; }
+    const sink = a.agl > 15 ? -3.5 : -1.0;
+    return { pitch: a.contacts ? 0 : clamp((a.v.y - sink) * 0.25, -1, 1), thr: a.contacts ? -1 : (a.speed < 76 ? 1 : -1), roll: clamp(-a.axes().X.y * 3, -1, 1), brake: a.contacts > 0 };
+  });
+  check(!L.crashed && touch !== null, `liner: lands on its wheels (touch-down at ${vsTouch.toFixed(2)} m/s vertical; ${L.crashReason})`);
+  check(L.speed < 1 && touch !== null && L.p.z - touch < 2400, `liner: brakes to a stop (${(L.p.z - (touch ?? 0)).toFixed(0)} m after touch-down)`);
 }
 console.log(fail ? `${fail} FAILED` : 'ALL PASS');
 process.exit(fail ? 1 : 0);
