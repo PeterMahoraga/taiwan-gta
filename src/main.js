@@ -917,9 +917,13 @@ function updateOccluderFade(target){
     }
   }
 }
+// the loading screen names the step it is on, so a load that hangs shows where
+const stage=t=>{ const el=$('loading'); if(el) el.textContent='載入北科大周邊…（'+t+'）'; };
 async function init(){
+  stage('物理引擎');
   await RAPIER.init();
   const hdriReady=loadHDRIs();
+  stage('街道資料');
   try{ await loadNetwork(); }catch(e){ console.warn('street network unavailable:',e); }
   buildMinimap();
   if(getNetwork()){ roadGraph=new RoadGraph(getNetwork()); }
@@ -935,7 +939,9 @@ async function init(){
   ground=createFollowGround(RAPIER,world); baseGround=base.ground;
   // hills outside the street data (src/terrain.js): drawn mesh + heightfield
   setFlatArea(getNetwork()&&getNetwork().bounds);
+  stage('台北地形');
   await loadDem();
+  stage('全台灣地圖資料');
   // the whole island (tools/build-island.mjs): heights, land cover, OSM tiles
   try{ islandData=await new IslandData().load(); setIslandData(islandData);
     // fields past the street data only where OSM has farmland, grass or woods; elsewhere town ground
@@ -948,6 +954,7 @@ async function init(){
   groundHandles.add(ground.body.collider(0).handle);
   streamer=new CityStreamer(scene,{onColliders:setChunkColliders});
   // MRT stations under the street (src/metro.js, data from tools/build-metro.mjs)
+  stage('捷運地下站');
   const metroData=await loadMetro();
   if(metroData){
     metro=new Metro(metroData); metro.build(); metro.addTo(scene); metro.addColliders(RAPIER,world);
@@ -960,6 +967,7 @@ async function init(){
   // the island MRT and light rail lines (src/mrt.js, data from tools/build-mrt.mjs);
   // the stations src/metro.js already builds round NTUT are left to it
   try{
+    stage('全台捷運路線');
     const md=await (await fetch('data/mrt.json')).json();
     const oldSt=metroData?metroData.stations:[];
     const covered=(L,x,z)=>oldSt.some(o=>Math.hypot(o.c[0]-x,o.c[1]-z)<260&&o.lines.includes(L.id.split('-')[0]));
@@ -982,6 +990,7 @@ async function init(){
     island.hidden=hiddenGround;
     if(mrt) island.keepClear=(x,z,p,ox,oz)=>mrt.inStation(x,z,p,ox,oz);
   }
+  stage('建築');
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }
   // spawn on the north sidewalk of 忠孝東路三段, east of the NTUT gate
@@ -1001,6 +1010,7 @@ async function init(){
   // player car: Kenney Car Kit GLB (CC0). The procedural box car is only
   // a fallback if the model cannot load.
   let car=null;
+  stage('車輛模型');
   try{ car=await loadDrivableCar('sedan.glb'); }
   catch(e){ console.warn('Kenney drivable car failed to load, using procedural fallback car:',e); }
   // player car physics: src/vehicle/carPhysics.js with the 國民轎車 entry of
