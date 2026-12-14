@@ -20,7 +20,19 @@ export function kenneyLoader(){
   loader.setDRACOLoader(draco);
   return loader;
 }
-const WHEELS = ['wheel-front-left','wheel-front-right','wheel-back-left','wheel-back-right'];
+export const WHEELS = ['wheel-front-left','wheel-front-right','wheel-back-left','wheel-back-right'];
+// Physics geometry from the wheel and body bounding boxes (metres, car space,
+// y = 0 at the bottom of the drawn wheels). Used by main.js and by the node
+// tests (which read the same boxes from the GLB), so both drive the same car.
+// boxes: { wheels: [{min:[x,y,z],max:[x,y,z]}] x4 (FL, FR, RL, RR), body: {min,max} }
+export function carGeometry(boxes){
+  const wheels = boxes.wheels.map(b => ({ x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2, z: (b.min[2] + b.max[2]) / 2 }));
+  const wheelRadius = (boxes.wheels[0].max[1] - boxes.wheels[0].min[1]) / 2;
+  const bb = boxes.body;
+  const sx = bb.max[0] - bb.min[0], sz = bb.max[2] - bb.min[2];
+  return { wheels, wheelRadius, width: sx, length: sz, height: bb.max[1],
+    chassis: { hx: sx / 2 * 0.92, hz: sz / 2 * 0.95, y0: Math.max(0.3, wheelRadius * 0.7), y1: bb.max[1] * 0.8 } };
+}
 export async function loadDrivableCar(file = 'sedan.glb'){
   const gltf = await kenneyLoader().loadAsync(DIR + file);
   const model = gltf.scene;
@@ -39,7 +51,10 @@ export async function loadDrivableCar(file = 'sedan.glb'){
   for(const w of wheels) w.rotation.order = 'YXZ';   // steer (y) then spin (x)
   group.traverse(o => { if(o.isMesh){ o.castShadow = true; o.receiveShadow = true; } });
   const size = bb.getSize(new THREE.Vector3());
+  const toBox = b => ({ min: b.min.toArray(), max: b.max.toArray() });
+  const geom = carGeometry({ wheels: wheels.map(w => toBox(new THREE.Box3().setFromObject(w))), body: toBox(bb) });
   return {
+    geom, wheelBaseY: wheels.map(w => w.position.y),
     group, wheels, wheelPos, wheelRadius, body: null,   // body:null = no box-dent rebuild
     doors: [], bumpers: [], steering: new THREE.Object3D(),
     length: size.z, width: size.x, height: bb.max.y,

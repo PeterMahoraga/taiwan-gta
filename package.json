@@ -23,6 +23,7 @@
     "compress-models": "node tools/compress-models.mjs",
     "test-physics": "node tools/test-physics.mjs",
     "test-drive": "node tools/test-drive.mjs",
+    "test-car": "node tools/test-car.mjs",
     "test": "node tools/acceptance.mjs",
     "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs",

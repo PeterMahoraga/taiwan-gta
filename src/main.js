@@ -15,7 +15,10 @@ import { buildCar, buildScooter, buildParkedCar } from './vehicle.js';
 import { VehicleDamage } from './damage.js';
 import { Traffic, applyTrafficLights } from './traffic.js';
 import { loadKenneyCars } from './assets.js';
-import { loadDrivableCar } from './playercar.js';
+import { loadDrivableCar, KENNEY_SCALE } from './playercar.js';
+import { HANDLING } from './config/handling.js';
+import { createCar } from './vehicle/carPhysics.js';
+import { ChaseCamera } from './camera/chaseCamera.js';
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -115,7 +118,9 @@ const state = {
   cityStats:null, fps:0, night:false,
 };
 let world, playerBody, playerCollider, charController, hero;
-let carBody, carController, carVisual, carDamage, parked=[];
+let carBody, carPhys, carVisual, carDamage, parked=[];
+const chase=new ChaseCamera(camera);
+const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
@@ -223,8 +228,10 @@ addEventListener('keydown',e=>{
   if(e.code==='Digit2') setWeapon(1);
   if(e.code==='Digit3') setWeapon(2);
   if(e.code==='KeyT') state.hour=(state.hour+1)%24;
-  if(e.code==='KeyR'&&state.inVehicle){
-    const body=state.vehicleKind==='scooter'?scooterBody:carBody;
+  if(e.code==='KeyC'&&state.inVehicle){ chase.cycle(); state.camToast=1.6; }
+  if(e.code==='KeyR'&&state.inVehicle&&state.vehicleKind==='car') carPhys.flipUpright();
+  else if(e.code==='KeyR'&&state.inVehicle){
+    const body=scooterBody;
     if(body){ const t=body.translation();
       body.setTranslation({x:t.x,y:t.y+1.2,z:t.z},true);
       body.setRotation({x:0,y:0,z:0,w:1},true);
@@ -236,6 +243,7 @@ let dragging=false,lastMX=0,lastMY=0;
 renderer.domElement.addEventListener('pointerdown',e=>{ dragging=true; lastMX=e.clientX; lastMY=e.clientY; });
 addEventListener('pointerup',()=>dragging=false);
 addEventListener('pointermove',e=>{ if(!dragging) return;
+  if(state.inVehicle) chase.drag((e.clientX-lastMX)*0.005);
   state.camYaw-=(e.clientX-lastMX)*0.005;
   state.camPitch=THREE.MathUtils.clamp(state.camPitch+(e.clientY-lastMY)*0.004,-0.15,1.1);
   lastMX=e.clientX; lastMY=e.clientY; });
@@ -252,7 +260,7 @@ function toggleVehicle(){
     const dCar=Math.hypot(p.x-c.x,p.z-c.z);
     const dSco=sc?Math.hypot(p.x-sc.x,p.z-sc.z):1e9;
     if(Math.min(dCar,dSco)>4.2) return;
-    state.inVehicle=true;
+    state.inVehicle=true; chase.reset();
     hero.setState('enterVehicle');
     if(dSco<dCar){
       state.vehicleKind='scooter'; hero.group.visible=true; // seated, ride pose
@@ -269,6 +277,8 @@ function toggleVehicle(){
     const visual=state.vehicleKind==='scooter'?scooterVisual:carVisual;
     const c=body.translation();
     state.inVehicle=false; state.vehicleKind=null; hero.group.visible=true;
+    // on-foot camera carries on from where the driving camera was
+    state.camYaw=Math.atan2(camera.position.x-c.x,camera.position.z-c.z);
     const side=new THREE.Vector3(-2.2,0,0).applyQuaternion(visual.group.quaternion);
     const nx=c.x+side.x, nz=c.z+side.z;
     playerBody.setTranslation({x:nx,y:1.0,z:nz},true);
@@ -280,6 +290,17 @@ function updateHUD(){
   const stars=$('stars'), ws=wantedStyle(state.wanted);
   stars.textContent=ws.text; stars.style.opacity=ws.opacity; stars.style.color=ws.color;
   $('weapon').textContent='武器：'+state.weapons[state.weapon]+'（1/2/3 切換）';
+}
+// tyre surface under the player car: asphalt on a drivable road, paving
+// elsewhere (sidewalks, plazas). Grass / sand need ground-cover data per
+// point, which the chunks don't carry yet. Re-checked every 0.25 s.
+let surfCache={t:-1,s:'asphalt'};
+function surfaceForCar(x,z){
+  const now=performance.now();
+  if(now-surfCache.t<250) return surfCache.s;
+  const net=getNetwork(); let s='asphalt';
+  if(net){ const n=net.nearest(x,z,r=>r.drivable,30); s=n.road&&n.dist<=n.road.w/2+0.5?'asphalt':'paving'; }
+  surfCache={t:now,s}; return s;
 }
 function nearestRoad(x,z){
   const net=getNetwork();
@@ -422,39 +443,21 @@ async function init(){
   let car=null;
   try{ car=await loadDrivableCar('sedan.glb'); }
   catch(e){ console.warn('Kenney drivable car failed to load, using procedural fallback car:',e); }
-  let collider, wheelDefs, wheelR, susp;
+  // player car physics: src/vehicle/carPhysics.js with the 國民轎車 entry of
+  // src/config/handling.js; Rapier only carries the chassis body.
+  let geom;
   if(car){
-    carVisual=car;
-    const c=car.chassis, yc=(c.y0+c.y1)/2;
-    carVisual.yOffset=yc;
-    collider=RAPIER.ColliderDesc.cuboid(c.hx,(c.y1-c.y0)/2,c.hz);
-    wheelR=car.wheelRadius; susp=0.3;
-    // +0.07: static suspension sag under 1200 kg, so the drawn tyres touch y=0
-    wheelDefs=car.wheelPos.map(p=>[p.x,p.y-yc+susp+0.07,p.z]);
+    carVisual=car; geom=car.geom;
   }else{
     carVisual=buildCar({type:'sedan',color:0x8a1f2d});
-    carVisual.yOffset=0.42;
-    collider=RAPIER.ColliderDesc.cuboid(0.88,0.42,2.25);
-    wheelR=0.34; susp=0.42;
-    wheelDefs=[[-0.82,0.05,1.45],[0.82,0.05,1.45],[-0.82,0.05,-1.45],[0.82,0.05,-1.45]];
+    geom={ wheelRadius:0.34, wheels:[[0.82,1.45],[-0.82,1.45],[0.82,-1.45],[-0.82,-1.45]].map(([x,z])=>({x,y:0.34,z})),
+      chassis:{hx:0.88,hz:2.25,y0:0.3,y1:1.2} };
   }
-  carVisual.wheelRadius=wheelR;
+  carVisual.wheelRadius=geom.wheelRadius;
   scene.add(carVisual.group);
-  carBody=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-    .setTranslation(14,1.0,12.8).setRotation({x:0,y:Math.sin(-1.724/2),z:0,w:Math.cos(-1.724/2)})
-    .setLinearDamping(0.08).setAngularDamping(0.55).setCanSleep(false)
-    .setCcdEnabled(true));   // fast car vs thin building walls: no tunnelling
-  world.createCollider(collider.setMass(1200).setFriction(0.55),carBody);
-  carController=world.createVehicleController(carBody);
-  for(const p of wheelDefs){
-    carController.addWheel({x:p[0],y:p[1],z:p[2]},{x:0,y:-1,z:0},{x:1,y:0,z:0},susp,wheelR);
-    const i=carController.numWheels()-1;
-    carController.setWheelSuspensionStiffness(i,32);
-    carController.setWheelSuspensionCompression(i,2.4);
-    carController.setWheelSuspensionRelaxation(i,3.2);
-    carController.setWheelMaxSuspensionTravel(i,0.32);
-    carController.setWheelFrictionSlip(i,2.6);
-  }
+  ({body:carBody,phys:carPhys}=createCar(RAPIER,world,geom,HANDLING.sedan,{x:14,y:0,z:12.8,yaw:-1.724}));
+  carVisual.yOffset=carPhys.yc;
+  carPhys.surfaceAt=surfaceForCar;
   carDamage=new VehicleDamage(scene,carVisual);
   // rideable sport scooter beside the NTUT gate (2-wheel Rapier vehicle)
   scooterVisual=buildScooter({color:0xc23a2a,sport:true});
@@ -498,7 +501,7 @@ async function init(){
   $('loading').style.display='none';
   const shotName=params.get('shot');
   if(shotName){ await renderShot(shotName); return; }
-  window.__game={state,hero,carBody,carController,carDamage,scooterBody,scooterController,renderer,scene,camera,
+  window.__game={state,hero,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
@@ -525,7 +528,7 @@ async function renderShot(name){
   $('tutorial').style.opacity=0;
   const [cx,cy,cz]=p.cam, [lx,ly,lz]=p.look, [vx,vz,vry]=p.car;
   // player + car beside the camera target, so the minimap/location follow it
-  carBody.setTranslation({x:vx,y:0.9,z:vz},true);
+  carBody.setTranslation({x:vx,y:carPhys.yc+0.05,z:vz},true);
   carBody.setRotation({x:0,y:Math.sin(vry/2),z:0,w:Math.cos(vry/2)},true);
   playerBody.setTranslation({x:vx+2.5,y:0.95,z:vz+2.5},true);
   hero.group.position.set(vx+2.5,0,vz+2.5);
@@ -539,7 +542,7 @@ async function renderShot(name){
   if(window.__assetsReady) await window.__assetsReady.catch(()=>{});
   if(window.__hdriReady) await window.__hdriReady;
   // let the car settle on its suspension (physics only, no rendering)
-  for(let i=0;i<90;i++){ carController.updateVehicle(1/60); world.step(); }
+  for(let i=0;i<90;i++){ carPhys.step(world.timestep,CAR_IDLE); world.step(); }
   const ct=carBody.translation(), cr=carBody.rotation();
   carVisual.group.position.set(ct.x,ct.y-carVisual.yOffset,ct.z);
   carVisual.group.quaternion.set(cr.x,cr.y,cr.z,cr.w);
@@ -593,22 +596,28 @@ function loop(now){
     hero.animate(dt,speed,grounded,state.weapon>0);
   } else {
     const isScooter=state.vehicleKind==='scooter';
-    const ctrl=isScooter?scooterController:carController;
-    const fwd=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0);
-    const steerTarget=((keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0))*(isScooter?0.42:0.52);
-    steer+=(steerTarget-steer)*Math.min(1,dt*7);
-    const enginePower=isScooter?1:(carDamage.health<=0?0:carDamage.health<30?0.45:1);
-    const base=isScooter?950:2600;
-    const engine=(fwd>0?-base:fwd<0?base*0.58:0)*enginePower;
-    const nW=ctrl.numWheels();
-    for(let i=0;i<nW;i++){
-      const front=isScooter?i===0:i<2;
-      ctrl.setWheelSteering(i,front?steer:0);
-      ctrl.setWheelEngineForce(i,isScooter?(i===1?engine:0):(i>=2?engine:engine*0.35));
-      ctrl.setWheelBrake(i,keys.has('Space')?55:(fwd===0?4:0));
+    const enginePower=carDamage.health<=0?0:carDamage.health<30?0.45:1;
+    if(isScooter){
+      // scooter keeps the Rapier ray-cast vehicle until milestone S2
+      const ctrl=scooterController;
+      const fwd=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0);
+      const steerTarget=((keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0))*0.42;
+      steer+=(steerTarget-steer)*Math.min(1,dt*7);
+      const engine=fwd>0?-950:fwd<0?950*0.58:0;
+      for(let i=0;i<ctrl.numWheels();i++){
+        ctrl.setWheelSteering(i,i===0?steer:0);
+        ctrl.setWheelEngineForce(i,i===1?engine:0);
+        ctrl.setWheelBrake(i,keys.has('Space')?55:(fwd===0?4:0));
+      }
+      ctrl.updateVehicle(dt);
+      speed=Math.abs(ctrl.currentVehicleSpeed());
+    }else{
+      carPhys.enginePower=enginePower;
+      carPhys.step(world.timestep,{
+        throttle:keys.has('KeyW')?1:0, brake:keys.has('KeyS')?1:0,
+        steer:(keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0), handbrake:keys.has('Space') });
+      speed=Math.abs(carPhys.forwardSpeed);
     }
-    ctrl.updateVehicle(dt);
-    speed=Math.abs(ctrl.currentVehicleSpeed());
     if(speed>16&&state.wanted<1&&Math.random()<dt*0.05){ state.wanted=1; updateHUD(); }
     hero.group.position.copy(activeVisual.group.position);
     if(isScooter){
@@ -617,6 +626,7 @@ function loop(now){
       hero.animate(dt,speed,true,false,{riding:true});
     }
   }
+  if(!(state.inVehicle&&state.vehicleKind==='car')) carPhys.step(world.timestep,CAR_IDLE);
   const velBefore=carBody.linvel();
   prevVel.set(velBefore.x,velBefore.y,velBefore.z);
   world.step();
@@ -635,9 +645,11 @@ function loop(now){
   const ct=carBody.translation(), cr=carBody.rotation();
   carVisual.group.position.set(ct.x,ct.y-carVisual.yOffset,ct.z);
   carVisual.group.quaternion.set(cr.x,cr.y,cr.z,cr.w);
-  wheelSpin+=carController.currentVehicleSpeed()*dt/carVisual.wheelRadius;
-  carVisual.wheels.forEach((w,i)=>{ w.rotation.y=i<2?steer:0; w.rotation.x=wheelSpin; });
-  carVisual.steering.rotation.z=-steer*2.2;
+  // drawn wheels follow each physics wheel: steer, own spin, suspension travel
+  carVisual.wheels.forEach((w,i)=>{ const pw=carPhys.wheels[i];
+    w.rotation.y=i<2?carPhys.steerAngle:0; w.rotation.x=pw.spin;
+    if(carVisual.wheelBaseY) w.position.y=carVisual.wheelBaseY[i]+((pw.contact?pw.x:0)-carPhys.restX)/KENNEY_SCALE; });
+  carVisual.steering.rotation.z=-carPhys.steerAngle*2.2;
   if(scooterBody){
     const st=scooterBody.translation(), sr=scooterBody.rotation();
     scooterVisual.group.position.set(st.x,st.y-0.42,st.z);
@@ -675,28 +687,36 @@ function loop(now){
     n.c.animate(dt,sp,true);
   }
   if(traffic){ traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
-  // spring-arm camera with Rapier raycast
-  const target=new THREE.Vector3(focus.x,focus.y+1.7,focus.z);
-  const dist=state.camDist+(state.inVehicle?Math.min(4.5,speed*0.16):0);
-  const desiredCam=new THREE.Vector3(
-    target.x+Math.sin(state.camYaw)*Math.cos(state.camPitch)*dist,
-    target.y+Math.sin(state.camPitch)*dist,
-    target.z+Math.cos(state.camYaw)*Math.cos(state.camPitch)*dist);
-  const dir=desiredCam.clone().sub(target); const len=dir.length(); dir.normalize();
-  const ray=new RAPIER.Ray({x:target.x,y:target.y,z:target.z},{x:dir.x,y:dir.y,z:dir.z});
-  const hit=world.castRay(ray,len,true,undefined,undefined,
-    state.inVehicle?undefined:playerCollider,state.inVehicle?carBody:undefined);
-  let camPos=desiredCam;
-  if(hit&&hit.timeOfImpact<len-0.3){
-    camPos=target.clone().add(dir.multiplyScalar(Math.max(1.2,hit.timeOfImpact-0.3)));
+  // camera: driving -> src/camera/chaseCamera.js, on foot -> spring arm here
+  let target, hit=null;
+  if(state.inVehicle){
+    chase.lookBack=keys.has('KeyB');
+    const exclude=state.vehicleKind==='scooter'?scooterBody:carBody;
+    const res=chase.update(dt,activeVisual.group,speed,(o,d,len)=>
+      world.castRay(new RAPIER.Ray({x:o.x,y:o.y,z:o.z},{x:d.x,y:d.y,z:d.z}),len,true,undefined,undefined,undefined,exclude));
+    target=res.target; hit=res.hit;
+  }else{
+    target=new THREE.Vector3(focus.x,focus.y+1.7,focus.z);
+    const dist=state.camDist;
+    const desiredCam=new THREE.Vector3(
+      target.x+Math.sin(state.camYaw)*Math.cos(state.camPitch)*dist,
+      target.y+Math.sin(state.camPitch)*dist,
+      target.z+Math.cos(state.camYaw)*Math.cos(state.camPitch)*dist);
+    const dir=desiredCam.clone().sub(target); const len=dir.length(); dir.normalize();
+    const ray=new RAPIER.Ray({x:target.x,y:target.y,z:target.z},{x:dir.x,y:dir.y,z:dir.z});
+    hit=world.castRay(ray,len,true,undefined,undefined,playerCollider,undefined);
+    let camPos=desiredCam;
+    if(hit&&hit.timeOfImpact<len-0.3){
+      camPos=target.clone().add(dir.multiplyScalar(Math.max(1.2,hit.timeOfImpact-0.3)));
+    }
+    if(camPos.y<0.55) camPos.y=0.55;
+    camera.position.lerp(camPos,Math.min(1,dt*10));
+    camera.lookAt(target);
   }
-  if(camPos.y<0.55) camPos.y=0.55;
-  camera.position.lerp(camPos,Math.min(1,dt*(state.inVehicle?4.2:10)));
   // violation = final camera beyond the spring-arm hit or below ground+0.5
   if(hit&&camera.position.distanceTo(target)>hit.timeOfImpact+0.05)
     state.cameraViolations++;
-  if(camera.position.y<0.5){ state.cameraViolations++; camera.position.y=0.5; }
-  camera.lookAt(target);
+  if(camera.position.y<0.5){ state.cameraViolations++; camera.position.y=0.5; camera.lookAt(target); }
   updateOccluderFade(target);
   if(!state.tutorialDone){
     const moved=state.startPos?hero.group.position.distanceTo(state.startPos):0;
@@ -709,16 +729,17 @@ function loop(now){
   $('speed').innerHTML=state.inVehicle
     ? Math.round(speed*3.6)+' km/h'+(state.vehicleKind==='scooter'
       ? '<br><span style="font-size:14px">機車</span>'
-      : '<br><span style="font-size:14px">車況 '+Math.round(carDamage.health)+'%'+
+      : '<br><span style="font-size:14px">'+(carPhys.gear<0?'R':carPhys.gear+' 檔')+'・車況 '+Math.round(carDamage.health)+'%'+
         (carDamage.burning?' 起火！':carDamage.smoking?' 冒煙':'')+'</span>')
     : '';
+  if(state.camToast>0){ state.camToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">鏡頭：'+chase.modeName+'（C 切換）</span>'; }
   if(state.debug){
-    const wheels=[0,1,2,3].map(i=>carController.wheelIsInContact(i)?'接地':'離地').join(' ');
+    const carLines=carPhys.debugLines().join('\n');
     const cs=streamer?streamer.stats:{};
     $('debug').textContent=
       `座標 x=${focus.x.toFixed(1)} z=${focus.z.toFixed(1)} y=${focus.y.toFixed(2)}\n`+
       `getHeight=0.00 水深=${waterDepthAt(focus.x,focus.z,0,streamer?streamer.waterBodies:[]).toFixed(2)}m 地表=${surfaceTypeAt(focus.x,focus.z,0,streamer?streamer.waterBodies:[],nearestRoad(focus.x,focus.z).dist<20)} 動畫=${hero.state} 載具=${state.vehicleKind||'步行'}\n`+
-      `四輪 ${wheels} 車況=${Math.round(carDamage.health)}%\n`+
+      `車況=${Math.round(carDamage.health)}% 鏡頭=${state.inVehicle?chase.modeName:'步行'}\n${carLines}\n`+
       `draw calls=${renderer.info.render.calls} 三角形=${renderer.info.render.triangles}\n`+
       `FPS=${state.fps} 鏡頭違規=${state.cameraViolations} 畫質=${state.quality}\n`+
       `chunk 載入=${cs.chunksLoaded}/${cs.totalChunks} 近/中/遠=${cs.near}/${cs.mid}/${cs.far} `+

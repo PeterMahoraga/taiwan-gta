@@ -16,8 +16,9 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { StreetNetwork, setNetwork } from '../src/streets.js';
 import { CityStreamer } from '../src/city.js';
-import * as playercar from '../src/playercar.js';
-const KENNEY_SCALE = playercar.KENNEY_SCALE, KENNEY_WIDTH = playercar.KENNEY_WIDTH ?? 1;
+import { HANDLING } from '../src/config/handling.js';
+import { createCar } from '../src/vehicle/carPhysics.js';
+import { sedanGeometry } from './car-geom.mjs';
 
 const ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'measureText' ? () => ({ width: 10 }) :
   k === 'createLinearGradient' || k === 'createRadialGradient' ? () => ({ addColorStop() {} }) : () => {}),
@@ -36,41 +37,14 @@ await RAPIER.init();
 let fail = 0;
 const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) fail++; };
 
-// --- Kenney sedan as driven in main.js: wheel and body sizes read from
-// sedan.glb's own nodes, scaled like src/playercar.js, chassis box and
-// suspension exactly as in loadDrivableCar() / main.js ---
-const CAR = (() => {
-  const b = readFileSync(join(root, 'public/models/kenney-car-kit/Models/GLB format/sedan.glb'));
-  const j = JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString());
-  const sx = KENNEY_SCALE * KENNEY_WIDTH, s = KENNEY_SCALE;
-  const node = n => j.nodes.find(o => o.name === n);
-  const box = n => { const o = node(n), acc = j.meshes[o.mesh].primitives.map(p => j.accessors[p.attributes.POSITION]);
-    const t = o.translation || [0, 0, 0];
-    return { min: [0, 1, 2].map(k => (Math.min(...acc.map(a => a.min[k])) + t[k]) * (k ? s : sx)),
-      max: [0, 1, 2].map(k => (Math.max(...acc.map(a => a.max[k])) + t[k]) * (k ? s : sx)) }; };
-  const wheels = ['wheel-front-left', 'wheel-front-right', 'wheel-back-left', 'wheel-back-right']
-    .map(n => [node(n).translation[0] * sx, node(n).translation[2] * s]);
-  const wb = box('wheel-front-left'), bb = box('body');
-  const wheelR = (wb.max[1] - wb.min[1]) / 2;
-  return { wheelR, wheels, hx: (bb.max[0] - bb.min[0]) / 2 * 0.92, hz: (bb.max[2] - bb.min[2]) / 2 * 0.95,
-    y0: Math.max(0.3, wheelR * 0.7), y1: bb.max[1] * 0.8, susp: 0.3, width: bb.max[0] - bb.min[0] };
-})();
-console.log(`car: ${CAR.width.toFixed(2)} m wide, wheel radius ${CAR.wheelR.toFixed(3)} m, chassis bottom ${CAR.y0.toFixed(2)} m`);
+// --- the player car as driven in main.js: Kenney sedan geometry read from
+// sedan.glb (tools/car-geom.mjs, same formula as src/playercar.js) and the
+// 國民轎車 handling with src/vehicle/carPhysics.js ---
+const GEOM = sedanGeometry(), H = HANDLING.sedan;
+console.log(`car: ${GEOM.width.toFixed(2)} m wide, wheel radius ${GEOM.wheelRadius.toFixed(3)} m, chassis bottom ${GEOM.chassis.y0.toFixed(2)} m`);
 function makeCar(world, x, z, yaw, y = 0) {
-  const yc = (CAR.y0 + CAR.y1) / 2;
-  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y + 1.0, z)
-    .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
-    .setLinearDamping(0.08).setAngularDamping(0.55).setCanSleep(false).setCcdEnabled(true));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(CAR.hx, (CAR.y1 - CAR.y0) / 2, CAR.hz)
-    .setMass(1200).setFriction(0.55), body);
-  const vc = world.createVehicleController(body);
-  for (const [wx, wz] of CAR.wheels) {
-    vc.addWheel({ x: wx, y: CAR.wheelR - yc + CAR.susp + 0.07, z: wz }, { x: 0, y: -1, z: 0 }, { x: 1, y: 0, z: 0 }, CAR.susp, CAR.wheelR);
-    const i = vc.numWheels() - 1;
-    vc.setWheelSuspensionStiffness(i, 32); vc.setWheelSuspensionCompression(i, 2.4);
-    vc.setWheelSuspensionRelaxation(i, 3.2); vc.setWheelMaxSuspensionTravel(i, 0.32); vc.setWheelFrictionSlip(i, 2.6);
-  }
-  return { body, vc };
+  const c = createCar(RAPIER, world, GEOM, H, { x, y, z, yaw });
+  return { body: c.body, phys: c.phys };
 }
 const yawOf = q => Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
 // Drive along a polyline like a careful player: steer at a point 5 m ahead
@@ -92,18 +66,14 @@ function drive(world, car, path, secs, maxSpeed = 8) {
     const [tx, tz] = at(along + 5);
     const yaw = yawOf(car.body.rotation());
     let d = Math.atan2(tx - t.x, tz - t.z) - yaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-    const v = Math.abs(car.vc.currentVehicleSpeed());
-    if (reverse > 0) { reverse--; steer = -Math.sign(d) * 0.52; }
-    else steer = Math.max(-0.52, Math.min(0.52, d * 1.6));
-    const f = reverse > 0 ? 1500 : (v < maxSpeed ? -2600 : 0);
-    for (let w = 0; w < 4; w++) {
-      car.vc.setWheelSteering(w, w < 2 ? steer : 0);
-      car.vc.setWheelEngineForce(w, w >= 2 ? f : f * 0.35);
-      car.vc.setWheelBrake(w, v > maxSpeed + 2 ? 20 : 0);
-    }
-    car.vc.updateVehicle(1 / 60); world.step();
-    if (reverse === 0 && s > 60) { if (v < 0.3) slow++; else slow = 0;
-      if (slow > 90) { slow = 0; reverse = 60; recoveries++;
+    const v = Math.abs(car.phys.forwardSpeed);
+    if (reverse > 0) { reverse--; steer = -Math.sign(d); }
+    else steer = Math.max(-1, Math.min(1, d * 3));
+    const input = reverse > 0 ? { throttle: 0, brake: 1, steer, handbrake: false }
+      : { throttle: v < maxSpeed ? 1 : 0, brake: v > maxSpeed + 2 ? 0.5 : 0, steer, handbrake: false };
+    car.phys.step(1 / 60, input); world.step();
+    if (reverse === 0 && s > 60 && car.phys.gear > 0) { if (v < 0.3) slow++; else slow = 0;
+      if (slow > 90) { slow = 0; reverse = 75; recoveries++;
         if (recoveries > 4) { const touch = []; world.contactPairsWith(car.body.collider(0), o => touch.push(o.handle));
           return { ok: false, at: car.body.translation(), touch, along: along.toFixed(0) + '/' + total.toFixed(0) }; } } }
   }

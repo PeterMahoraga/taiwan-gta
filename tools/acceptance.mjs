@@ -6,6 +6,9 @@
 // Screenshot/FPS on real Windows hardware remain manual (see README).
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execSync } from 'node:child_process';
+import { HANDLING } from '../src/config/handling.js';
+import { createCar } from '../src/vehicle/carPhysics.js';
+import { sedanGeometry } from './car-geom.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import RAPIER from '@dimforge/rapier3d-compat';
@@ -235,15 +238,14 @@ await RAPIER.init();
     }
     return { body, vc };
   };
-  const car = mkVehicle(0, 20, [[-0.82,0.05,1.45],[0.82,0.05,1.45],[-0.82,0.05,-1.45],[0.82,0.05,-1.45]], 180);
-  for (let i = 0; i < 60; i++) { car.vc.updateVehicle(1 / 60); world.step(); }
-  const contact = [0,1,2,3].every(i => car.vc.wheelIsInContact(i));
-  for (let i = 0; i < 300; i++) {
-    for (let w = 0; w < 4; w++) car.vc.setWheelEngineForce(w, w >= 2 ? -2600 : -900);
-    car.vc.updateVehicle(1 / 60); world.step();
-  }
+  // player car: src/vehicle/carPhysics.js (S1), same geometry and handling as main.js
+  const car = createCar(RAPIER, world, sedanGeometry(), HANDLING.sedan, { x: 0, z: 20 });
+  const idle = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+  for (let i = 0; i < 60; i++) { car.phys.step(1 / 60, idle); world.step(); }
+  const contact = car.phys.wheels.every(w => w.contact);
+  for (let i = 0; i < 300; i++) { car.phys.step(1 / 60, { ...idle, throttle: 1 }); world.step(); }
   check('physics car 4 wheels contact + drives', contact && Math.abs(car.body.translation().z - 20) > 5,
-    `speed ${car.vc.currentVehicleSpeed().toFixed(1)} m/s`);
+    `speed ${car.phys.forwardSpeed.toFixed(1)} m/s, gear ${car.phys.gear}`);
   const sco = mkVehicle(30, 20, [[0,-0.05,0.72],[0,-0.05,-0.72]], 90);
   for (let i = 0; i < 60; i++) { sco.vc.updateVehicle(1 / 60); world.step(); }
   const scoContact = [0,1].every(i => sco.vc.wheelIsInContact(i));
@@ -280,9 +282,21 @@ await RAPIER.init();
 // 13. camera spring-arm / occluder fade source model
 {
   const main = readFileSync(join(root, 'src/main.js'), 'utf8');
+  const chase = readFileSync(join(root, 'src/camera/chaseCamera.js'), 'utf8');
   check('camera spring-arm + violation count + occluder fade 30%',
     main.includes('castRay') && main.includes('cameraViolations++') &&
-    main.includes('opacity=shouldFade?0.3') && main.includes('speed*0.16'));
+    main.includes('opacity=shouldFade?0.3') && main.includes('chase.update') &&
+    chase.includes('hit.timeOfImpact - C.wallGap'));
+}
+
+// 14. car physics numbers (tools/test-car.mjs, spec section 18)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-car.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('car physics test (0-100, 100-0, handbrake, rest, rollover)', ok,
+    `${pick(/0-100 km\/h: [\d.]+ s/)}; ${pick(/stops in [\d.]+ m/)}`);
 }
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);
