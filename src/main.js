@@ -28,6 +28,7 @@ import { findLedge, startClimb, climbStep } from './climb.js';
 import { Metro, loadMetro, punchHoles } from './metro.js';
 import { Trains } from './train.js';
 import { TRAIN } from './config/train.js';
+import { METRO } from './config/metro.js';
 let metro=null;                       // underground stations (src/metro.js)
 let trains=null;                      // MRT trains and tunnels (src/train.js)
 const groundHandles=new Set();        // street ground colliders the walker leaves out underground
@@ -438,6 +439,39 @@ function buildMinimap(){
   }
   minimapCanvas=cv; minimapOrigin={minX,minZ};
 }
+// MRT on the maps: the tracks the trains run on (line colours), stations,
+// exits. Drawn once into the minimap canvas, and handed to the M map.
+function metroMapInfo(data,tr){
+  const tracks=[];
+  for(const t of tr.lines.tracks){
+    if(t.dir!==1) continue;                       // one line per route is enough at map scale
+    // from just before the first station to just after the last (the tunnel
+    // beyond, where trains come from and go, is left off the map)
+    const n=t.X.length-1, a=Math.max(0,Math.floor(t.stops[0].s-120)), b=Math.min(n,Math.ceil(t.stops[t.stops.length-1].s+120));
+    const pts=[]; for(let i=a;i<b;i+=8) pts.push([t.X[i],t.Z[i]]);
+    pts.push([t.X[b],t.Z[b]]);
+    tracks.push({line:t.line,pts});
+  }
+  return { lines:METRO.lines, tracks,
+    stations:data.stations.map(s=>({name:s.name,c:s.c,lines:s.lines.filter(l=>METRO.lines[l])})),
+    exits:data.exits.map(e=>({ref:e.ref,c:(e.kiosk||e).c||e.top})) };
+}
+function addMetroToMinimap(info){
+  if(!minimapCanvas) return;
+  const g=minimapCanvas.getContext('2d'), P=([x,z])=>[(x-minimapOrigin.minX)*MM_PX,(z-minimapOrigin.minZ)*MM_PX];
+  const hex=c=>'#'+c.toString(16).padStart(6,'0');
+  g.lineCap='round'; g.lineJoin='round';
+  for(const pass of [0,1]) for(const t of info.tracks){
+    g.strokeStyle=pass?hex(info.lines[t.line].color):'#15181b'; g.lineWidth=(pass?7:11)*MM_PX;
+    g.beginPath(); t.pts.forEach((p,i)=>{ const [X,Y]=P(p); i?g.lineTo(X,Y):g.moveTo(X,Y); }); g.stroke();
+  }
+  for(const e of info.exits){ const [X,Y]=P(e.c); g.fillStyle='#1b6e3a'; g.strokeStyle='#fff'; g.lineWidth=2; g.fillRect(X-5,Y-5,10,10); g.strokeRect(X-5,Y-5,10,10); }
+  for(const st of info.stations){
+    const [X,Y]=P(st.c), r=16*MM_PX;
+    g.fillStyle='#fff'; g.beginPath(); g.arc(X,Y,r,0,7); g.fill();
+    st.lines.forEach((l,i)=>{ g.strokeStyle=hex(info.lines[l].color); g.lineWidth=4; g.beginPath(); g.arc(X,Y,r+2+i*4,0,7); g.stroke(); });
+  }
+}
 function drawMinimap(x,z,yaw){
   const cv=$('minimap'), g=cv.getContext('2d'), S=cv.width, scale=S/900;
   g.clearRect(0,0,S,S);
@@ -542,6 +576,7 @@ async function init(){
     for(const m of [...Object.values(streamer.surfMats),streamer.markMat,streamer.surfFarMat,base.ground.material]) punchHoles(m);
     metro.setHoles();
     trains=new Trains(metro,metroData); trains.addTo(scene);
+    const mi=metroMapInfo(metroData,trains); addMetroToMinimap(mi); if(bigMap) bigMap.setMetro(mi);
   }
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }
@@ -622,7 +657,7 @@ async function init(){
   $('loading').style.display='none';
   const shotName=params.get('shot');
   if(shotName){ await renderShot(shotName); return; }
-  window.__game={state,hero,playerBody,world,RAPIER,metro,trains,groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
+  window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;

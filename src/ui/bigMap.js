@@ -7,6 +7,9 @@
 //
 // Only the area in data/chunks has streets; the rest of the island shows
 // landmarks only, and the map says so.
+//
+// MRT (setMetro): the tracks the game's trains run on, in each line's
+// colour, the stations and, zoomed in, the numbered exits.
 const COLORS = {
   sea: '#1d3a4f', land: '#2e3236', dataArea: '#34383c', green: '#36503a', water: '#3f7ea6',
   road: '#9ea3a7', main: '#e8e4d8', bridge: '#b9ab84', walk: '#4c5156', subway: '#e0503c', rail: '#d8d8d8',
@@ -17,7 +20,7 @@ export class BigMap {
   constructor({ getNetwork, landmarks, project }) {
     this.getNetwork = getNetwork; this.landmarks = landmarks; this.project = project;
     this.open = false; this.scale = 0.45; this.cx = 0; this.cz = 0;
-    this.waypoint = null; this.route = null;
+    this.waypoint = null; this.route = null; this.metro = null;
     const cv = document.createElement('canvas');
     cv.id = 'bigmap';
     Object.assign(cv.style, { position: 'fixed', inset: '0', width: '100vw', height: '100vh', display: 'none',
@@ -44,6 +47,42 @@ export class BigMap {
       const [sx, sy] = this.toScreen(wx, wz);
       this.cx += (sx - e.clientX) / this.scale; this.cz += (sy - e.clientY) / this.scale;
     }, { passive: false });
+  }
+  // info: { lines: {code: {name, color}}, tracks: [{line, pts}], stations: [{name, c, lines}], exits: [{ref, c}] }
+  setMetro(info) { this.metro = info; }
+  drawMetro(g, s) {
+    const M = this.metro; if (!M) return;
+    const hex = c => '#' + c.toString(16).padStart(6, '0');
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const pass of [0, 1]) for (const t of M.tracks) {
+      g.strokeStyle = pass ? hex(M.lines[t.line].color) : '#15181b';
+      g.lineWidth = Math.max(pass ? 3 : 5.5, (pass ? 7 : 11) * s);
+      g.beginPath(); t.pts.forEach(([x, z], i) => { const [X, Y] = this.toScreen(x, z); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke();
+    }
+    if (s > 0.9) {
+      g.font = 'bold 10px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      for (const e of M.exits) {
+        const [X, Y] = this.toScreen(e.c[0], e.c[1]);
+        g.fillStyle = '#1b6e3a'; g.strokeStyle = '#fff'; g.lineWidth = 1.5;
+        g.beginPath(); g.rect(X - 8, Y - 8, 16, 16); g.fill(); g.stroke();
+        g.fillStyle = '#fff'; g.fillText(e.ref || '', X, Y + 0.5);
+      }
+      g.textBaseline = 'alphabetic';
+    }
+    const r = Math.max(6, 16 * s);
+    for (const st of M.stations) {
+      const [X, Y] = this.toScreen(st.c[0], st.c[1]);
+      g.fillStyle = '#ffffff'; g.beginPath(); g.arc(X, Y, r, 0, 7); g.fill();
+      st.lines.forEach((l, i) => {
+        g.strokeStyle = hex(M.lines[l].color); g.lineWidth = Math.max(2.5, 4 * s);
+        g.beginPath(); g.arc(X, Y, r + (i + 0.5) * g.lineWidth, 0, 7); g.stroke();
+      });
+      if (s > 0.08) {
+        g.font = 'bold 13px sans-serif'; g.textAlign = 'left';
+        g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.75)'; g.strokeText(`捷運${st.name}站`, X + r + 8, Y + 4);
+        g.fillStyle = '#ffffff'; g.fillText(`捷運${st.name}站`, X + r + 8, Y + 4);
+      }
+    }
   }
   toScreen(x, z) { return [(x - this.cx) * this.scale + this.W / 2, (z - this.cz) * this.scale + this.H / 2]; }
   toWorld(sx, sy) { return [(sx - this.W / 2) / this.scale + this.cx, (sy - this.H / 2) / this.scale + this.cz]; }
@@ -116,6 +155,7 @@ export class BigMap {
         g.fillText('目前只有這一塊有街道資料', (ax + bx) / 2, by + 16);
       }
     }
+    this.drawMetro(g, s);
     // route
     if (this.route) {
       g.strokeStyle = COLORS.route; g.lineWidth = Math.max(3, 4 * s); g.globalAlpha = 0.9;
@@ -143,14 +183,27 @@ export class BigMap {
     g.beginPath(); g.moveTo(0, 12); g.lineTo(-8, -9); g.lineTo(0, -4); g.lineTo(8, -9); g.closePath(); g.fill(); g.stroke();
     g.restore();
     // legend, scale bar
-    g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 330, 118);
+    const legendH = this.metro ? 162 : 118;
+    g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 330, legendH);
     g.fillStyle = COLORS.text;
     g.fillText('地圖（M 或 Esc 關閉，遊戲暫停中）', 22, 34);
     g.fillText('滾輪縮放、拖曳移動、點一下設導航點', 22, 56);
     g.fillText('再點導航點取消；紫線是 GPS 路線', 22, 78);
     const dist = this.waypoint ? (this.route ? this.route.metres : Math.hypot(this.waypoint.x - player.x, this.waypoint.z - player.z)) : null;
     g.fillText(dist === null ? '還沒設導航點' : `導航點距離 ${dist >= 1000 ? (dist / 1000).toFixed(1) + ' km' : Math.round(dist) + ' m'}${this.route ? '（沿道路）' : '（直線）'}`, 22, 100);
-    g.fillText('© OpenStreetMap contributors', 22, 122);
+    let ly = 122;
+    if (this.metro) {
+      const hex = c => '#' + c.toString(16).padStart(6, '0');
+      let lx = 22;
+      for (const [code, L] of Object.entries(this.metro.lines)) {
+        if (!this.metro.tracks.some(t => t.line === code)) continue;
+        g.fillStyle = hex(L.color); g.fillRect(lx, ly - 9, 22, 6);
+        g.fillStyle = COLORS.text; g.fillText(L.name, lx + 28, ly); lx += 28 + g.measureText(L.name).width + 16;
+      }
+      g.fillText('捷運：彩色線可搭乘，在月台按 E 上車', 22, ly + 22);
+      ly += 44;
+    }
+    g.fillStyle = COLORS.text; g.fillText('© OpenStreetMap contributors', 22, ly);
     const nice = [1, 2, 5]; let len = 1;
     for (let e = 0; e < 7; e++) for (const n of nice) { const L = n * 10 ** e; if (L * s <= 160) len = L; }
     g.fillStyle = '#fff'; g.fillRect(W - 30 - len * s, H - 30, len * s, 4);
