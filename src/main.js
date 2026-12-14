@@ -26,7 +26,10 @@ import { Terrain, setFlatArea, loadDem } from './terrain.js';
 import { animateWater, swimWaterAt } from './waterSurface.js';
 import { findLedge, startClimb, climbStep } from './climb.js';
 import { Metro, loadMetro, punchHoles } from './metro.js';
+import { Trains } from './train.js';
+import { TRAIN } from './config/train.js';
 let metro=null;                       // underground stations (src/metro.js)
+let trains=null;                      // MRT trains and tunnels (src/train.js)
 const groundHandles=new Set();        // street ground colliders the walker leaves out underground
 let climbing=null, spaceWas=false;   // walker climbing state (src/climb.js)
 
@@ -309,9 +312,30 @@ renderer.domElement.addEventListener('click',()=>{
     try{ const r=renderer.domElement.requestPointerLock(); if(r&&r.catch) r.catch(()=>{}); }catch(e){}
   if(state.weapon>0&&!state.inVehicle){ state.wanted=Math.min(5,state.wanted+1); updateHUD(); if(hero) hero.setState('shoot'); }
 });
+// MRT: E at an open train door gets on, E in the train at a station gets off
+function trainAction(){
+  if(state.onTrain){
+    const p=trains.alight(); if(!p) return true;
+    state.onTrain=false; playerCollider.setEnabled(true);
+    playerBody.setTranslation({x:p.x,y:p.y+0.95,z:p.z},true);
+    hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.yaw;
+    state.camYaw=p.yaw+Math.PI; vy=0; grounded=true;
+    return true;
+  }
+  if(state.inVehicle) return false;
+  const pb=playerBody.translation(), d=trains.boardable(pb.x,pb.y-0.95,pb.z);
+  if(!d) return false;
+  trains.board(d); state.onTrain=true; playerCollider.setEnabled(false);
+  const p=trains.pose(), cp=p.cp;
+  state.trainYaw=p.carYaw; state.trainHeroRel=Math.atan2(-cp.lx,-cp.lz)-p.carYaw;
+  state.camYaw=Math.atan2(-cp.fx,-cp.fz);
+  return true;
+}
+const wrapAngle=a=>Math.atan2(Math.sin(a),Math.cos(a));
 function setWeapon(i){ state.weapon=i; updateHUD(); }
 function toggleVehicle(){
   if(!hero||climbing) return;
+  if(trains&&trainAction()) return;
   const p=hero.group.position;
   if(!state.inVehicle){
     const c=carBody.translation(), sc=scooterBody?scooterBody.translation():null;
@@ -517,6 +541,7 @@ async function init(){
     streamer.keepClear=(x,z,r)=>metro.blocked(x,z,r);
     for(const m of [...Object.values(streamer.surfMats),streamer.markMat,streamer.surfFarMat,base.ground.material]) punchHoles(m);
     metro.setHoles();
+    trains=new Trains(metro,metroData); trains.addTo(scene);
   }
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }
@@ -597,7 +622,7 @@ async function init(){
   $('loading').style.display='none';
   const shotName=params.get('shot');
   if(shotName){ await renderShot(shotName); return; }
-  window.__game={state,hero,playerBody,world,RAPIER,metro,groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
+  window.__game={state,hero,playerBody,world,RAPIER,metro,trains,groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
@@ -678,8 +703,33 @@ async function renderShot(name){
     hero.group.position.set(wx,wy,wz); hero.group.rotation.y=wr||0;
     for(let i=0;i<10;i++) hero.animate(1/60,0,true,false,{});
   }
+  // &trainT=<s>: run the trains that long first; &waitTrain: until a train
+  // stands with open doors at the walker; &ride=<s>: get on it and ride that
+  // long (camera from the riding camera, &rideYaw / &ridePitch relative to the car)
+  let rideLabel=null;
+  if(trains){
+    if(params.has('trainT')) for(let i=0,n=Math.round(parseFloat(params.get('trainT'))/0.1);i<n;i++) trains.lines.update(0.1);
+    if(params.has('waitTrain')&&wpos) for(let i=0;i<6000&&!trains.boardable(...wpos);i++) trains.lines.update(0.1);
+    if(params.has('ride')&&wpos){
+      const d=trains.boardable(...wpos);
+      if(d){
+        trains.board(d); state.onTrain=true;
+        for(let i=0,n=Math.round(parseFloat(params.get('ride'))/0.1);i<n;i++) trains.lines.update(0.1);
+        if(params.has('rideX')) trains.ride.x=parseFloat(params.get('rideX'));
+        if(params.has('rideZ')) trains.ride.zt+=parseFloat(params.get('rideZ'));
+        const p=trains.pose(); hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.carYaw+parseFloat(params.get('heroYaw')||'0');
+        for(let i=0;i<10;i++) hero.animate(1/60,0,true,false,{});
+        trains.update(0,-20);
+        trains.camera(camera,1,p.carYaw+parseFloat(params.get('rideYaw')||'3.14159'),parseFloat(params.get('ridePitch')||'0.1'),3.2);
+        rideLabel=trains.label();
+        console.log('shot ride',rideLabel,'train s',trains.ride.train.s.toFixed(1),'v',trains.ride.train.v.toFixed(1));
+      }else console.log('shot ride: no open door at the walker');
+    }
+    trains.update(0,camera.position.y);
+  }
   applyTimecycle();
-  if(metro){ metro.update(cx,cz); applyUnderground(cy<-0.4, wpos?metro.where(...wpos):null); }
+  if(metro){ metro.update(camera.position.x,camera.position.z); applyUnderground(camera.position.y<-0.4, rideLabel?{label:rideLabel}:wpos?metro.where(...wpos):null);
+    if(trains) trains.fog(scene,camera.position.y); }
   updateLandmarks(ct.x,ct.z);
   const yaw=Math.atan2(cx-lx,cz-lz);
   drawMinimap(ct.x,ct.z,yaw);
@@ -710,7 +760,22 @@ function loop(now){
   }
   if(bigMap&&bigMap.open){ bigMap.draw(focus,heading); return; }  // paused while the map is open
   let speed=0;
-  if(!state.inVehicle){
+  if(trains) trains.update(dt,camera.position.y);
+  if(state.onTrain&&trains&&trains.ride){
+    // in the train: walk along the aisle, the view turns with the train
+    const f=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0), s=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
+    const sin=Math.sin(state.camYaw), cos=Math.cos(state.camYaw);
+    let mx=(-sin*f+cos*s), mz=(-cos*f-sin*s); const ml=Math.hypot(mx,mz)||1;
+    if(f||s){ mx=mx/ml*TRAIN.walk; mz=mz/ml*TRAIN.walk; } else { mx=0; mz=0; }
+    speed=Math.hypot(mx,mz);
+    const p=trains.walk(dt,mx,mz), turn=wrapAngle(p.carYaw-state.trainYaw);
+    state.camYaw+=turn; state.trainYaw=p.carYaw;
+    if(speed>0.1) state.trainHeroRel=Math.atan2(mx,mz)-p.carYaw;
+    playerBody.setNextKinematicTranslation({x:p.x,y:p.y+0.95,z:p.z});
+    hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.carYaw+state.trainHeroRel;
+    hero.animate(dt,speed,true,false,{});
+    state.underground=true;
+  } else if(!state.inVehicle){
     const sprint=keys.has('ShiftLeft')||keys.has('ShiftRight');
     // swimming in a pond: slower, no jump, body sinks to the shoulders
     const pb=playerBody.translation();
@@ -873,6 +938,9 @@ function loop(now){
     const res=chase.update(dt,activeVisual.group,speed,(o,d,len)=>
       world.castRay(new RAPIER.Ray({x:o.x,y:o.y,z:o.z},{x:d.x,y:d.y,z:d.z}),len,true,undefined,undefined,undefined,exclude));
     target=res.target; hit=res.hit;
+  }else if(state.onTrain&&trains&&trains.ride){
+    const h=trains.camera(camera,dt,state.camYaw,state.camPitch,state.camDist);
+    target=new THREE.Vector3(h[0],h[1],h[2]);
   }else{
     target=new THREE.Vector3(focus.x,focus.y+1.7,focus.z);
     const dist=state.camDist;
@@ -904,7 +972,9 @@ function loop(now){
       $('tutorial').style.opacity=0; state.tutorialDone=true; }
   }
   applyTimecycle();
-  if(metro){ metro.update(focus.x,focus.z); applyUnderground(camera.position.y<-0.4, metro.where(focus.x,focus.y,focus.z)); }
+  if(metro){ metro.update(focus.x,focus.z);
+    applyUnderground(camera.position.y<-0.4, state.onTrain&&trains?{label:trains.label()}:metro.where(focus.x,focus.y,focus.z));
+    if(trains) trains.fog(scene,camera.position.y); }
   updateLandmarks(focus.x,focus.z);
   drawMinimap(focus.x,focus.z,state.camYaw);
   $('speed').innerHTML=state.inVehicle
@@ -915,6 +985,10 @@ function loop(now){
     : '';
   if(state.wpToast>0){ state.wpToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">到達導航點</span>'; }
   if(state.carFlooded&&state.inVehicle&&state.vehicleKind==='car') $('speed').innerHTML+='<br><span style="font-size:14px">車子泡水熄火，按 E 下車（修車可修好）</span>';
+  if(trains&&!state.inVehicle&&!state.onTrain&&state.underground){
+    const d=trains.boardable(focus.x,focus.y,focus.z);
+    if(d) $('speed').innerHTML+='<br><span style="font-size:14px">按 E 上車：'+d.train.track.name+' 往'+d.train.track.dest+'</span>';
+  }
   if(state.swimming&&!state.inVehicle) $('speed').innerHTML+='<br><span style="font-size:14px">游泳中</span>';
   if(state.fellToast>0){ state.fellToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">掉出地圖，已放回最近的路面</span>'; }
   if(state.camToast>0){ state.camToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">鏡頭：'+chase.modeName+'（C 切換）</span>'; }

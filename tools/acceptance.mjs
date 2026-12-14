@@ -372,5 +372,14 @@ await RAPIER.init();
   check('metro: walk from every exit kiosk down to every platform and back up to the street', ok, `${n}/${t} cases`);
 }
 
+// 23. MRT trains: doors meet the screen doors, board / ride / get off on every track (tools/test-train.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-train.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('trains: doors at the screen doors, edge holds, board, ride to the next station and get off on every track', ok, `${n}/${t} cases`);
+}
+
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { METRO } from './config/metro.js';
+import { TRAIN } from './config/train.js';
 // Underground metro stations from public/data/metro.json
 // (tools/build-metro.mjs): exit kiosks on the street, stairs down to a
 // concourse, stairs down to island platforms with platform screen doors,
@@ -62,7 +63,7 @@ const local = (p, c, u) => { const d = sub(p, c); return [d[0] * u[0] + d[1] * u
 const rectPts = (c, u, L, W) => { const v = perp(u); return [add(add(c, u, -L / 2), v, -W / 2), add(add(c, u, L / 2), v, -W / 2), add(add(c, u, L / 2), v, W / 2), add(add(c, u, -L / 2), v, W / 2)]; };
 
 // collects triangles per material and for the physics trimesh
-class Geo {
+export class Geo {
   constructor(){ this.parts = new Map(); this.cv = []; this.ci = []; }
   part(key){ let p = this.parts.get(key); if(!p){ p = { pos: [], uv: [], col: [], idx: [] }; this.parts.set(key, p); } return p; }
   // quad a,b,c,d (counter-clockwise seen from the front), uv per corner
@@ -80,6 +81,12 @@ class Geo {
     const c0 = shade ? 0.78 : 1, c1 = 1;
     this.quad(key, [a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]],
       [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], [c0, c0, c1, c1], solid);
+  }
+  // collider only (no drawing): a vertical quad a->b, y0..y1
+  collide(a, b, y0, y1){
+    const m = this.cv.length / 3;
+    for(const q of [[a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]], [a[0], y1, a[1]]]) this.cv.push(q[0], q[1], q[2]);
+    this.ci.push(m, m + 1, m + 2, m, m + 2, m + 3);
   }
   // axis box (rotated by u in xz): centre c, y0..y1, half sizes along u and v
   box(key, c, u, hs, hv, y0, y1, solid = true, tile = 1){
@@ -222,6 +229,12 @@ export class Metro {
       return k;
     });
     this.stationGroups = new Map();
+    // platforms whose line has trains (src/trainline.js: a line with two or
+    // more platforms here): their tunnels are drawn by src/train.js and their
+    // screen doors have openings where the train doors stop
+    const per = new Map(); for(const p of this.platforms) per.set(p.line, (per.get(p.line) || 0) + 1);
+    this.served = new Set(this.platforms.filter(p => TRAIN.ends[p.line] && per.get(p.line) >= 2).map(p => p.station + '|' + p.line));
+    this.psdDoors = [];
   }
   // true where a street prop must not stand (inside a kiosk, plus r)
   blocked(x, z, r = 0){
@@ -340,22 +353,50 @@ export class Metro {
   }
   psd(G, a, b, lv, p){
     // full-height platform screen doors: glass panels between posts, a
-    // header in the line colour; solid for the walker
+    // header in the line colour; solid for the walker. Where trains stop
+    // the panels leave an opening in front of every train door; the sliding
+    // leaves (src/train.js) are listed in this.psdDoors
     const top = lv.y + METRO.psd.height, u = sub(b, a), L = len2(u), d = [u[0] / L, u[1] / L];
-    G.wall('glass', a, b, lv.y, top, [1, 1], true, false);
-    G.wall('glass', b, a, lv.y, top, [1, 1], false, false);
-    const n = Math.max(1, Math.round(L / METRO.psd.panel));
-    for(let i = 0; i <= n; i++){ const c = add(a, u, i / n); G.box('steel', c, d, 0.06, 0.08, lv.y, top, false); }
+    const side = local(add(a, u, 0.5), p.c, p.u)[1] > 0 ? 1 : -1, v = perp(p.u);
+    const W = TRAIN.psdDoorWidth, gaps = [];
+    if(this.served.has(p.station + '|' + p.line) && Math.abs(d[0] * p.u[0] + d[1] * p.u[1]) > 0.99){
+      for(let k = 0; k < TRAIN.cars; k++) for(const dz of TRAIN.doors){
+        const zt = ((TRAIN.cars - 1) / 2 - k) * TRAIN.carLen + dz, c = add(p.c, p.u, zt);
+        const sa = (c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1];
+        if(sa - W / 2 > 0.3 && sa + W / 2 < L - 0.3) gaps.push(sa);
+      }
+      gaps.sort((x, y) => x - y);
+    }
+    // glass panels between the openings
+    const panels = []; let s0 = 0;
+    for(const g of gaps){ panels.push([s0, g - W / 2]); s0 = g + W / 2; }
+    panels.push([s0, L]);
+    for(const [p0, p1] of panels){
+      const A = add(a, d, p0), B = add(a, d, p1);
+      G.wall('glass', A, B, lv.y, top, [1, 1], false, false);
+      G.wall('glass', B, A, lv.y, top, [1, 1], false, false);
+      const n = Math.max(1, Math.round((p1 - p0) / METRO.psd.panel));
+      for(let i = 0; i <= n; i++) G.box('steel', add(A, d, (p1 - p0) * i / n), d, 0.06, 0.08, lv.y, top, false);
+    }
+    G.collide(a, b, lv.y, top + 0.6);
+    for(const g of gaps){
+      const c = add(a, d, g), out = [v[0] * side * 0.07, v[1] * side * 0.07];
+      this.psdDoors.push({ key: `${p.station}|${p.line}|${side}`, c: add(c, out), d, w: W, y0: lv.y + 0.02, y1: top - 0.04 });
+      // door number light over the opening
+      G.box('light', add(c, v, -side * 0.12), d, W / 2 - 0.1, 0.02, top - 0.05, top, false);
+    }
     G.box('line_' + p.line, add(a, u, 0.5), d, L / 2, 0.1, top, top + 0.45, false);
     G.box('steel', add(a, u, 0.5), d, L / 2, 0.12, top + 0.45, lv.ceil, false);
     // tactile strip on the floor along the doors
-    const v = perp(d), side = local(add(a, u, 0.5), p.c, p.u)[1] > 0 ? -1 : 1;
-    const r = [add(a, v, side * 0.35), add(b, v, side * 0.35), add(b, v, side * 0.65), add(a, v, side * 0.65)];
+    const r = [add(a, v, -side * 0.35), add(b, v, -side * 0.35), add(b, v, -side * 0.65), add(a, v, -side * 0.65)];
     G.flat('tactile', [[r]], lv.y + 0.01, false, 0.6, false);
   }
   platformHall(G, p, stairsHere){
-    const v = perp(p.u), bed = METRO.track.bed, yb = p.y - METRO.track.depth, ext = METRO.track.tunnel, yT = p.y + METRO.track.tunnelTop;
+    const v = perp(p.u), bed = METRO.track.bed, yb = p.y - METRO.track.depth, yT = p.y + METRO.track.tunnelTop;
     const hallTop = p.y + METRO.platform.height;
+    // a line with trains: src/train.js draws the tunnels from the platform
+    // ends on; otherwise a short dead tunnel past each end
+    const ext = this.served.has(p.station + '|' + p.line) ? 0 : METRO.track.tunnel;
     for(const side of [-1, 1]){
       const sv = [v[0] * side, v[1] * side];               // from the island towards this track
       const e0 = add(add(p.c, p.u, -p.len / 2), sv, p.w / 2), e1 = add(add(p.c, p.u, p.len / 2), sv, p.w / 2);
@@ -380,15 +421,25 @@ export class Metro {
       for(const sgn of [-1, 1]){
         const su = [p.u[0] * sgn, p.u[1] * sgn];           // out of the hall at this end
         const a0 = add(add(p.c, su, p.len / 2), sv, p.w / 2), a1 = add(a0, su, ext), b0 = add(a0, sv, bed), b1 = add(a1, sv, bed);
-        // tunnel roof
-        G.flat('dark', [[[a0, a1, b1, b0]]], yT, true, 2, false);
-        // wall between the two tunnels, facing this track
-        if(side * sgn > 0) G.wall('dark', a0, a1, yb, yT, [2, 2], false); else G.wall('dark', a1, a0, yb, yT, [2, 2], false);
-        // the far end of the tunnel, facing back to the hall
-        if(side * sgn > 0) G.wall('black', a1, b1, yb, yT, [1, 1], false, false); else G.wall('black', b1, a1, yb, yT, [1, 1], false, false);
+        if(ext > 0){
+          // tunnel roof
+          G.flat('dark', [[[a0, a1, b1, b0]]], yT, true, 2, false);
+          // wall between the two tunnels, facing this track
+          if(side * sgn > 0) G.wall('dark', a0, a1, yb, yT, [2, 2], false); else G.wall('dark', a1, a0, yb, yT, [2, 2], false);
+          // the far end of the tunnel, facing back to the hall
+          if(side * sgn > 0) G.wall('black', a1, b1, yb, yT, [1, 1], false, false); else G.wall('black', b1, a1, yb, yT, [1, 1], false, false);
+        }
         // header over the tunnel mouth, facing into the hall
         if(side * sgn > 0) G.wall('wall', a0, b0, yT, hallTop, [2, 4], false); else G.wall('wall', b0, a0, yT, hallTop, [2, 4], false);
       }
+    }
+    // the end of the island seen through its glass end: a wall across the
+    // gap between the two tunnels (nothing is built there)
+    for(const sgn of [-1, 1]){
+      const su = [p.u[0] * sgn, p.u[1] * sgn], e = add(p.c, su, p.len / 2 + 0.3);
+      let A = add(e, v, -p.w / 2), B = add(e, v, p.w / 2);
+      const n = perp(sub(B, A)); if(n[0] * su[0] + n[1] * su[1] > 0) [A, B] = [B, A];
+      G.wall('wall', A, B, yb, hallTop, [2, 4], false);
     }
     // columns down the middle of the island, clear of the stairs
     const stepC = METRO.platform.column;

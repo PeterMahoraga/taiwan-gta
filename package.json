@@ -38,7 +38,8 @@
     "build-streets": "node tools/build-streets.mjs",
     "smoke": "node tools/smoke-city.mjs",
     "build-metro": "node tools/build-metro.mjs",
-    "test-metro": "node tools/test-metro.mjs"
+    "test-metro": "node tools/test-metro.mjs",
+    "test-train": "node tools/test-train.mjs"
   },
   "type": "module",
   "version": "0.1.0",
