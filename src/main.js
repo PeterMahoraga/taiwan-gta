@@ -479,7 +479,7 @@ async function init(){
   setFlatArea(getNetwork()&&getNetwork().bounds);
   await loadDem();
   terrain=new Terrain(scene,RAPIER,world);
-  for(const c of base.colliders) addColliderBox(c);
+  for(const c of base.colliders) c.trimesh?addColliderTrimesh(c):addColliderBox(c);
   streamer=new CityStreamer(scene,{onColliders:setChunkColliders});
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }

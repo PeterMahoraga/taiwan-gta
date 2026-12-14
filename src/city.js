@@ -8,6 +8,7 @@ import { mergeByMaterial } from './geomerge.js';
 import { waterMaterial } from './waterSurface.js';
 import { cleanPolygon, edgeURanges, storeys, setTileRect, makeFacadeMaterial } from './facade.js';
 import { pbrOptions } from './pbr.js';
+import { buildElevated, deckClearance } from './elevated.js';
 import { treeGeometry, treeMaterial, leafColor } from './trees.js';
 import { TREES } from './config/trees.js';
 import { scooterGeometry, scooterMaterial } from './scooter.js';
@@ -130,7 +131,7 @@ export class CityStreamer{
     this.facadeMat=makeFacadeMaterial({map:atlas.map,
       emissiveMap:atlas.emissiveMap,emissive:0xffffff,emissiveIntensity:0,roughness:0.92,
       vertexColors:true});
-    this.roofMat=new THREE.MeshStandardMaterial({map:roofTexture(),roughness:0.97});
+    this.roofMat=new THREE.MeshStandardMaterial({map:roofTexture(),color:0xc4c4c4,roughness:0.97});
     this.detailMat=new THREE.MeshStandardMaterial({color:0x9aa0a4,roughness:0.65,metalness:0.35});
     this.arcadeMat=new THREE.MeshStandardMaterial({color:0xcabfa8,roughness:0.9});
     this.impostorMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.95});
@@ -336,21 +337,24 @@ export class CityStreamer{
           const x=p.x+nx*off*side, z=p.z+nz*off*side;
           if(!free(x,z)) continue;   // skip near junctions
           const q=2*k+(side>0?1:0);  // slot index along both kerbs
-          if(k%3===0) lamps.push([x,0.15,z,Math.atan2(-nx*side,-nz*side)]); // arm over the road
-          else trees.push([x,0.15,z,ry]);
+          // under an elevated deck only what fits below it (a lamp is 7.8 m
+          // with its arm reaching over the road, a tree canopy is ~6 m wide)
+          if(k%3===0){ if(deckClearance(x,z,1)>8.6&&deckClearance(x-nx*side*1.6,z-nz*side*1.6,0.5)>8.6) lamps.push([x,0.15,z,Math.atan2(-nx*side,-nz*side)]); } // arm over the road
+          else if(deckClearance(x,z,3)>7.5) trees.push([x,0.15,z,ry]);
           const at=(d,o=off)=>[p.x+p.dx*d+nx*o*side,0.15,p.z+p.dz*d+nz*o*side];
+          const fits=(px,pz,h)=>free(px,pz)&&deckClearance(px,pz,0.8)>h;
           // furniture every ~100 m of street (13 slots < 100 m at 15 m steps)
-          if(q%6===3){ const [bx,,bz]=at(2); if(free(bx,bz)) bins.push([bx,0.15,bz,ry]); }
-          if(q%11===5){ const [hx,,hz]=at(-2); if(free(hx,hz)) hydrants.push([hx,0.15,hz,ry]); }
+          if(q%6===3){ const [bx,,bz]=at(2); if(fits(bx,bz,1.4)) bins.push([bx,0.15,bz,ry]); }
+          if(q%11===5){ const [hx,,hz]=at(-2); if(fits(hx,hz,1.2)) hydrants.push([hx,0.15,hz,ry]); }
           const inner=r.w/2+Math.max(0.6,r.sw-0.7); // building side of the sidewalk
           if(r.sw>=1.6){
-            if(q%13===3){ const [tx,,tz]=at(3,inner); if(free(tx,tz))   // 變電箱 (pad-mounted transformer)
+            if(q%13===3){ const [tx,,tz]=at(3,inner); if(fits(tx,tz,1.8))   // 變電箱 (pad-mounted transformer)
               boxes.push([tx,0.15+0.65,tz,ry,1.1,1.3,0.62,0x7d8c84]); }
-            if(q%13===8){ const [mx,,mz]=at(-3,inner); if(free(mx,mz)){ // 郵筒: red + green pair
+            if(q%13===8){ const [mx,,mz]=at(-3,inner); if(fits(mx,mz,1.5)){ // 郵筒: red + green pair
               boxes.push([mx-p.dx*0.3,0.15+0.55,mz-p.dz*0.3,ry,0.48,1.1,0.48,0xc8282a]);
               boxes.push([mx+p.dx*0.3,0.15+0.55,mz+p.dz*0.3,ry,0.48,1.1,0.48,0x1f7a3c]); } }
           }
-          if(q%13===11){ const [sx,,sz]=at(4.5); if(free(sx,sz)){         // 公車站牌
+          if(q%13===11){ const [sx,,sz]=at(4.5); if(fits(sx,sz,3.3)){         // 公車站牌
             busPoles.push([sx,0.15,sz]);
             boxes.push([sx+nx*0.05*side,2.75,sz+nz*0.05*side,ry+Math.PI/2,0.95,0.62,0.06,0x2a5ca8]); } }
         }
@@ -365,6 +369,7 @@ export class CityStreamer{
             const d=-(n-1)*0.39+i*0.78-step*0.5;
             const sx=p.x+p.dx*d+nx*o*side, sz=p.z+p.dz*d+nz*o*side;
             if(!free(sx,sz)&&y>0) continue;
+            if(deckClearance(sx,sz,0.6)<1.4) continue;
             if(sx<b.minX||sx>=b.maxX||sz<b.minZ||sz>=b.maxZ) continue;
             const h=rnd(Math.round(sx*10),Math.round(sz*10));
             if(h<0.15) continue; // gaps in the row
@@ -775,7 +780,7 @@ export function buildBase(scene){
   ground.rotation.x=-Math.PI/2; ground.position.set(cx,-0.12,cz);
   ground.receiveShadow=true; scene.add(ground);
   buildLandmarks(scene,colliders);
-  if(net) stats.bridges=buildBridges(scene,net);
+  if(net){ const el=buildElevated(scene,net); stats.bridges=el.stats.roads+el.stats.footbridges; stats.elevated=el.stats; colliders.push(...el.colliders); }
   return {colliders,stats,ground,lampHeads:null,trafficLights:null,lampGlow:null,propGroup:null};
 }
 // NTUT main gate on the campus driveway that meets 忠孝東路三段 (OSM: the
@@ -797,74 +802,5 @@ function buildLandmarks(scene,colliders){
   sign.rotation.z=Math.PI/2; sign.scale.set(0.24,2.2,1); sign.position.set(0,6.6,0.85); gate.add(sign);
   g.add(gate);
   scene.add(g);
-}
-// Elevated roads (OSM bridge=yes): deck at the per-vertex height h[], side
-// parapets and round piers every ~24 m. Visual only (no physics): ground
-// traffic and the player drive underneath.
-function buildBridges(scene,net){
-  const deckGeos=[],sideGeos=[],wallGeos=[],pierGeos=[];
-  let count=0;
-  const geo=(pos,uv,idx)=>{ const g=new THREE.BufferGeometry();
-    g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
-    g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
-    g.setIndex(idx); const n=g.toNonIndexed(); n.computeVertexNormals(); return n; };
-  for(const r of net.roads){
-    if(!r.bridge||!r.h||r.pts.length<2) continue;
-    const H=r.h; if(Math.max(...H)<2.5) continue;
-    count++;
-    const hw=r.w/2+0.6, girder=1.4, wallH=1.05, wallT=0.25;
-    // deck top: asphalt, u across the width (1 tile = 8 m), v along the road
-    const tp=[],tu=[],ti=[], sp=[],su=[],si=[], wp=[],wu=[],wi=[];
-    let dist=0;
-    for(let i=0;i<r.pts.length;i++){
-      const p=r.pts[i], q=r.pts[Math.min(i+1,r.pts.length-1)], o=r.pts[Math.max(i-1,0)];
-      let dx=q[0]-o[0], dz=q[1]-o[1]; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
-      const nx=-dz, nz=dx, y=H[i]??H[H.length-1];
-      if(i>0) dist+=Math.hypot(p[0]-r.pts[i-1][0],p[1]-r.pts[i-1][1]);
-      const v=dist/8, L1=[p[0]+nx*hw,p[1]+nz*hw], R1=[p[0]-nx*hw,p[1]-nz*hw];
-      tp.push(L1[0],y,L1[1], R1[0],y,R1[1]); tu.push(0,v, 2*hw/8,v);
-      // concrete box girder: outer faces + soffit (u along the road in 4 m tiles, v down the face)
-      const L2=[p[0]+nx*(hw-0.3),p[1]+nz*(hw-0.3)], R2=[p[0]-nx*(hw-0.3),p[1]-nz*(hw-0.3)], w=dist/4;
-      sp.push(L1[0],y+wallH,L1[1], L1[0],y-girder,L1[1], L2[0],y-girder,L2[1],
-              R1[0],y+wallH,R1[1], R1[0],y-girder,R1[1], R2[0],y-girder,R2[1]);
-      su.push(w,0, w,(wallH+girder)/4, w,(wallH+girder+0.3)/4, w,0, w,(wallH+girder)/4, w,(wallH+girder+0.3)/4);
-      // parapet inner faces + top
-      const Li=[L1[0]-nx*wallT,L1[1]-nz*wallT], Ri=[R1[0]+nx*wallT,R1[1]+nz*wallT];
-      wp.push(Li[0],y,Li[1], Li[0],y+wallH,Li[1], L1[0],y+wallH,L1[1],
-              Ri[0],y,Ri[1], Ri[0],y+wallH,Ri[1], R1[0],y+wallH,R1[1]);
-      wu.push(w,0.3, w,0, w,0.05, w,0.3, w,0, w,0.05);
-      if(i>0){
-        const a=(i-1)*2, c=i*2; ti.push(a,c,a+1, a+1,c,c+1);
-        const A=(i-1)*6, C=i*6;
-        // left face, left soffit, right face, right soffit, centre soffit (L2-R2)
-        si.push(A,A+1,C, A+1,C+1,C,  A+1,A+2,C+1, A+2,C+2,C+1,
-                A+3,C+3,A+4, A+4,C+3,C+4,  A+4,C+4,A+5, A+5,C+4,C+5,
-                A+2,A+5,C+2, A+5,C+5,C+2);
-        wi.push(A,C,A+1, A+1,C,C+1, A+1,C+1,A+2, A+2,C+1,C+2,
-                A+3,A+4,C+3, A+4,C+4,C+3, A+4,A+5,C+4, A+5,C+5,C+4);
-      }
-    }
-    deckGeos.push(geo(tp,tu,ti)); sideGeos.push(geo(sp,su,si)); wallGeos.push(geo(wp,wu,wi));
-    // piers: a column under the centre line every ~30 m with a cross-head beam
-    const cum=cumLengths(r.pts), L=cum[cum.length-1];
-    for(let s=15;s<L-6;s+=30){
-      const p=pointAt(r.pts,cum,s);
-      const i=p.i, t=(s-cum[i-1])/((cum[i]-cum[i-1])||1);
-      const y=(H[i-1]??0)*(1-t)+(H[i]??0)*t;
-      if(y<4) continue;
-      const d=r.pts[i], e=r.pts[i-1], ang=Math.atan2(d[0]-e[0],d[1]-e[1]);
-      const col=new THREE.BoxGeometry(1.8,y-girder,1.4); col.translate(0,(y-girder)/2,0);
-      const cap=new THREE.BoxGeometry(Math.min(2*hw-1,2*hw*0.8),1.0,1.6); cap.translate(0,y-girder-0.5,0);
-      for(const g of [col,cap]){ g.rotateY(ang+Math.PI/2); g.translate(p.x,0,p.z); pierGeos.push(g.toNonIndexed()); }
-    }
-  }
-  const deckMat=new THREE.MeshStandardMaterial(pbrOptions('asphalt',roadTexture(),{color:0xb0b0b0,roughness:0.95}));
-  const ctex=concreteTexture(); ctex.wrapS=ctex.wrapT=THREE.RepeatWrapping;
-  const conc=new THREE.MeshStandardMaterial({map:ctex,color:0xc9c4ba,roughness:0.9,side:THREE.DoubleSide});
-  const add=(geos,mat)=>{ if(!geos.length) return;
-    const m=new THREE.Mesh(mergeGeometries(geos.map(g=>{ for(const k of Object.keys(g.attributes)) if(!['position','normal','uv'].includes(k)) g.deleteAttribute(k); if(!g.attributes.uv) g.setAttribute('uv',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*2),2)); return g; }),false),mat);
-    m.castShadow=true; m.receiveShadow=true; scene.add(m); };
-  add(deckGeos,deckMat); add(sideGeos,conc); add([...wallGeos,...pierGeos],conc);
-  return count;
 }
 export const _detailGeom={footprint,fitBox,streetEdge,pointInPoly,bbox,buildingHeight};

@@ -117,10 +117,19 @@ export function facadeTexture(variant=0,floors=5){
     drawFacade(g,0,256,256,variant%20,(Math.floor(variant/20)+1)%4,false);
   });
 }
+// Flat concrete roof (16 m per repeat): grey screed in 2 m bays with tar
+// joints and grey water stains. The stains are one grey per rectangle: the
+// coloured grime used on facades turned roofs pink and green in the light.
 export function roofTexture(){ return canvasTex(256,256,(g,w,h)=>{
-  srand(99); g.fillStyle='#6d6a63'; g.fillRect(0,0,w,h); grime(g,w,h,420,0.25);
-  g.strokeStyle='rgba(0,0,0,0.25)'; for(let i=0;i<=4;i++){ g.beginPath();g.moveTo(i*64,0);g.lineTo(i*64,h);g.stroke();
-    g.beginPath();g.moveTo(0,i*64);g.lineTo(w,i*64);g.stroke(); }
+  srand(99); g.fillStyle='#7b7975'; g.fillRect(0,0,w,h);
+  for(let i=0;i<64;i++){ const x=(i%8)*32, y=(i>>3)*32, v=112+rnd()*22|0;
+    g.fillStyle=`rgb(${v},${v-1},${v-4})`; g.fillRect(x+1,y+1,30,30); }
+  for(let i=0;i<260;i++){ const v=60+rnd()*40|0;
+    g.fillStyle=`rgba(${v},${v},${v-3},${rnd()*0.12})`; g.fillRect(rnd()*w,rnd()*h,3+rnd()*30,3+rnd()*30); }
+  for(let i=0;i<1800;i++){ const v=90+rnd()*70|0;
+    g.fillStyle=`rgba(${v},${v},${v-3},0.25)`; g.fillRect(rnd()*w,rnd()*h,1,1); }
+  g.strokeStyle='rgba(40,40,38,0.55)'; g.lineWidth=1.2;
+  for(let i=0;i<=8;i++){ g.beginPath(); g.moveTo(i*32,0); g.lineTo(i*32,h); g.moveTo(0,i*32); g.lineTo(w,i*32); g.stroke(); }
 });}
 export function roadTexture(){ return canvasTex(256,256,(g,w,h)=>{
   srand(55); g.fillStyle='#34373b'; g.fillRect(0,0,w,h); grime(g,w,h,700,0.2);

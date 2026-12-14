@@ -49,6 +49,11 @@ const BASE_W = { motorway: 22, trunk: 15, primary: 17, secondary: 12.5, tertiary
 const SIDEWALK = { trunk: 3, primary: 4, secondary: 3.5, tertiary: 3, residential: 1.6,
   unclassified: 1.6, living_street: 0, service: 0 };
 const baseClass = (hw) => hw.replace(/_link$/, '');
+// 天橋走道面高度（m）：台北市人行陸橋淨高約 4.6 m，加橋面厚度
+const FOOTBRIDGE_H = 5.6;
+const cumLen = (pts) => { const c = [0];
+  for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  return c; };
 const parseIntOrNull = (v) => { if (v == null) return null;
   const n = parseInt(String(v).split(';')[0], 10); return Number.isFinite(n) && n > 0 ? n : null; };
 export function roadWidth(hw, lanes, oneway) {
@@ -210,27 +215,107 @@ async function main() {
   const nodes = [...nodeMap.values()].filter((n) => new Set(n.a.map((a) => a[0])).size >= 2);
 
   // 3. 高架橋頂點高度：端點接到地面道路 = 0，其餘 = layer × 6.5 m，沿線依距離內插
+  //    人行橋另外分三種（見 walkBridgeKind）：接樓梯的天橋、樓與樓之間的空橋、
+  //    兩端接地面步道的小橋（跨水溝、小溪）。
   const elevated = new Map(); // key -> height
-  for (const r of roads) if (r.bridge) for (const p of r.pts.slice(1, -1)) elevated.set(key(p), r.layer * 6.5);
+  const stepsEnds = new Set();
+  for (const r of roads) if (r.hw === 'steps' && !r.bridge) { stepsEnds.add(key(r.pts[0])); stepsEnds.add(key(r.pts.at(-1))); }
+  const buildingKeys = new Set();
+  for (const el of els) if (el.type === 'way' && el.tags?.building && Array.isArray(el.geometry))
+    for (const g of el.geometry) buildingKeys.add(key(project(g.lat, g.lon)));
+  const walkKeys = new Set();
+  for (const r of roads) if (!r.bridge && r.hw !== 'steps') for (const p of r.pts) walkKeys.add(key(p));
+  for (const r of roads) {
+    if (!r.bridge || r.drivable) continue;
+    if (r.pts.some((p) => stepsEnds.has(key(p)))) r.kind = 'overpass';
+    else if ([r.pts[0], r.pts.at(-1)].some((p) => walkKeys.has(key(p)) && !buildingKeys.has(key(p)))) r.kind = 'low';
+    else r.kind = 'skybridge';
+  }
+  const RAMP_GRADE = 0.06; // 匝道坡度 6 %
+  const CLEAR_H = 6.0;      // 匝道要高過這個高度才可以跨過地面道路（橋下淨空 4.6 m + 梁深）
+  const groundSegs = [];
+  for (const r of roads) if (!r.bridge && r.drivable && r.hw !== 'service' && !(r.layer < 0))
+    for (let i = 1; i < r.pts.length; i++) groundSegs.push([r.pts[i - 1], r.pts[i], r.w / 2]);
+  const cross = (a, b, c, d) => { // 線段 ab 與 cd 交點在 ab 上的比例
+    const r0 = [b[0] - a[0], b[1] - a[1]], s0 = [d[0] - c[0], d[1] - c[1]], den = r0[0] * s0[1] - r0[1] * s0[0];
+    if (Math.abs(den) < 1e-9) return -1;
+    const t = ((c[0] - a[0]) * s0[1] - (c[1] - a[1]) * s0[0]) / den, u = ((c[0] - a[0]) * r0[1] - (c[1] - a[1]) * r0[0]) / den;
+    return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? t : -1;
+  };
+  // 回傳從 pts[0] 量起、開始爬坡的距離
+  function climbStart(pts, cum, top) {
+    const hits = [];
+    for (let i = 1; i < pts.length; i++) for (const [c, d, hw] of groundSegs) {
+      const t = cross(pts[i - 1], pts[i], c, d); if (t < 0) continue;
+      const sx = cum[i - 1] + (cum[i] - cum[i - 1]) * t; if (sx > 0.5) hits.push(sx + hw + 2);
+    }
+    let s0 = 0;
+    for (let k = 0; k < 4; k++) for (const x of hits) if (x > s0 && (x - s0) * RAMP_GRADE < Math.min(top, CLEAR_H) + 0.5) s0 = x;
+    return s0;
+  }
+  const bridgeH = (r) => r.kind === 'overpass' ? FOOTBRIDGE_H : r.layer * 6.5;
+  for (const r of roads) if (r.bridge && r.kind !== 'low') for (const p of r.pts.slice(1, -1)) elevated.set(key(p), bridgeH(r));
+  for (const r of roads) if (r.kind === 'overpass') for (const p of r.pts) elevated.set(key(p), FOOTBRIDGE_H);
   const groundKeys = new Set();
   for (const r of roads) if (!r.bridge && r.drivable) for (const p of r.pts) groundKeys.add(key(p));
   for (let pass = 0; pass < 3; pass++) for (const r of roads) {
     if (!r.bridge) continue;
-    const H = r.layer * 6.5;
+    const cum = cumLen(r.pts), L = cum.at(-1) || 1;
+    if (r.kind === 'low') { // 小橋：兩端 0.1 m，中間拱到 0.5 m
+      r.h = r.pts.map((p, i) => r1(Math.min(0.5, 0.1 + Math.min(cum[i], L - cum[i]) * 0.2)));
+      continue;
+    }
+    const H = bridgeH(r);
     const endH = (p) => groundKeys.has(key(p)) && !elevated.has(key(p)) ? 0 : (elevated.get(key(p)) ?? H);
     const h0 = endH(r.pts[0]), h1 = endH(r.pts[r.pts.length - 1]);
-    const cum = [0];
-    for (let i = 1; i < r.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]));
-    const L = cum[cum.length - 1] || 1;
-    // 匝道：一端 0 一端高 → 線性坡；兩端都高 → 全段 H（端點用相鄰高度）
+    // 匝道：一端 0 一端高 → 從地面端以 RAMP_GRADE 爬到高端的高度後持平
+    //（真的匝道是短坡，OSM 的 bridge 段常常拉得很長，全段線性內插會讓匝道
+    //  低低地壓過橫交的道路）；兩端都高 → 兩端高度線性內插
+    // 從地面端開始爬的匝道，若在爬坡途中橫越地面道路，就等過了那條路
+    //（路寬一半 + 2 m）才開始爬：匝道不能 1、2 m 高地壓在路口上
+    const sa = h0 === 0 ? climbStart(r.pts, cum, h1 || H) : 0;
+    const sb = h1 === 0 ? climbStart([...r.pts].reverse(), [...cum].reverse().map((c) => L - c), h0 || H) : 0;
+    const up = (s, top, s0) => Math.max(0, Math.min(top, (s - s0) * Math.max(RAMP_GRADE, top / Math.max(1, L - s0))));
     r.h = r.pts.map((p, i) => {
-      if (h0 === 0 && h1 === 0) return Math.min(H, Math.min(cum[i], L - cum[i]) * 0.12);
+      if (h0 === 0 && h1 === 0) return r1(Math.min(up(cum[i], H, sa), up(L - cum[i], H, sb)));
+      if (h0 === 0 && h1 > 0) return r1(up(cum[i], h1, sa));
+      if (h1 === 0 && h0 > 0) return r1(up(L - cum[i], h0, sb));
       return r1(h0 + (h1 - h0) * (cum[i] / L));
     });
     if (h0 > 0) elevated.set(key(r.pts[0]), h0);
     if (h1 > 0) elevated.set(key(r.pts[r.pts.length - 1]), h1);
   }
-
+  // 3b. 天橋樓梯：接到天橋的一端 = 橋面高度，另一端 = 地面。
+  //     短於 3 m 的段（樓梯中間的平台）不升高，高度只分給長段。
+  //     樓梯在 OSM 裡畫到橋的中心線，但橋面有寬度：在離橋端「半個橋寬 + 0.3 m」
+  //     的地方加一個點，這一小段是平的（橋面高度），樓梯在橋邊就爬到頂。
+  const deckHalf = new Map();
+  for (const r of roads) if (r.bridge) for (const p of r.pts) deckHalf.set(key(p), Math.max(deckHalf.get(key(p)) ?? 0, r.w / 2));
+  for (const r of roads) {
+    if (r.hw !== 'steps' || r.bridge) continue;
+    const a = elevated.get(key(r.pts[0])) ?? 0, b = elevated.get(key(r.pts.at(-1))) ?? 0;
+    if (!a && !b) continue;
+    const flat = new Set();
+    const landing = (pts, end) => {   // end 0 = 開頭, 1 = 結尾
+      const k = key(end ? pts.at(-1) : pts[0]), half = deckHalf.get(k);
+      if (!half) return pts;
+      const p0 = end ? pts.at(-1) : pts[0], p1 = end ? pts.at(-2) : pts[1];
+      const L = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), d = half + 0.3;
+      if (L < d + 1) return pts;
+      const q = [p0[0] + (p1[0] - p0[0]) * d / L, p0[1] + (p1[1] - p0[1]) * d / L];
+      return end ? [...pts.slice(0, -1), q, p0] : [p0, q, ...pts.slice(1)];
+    };
+    if (a) { const n = r.pts.length; r.pts = landing(r.pts, 0); if (r.pts.length > n) flat.add(0); }
+    if (b) { const n = r.pts.length; r.pts = landing(r.pts, 1); if (r.pts.length > n) flat.add(r.pts.length - 2); }
+    const seg = r.pts.slice(1).map((p, i) => Math.hypot(p[0] - r.pts[i][0], p[1] - r.pts[i][1]));
+    let flights = seg.map((d, i) => d >= 3 && !flat.has(i) ? d : 0);
+    if (!flights.some((d) => d > 0)) flights = seg;
+    const total = flights.reduce((x, y) => x + y, 0) || 1;
+    let run = 0;
+    r.h = [r1(a)];
+    for (const d of flights) { run += d; r.h.push(r1(a + (b - a) * run / total)); }
+    r.stairs = 1;
+  }
   // 4. 鋪面聯集
   const groundRoads = roads.filter((r) => !r.bridge);
   const drv = groundRoads.filter((r) => r.drivable);
@@ -305,7 +390,8 @@ async function main() {
         p: r.pts.flatMap(([x, z]) => [r1(x), r1(z)]) };
       if (r.lanes) o.lanes = r.lanes;
       if (r.oneway) o.oneway = 1;
-      if (r.bridge) { o.bridge = 1; o.layer = r.layer; o.h = r.h; }
+      if (r.bridge) { o.bridge = 1; o.layer = r.layer; o.h = r.h; if (r.kind) o.kind = r.kind; }
+      if (r.stairs) { o.stairs = 1; o.h = r.h; }
       return o;
     }),
     nodes: nodes.map((n) => ({ x: r1(n.x), z: r1(n.z), a: n.a })),

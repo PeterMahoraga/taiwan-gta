@@ -344,5 +344,15 @@ await RAPIER.init();
     `${pick(/highest [\d.]+ m/)}; ${pick(/reached \d+ m of \d+ m in \d+ s/)}; ${pick(/\d+\/\d+ pond centres/)}`);
 }
 
+// 20. elevated roads, ramps, overpass stairs (tools/test-elevated.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-elevated.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('elevated: ramps drivable both ways, overpass stairs walkable, head room over streets', ok,
+    `${pick(/drove up \d+\/\d+ on-ramps/)}; ${pick(/drove down \d+\/\d+ off-ramps/)}; ${pick(/lowest [\d.]+ m \([^)]*\)/)}`);
+}
+
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

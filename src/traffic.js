@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getNetwork, cumLengths, pointAt } from './streets.js';
+import { deckClearance } from './elevated.js';
 // Ambient traffic: simplified merged-geometry cars driving the OSM main-road
 // graph (network.json), right-hand lanes, signals at junctions where three
 // or more main-road arms meet, simple car-following and yielding.
@@ -188,7 +189,9 @@ export class Traffic{
       const p=pointAt(e.pts,e.cum,s);
       const dx=atEnd?p.dx:-p.dx, dz=atEnd?p.dz:-p.dz;   // heading into the node
       const off=e.road.oneway?e.road.w/2+1.2:e.road.w/2+1.2;
-      (Math.abs(dx)>=Math.abs(dz)?ew:ns).push([p.x-dz*off,0.15,p.z+dx*off,Math.atan2(-dx,-dz)]);
+      const x=p.x-dz*off, z=p.z+dx*off;
+      if(e.road.bridge||deckClearance(x,z,0.5)<6.6) return; // no pole through a deck
+      (Math.abs(dx)>=Math.abs(dz)?ew:ns).push([x,0.15,z,Math.atan2(-dx,-dz)]);
     };
     for(const e of edges){
       if(nodes[e.b].signal) approach(e,true);

@@ -16,7 +16,7 @@ export class StreetNetwork{
       for(let k = 0; k < r.p.length; k += 2) pts.push([r.p[k], r.p[k+1]]);
       return { idx:i, id:r.id, name:r.name, highway:r.hw, lanes:r.lanes ?? null, w:r.w,
         sw:r.sw ?? 0, oneway:!!r.oneway, bridge:!!r.bridge, layer:r.layer ?? 0,
-        h:r.h ?? null, pts, main:MAIN_CLASSES.has(r.hw), drivable:DRIVABLE.has(r.hw) };
+        h:r.h ?? null, kind:r.kind ?? null, stairs:!!r.stairs, pts, main:MAIN_CLASSES.has(r.hw), drivable:DRIVABLE.has(r.hw) };
     });
     this.nodes = data.nodes.map(n => ({ x:n.x, z:n.z, a:n.a }));
     this.surfaces = new Map((data.surfaces || []).map(s => [s.cx + ',' + s.cz, s.file]));
