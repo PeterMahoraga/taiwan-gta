@@ -3,7 +3,7 @@
   "license": "ODbL 1.0 (Open Database License) — https://www.openstreetmap.org/copyright",
   "format": "tgc1-binary-v1",
   "formatNote": "二進位 TGC1 chunk（src/chunkbin.js 定義）；名稱在 data/names.json。",
-  "generatedAt": "2026-12-13T14:51:32.707Z",
+  "generatedAt": "2026-12-14T07:05:22.454Z",
   "sourceFetchedAt": "2026-12-13T14:31:22.405Z",
   "bbox": {
     "south": 25.0365,
@@ -28,14 +28,14 @@
   "chunkCount": 72,
   "totals": {
     "unique": {
-      "buildings": 3080,
+      "buildings": 3070,
       "roads": 2308,
       "water": 10,
       "green": 121,
       "pois": 327
     },
     "chunkAssignments": {
-      "buildings": 3559,
+      "buildings": 3540,
       "roads": 3125,
       "water": 10,
       "green": 154,
@@ -43,7 +43,7 @@
     },
     "note": "unique 為去重後 feature 數；跨 chunk 的 feature 會複製到經過的每個 chunk，故 chunkAssignments 較大，渲染端可用 id 去重。"
   },
-  "skippedNoGeometryOrOutsideArea": 3,
+  "skippedNoGeometryOrOutsideArea": 13,
   "chunks": [
     {
       "cx": -4,
@@ -272,7 +272,7 @@
         "maxZ": 0
       },
       "counts": {
-        "buildings": 74,
+        "buildings": 72,
         "roads": 87,
         "water": 0,
         "green": 13,
@@ -362,7 +362,7 @@
         "maxZ": -768
       },
       "counts": {
-        "buildings": 38,
+        "buildings": 37,
         "roads": 11,
         "water": 0,
         "green": 1,
@@ -416,7 +416,7 @@
         "maxZ": 0
       },
       "counts": {
-        "buildings": 91,
+        "buildings": 90,
         "roads": 65,
         "water": 0,
         "green": 3,
@@ -434,7 +434,7 @@
         "maxZ": 256
       },
       "counts": {
-        "buildings": 128,
+        "buildings": 126,
         "roads": 76,
         "water": 0,
         "green": 10,
@@ -488,7 +488,7 @@
         "maxZ": -1024
       },
       "counts": {
-        "buildings": 7,
+        "buildings": 6,
         "roads": 11,
         "water": 0,
         "green": 0,
@@ -506,7 +506,7 @@
         "maxZ": -768
       },
       "counts": {
-        "buildings": 56,
+        "buildings": 55,
         "roads": 78,
         "water": 0,
         "green": 2,
@@ -560,7 +560,7 @@
         "maxZ": 0
       },
       "counts": {
-        "buildings": 69,
+        "buildings": 68,
         "roads": 273,
         "water": 6,
         "green": 24,
@@ -578,7 +578,7 @@
         "maxZ": 256
       },
       "counts": {
-        "buildings": 69,
+        "buildings": 67,
         "roads": 53,
         "water": 0,
         "green": 0,
@@ -596,7 +596,7 @@
         "maxZ": 512
       },
       "counts": {
-        "buildings": 79,
+        "buildings": 78,
         "roads": 63,
         "water": 0,
         "green": 1,
@@ -722,7 +722,7 @@
         "maxZ": 256
       },
       "counts": {
-        "buildings": 35,
+        "buildings": 34,
         "roads": 75,
         "water": 0,
         "green": 1,
@@ -740,7 +740,7 @@
         "maxZ": 512
       },
       "counts": {
-        "buildings": 32,
+        "buildings": 31,
         "roads": 49,
         "water": 0,
         "green": 0,
@@ -848,7 +848,7 @@
         "maxZ": 0
       },
       "counts": {
-        "buildings": 69,
+        "buildings": 68,
         "roads": 59,
         "water": 0,
         "green": 2,
@@ -956,7 +956,7 @@
         "maxZ": -512
       },
       "counts": {
-        "buildings": 133,
+        "buildings": 132,
         "roads": 56,
         "water": 0,
         "green": 1,
@@ -1154,7 +1154,7 @@
         "maxZ": 256
       },
       "counts": {
-        "buildings": 51,
+        "buildings": 49,
         "roads": 64,
         "water": 0,
         "green": 1,
@@ -1298,7 +1298,7 @@
         "maxZ": 256
       },
       "counts": {
-        "buildings": 38,
+        "buildings": 37,
         "roads": 36,
         "water": 0,
         "green": 1,

@@ -448,7 +448,7 @@ export class CityStreamer{
         group.add(m); }
       return {group,lod,props:false,colliders,buildingCount:buildings.length,arcadeCount:0};
     }
-    const bGeos=[],detailGeos=[],arcadeGeos=[],signGeos=[],roadGeos=[];
+    const bGeos=[],canopyGeos=[],detailGeos=[],arcadeGeos=[],signGeos=[],roadGeos=[];
     for(const b of buildings){
       const bb=bbox(b.polygon); if(!bb||bb.w<2||bb.d<2) continue;
       const levels=b.levels||Math.max(2,Math.round((b.height||15)/3.2));
@@ -457,10 +457,23 @@ export class CityStreamer{
       const {dist:frontage,road}=distToMainRoad(bb.cx,bb.cz);
       const {archetype,variant}=classifyBuilding(b,levels,area,frontage);
       const tile=atlasTileUV(archetype,variant);
+      // building=roof (鋼架頂棚、加油站頂棚、騎車棚): a raised slab on posts.
+      // It is open underneath, so no ground collider: cars drive under it.
+      if(b.building==='roof'){
+        const top=Math.min(9,Math.max(3.6,b.height||4.2));
+        let slab; try{ slab=extrudeFootprint(b.polygon,0.3,tile); }catch(e){ continue; }
+        slab.translate(0,top-0.3,0); canopyGeos.push(addWallAO(slab));
+        if(lod===0){
+          const P=b.polygon; let cx=0,cz=0; for(const q of P){ cx+=q[0]; cz+=q[1]; } cx/=P.length; cz/=P.length;
+          const step=Math.max(1,Math.floor(P.length/6));
+          for(let i=0;i<P.length;i+=step){ const [px,pz]=P[i], L=Math.hypot(cx-px,cz-pz)||1, k=Math.min(0.4,L*0.3)/L;
+            if(pointInPoly(px+(cx-px)*k,pz+(cz-pz)*k,P)) detailGeos.push(cylGeo(0.14,top-0.3,px+(cx-px)*k,(top-0.3)/2,pz+(cz-pz)*k,6)); }
+        }
+        continue;
+      }
       let geo; try{ geo=extrudeFootprint(b.polygon,height,tile); }catch(e){ continue; }
       bGeos.push(addWallAO(geo));
       if(lod===0){
-        colliders.push({x:bb.cx,z:bb.cz,hx:bb.w/2,hz:bb.d/2,h:height});
         const arch=ARCHETYPES[archetype], h1=hash(b.id*13+5);
         // parapet (女兒牆) along bbox top edge
         if(bb.w<95&&bb.d<95){
@@ -531,6 +544,17 @@ export class CityStreamer{
       const merged=mergeByMaterial(bGeos,2);
       const mesh=new THREE.Mesh(merged,[this.roofMat,this.facadeMat]);
       mesh.castShadow=lod===0; mesh.receiveShadow=true; group.add(mesh);
+      // physics: the real extruded footprints as one trimesh (the old bbox
+      // boxes reached across alleys and blocked small streets)
+      if(lod===0){
+        const pos=merged.attributes.position.array;
+        const idx=merged.index?merged.index.array:Uint32Array.from({length:pos.length/3},(_,i)=>i);
+        colliders.push({trimesh:{vertices:new Float32Array(pos),indices:new Uint32Array(idx)},buildings:true});
+      }
+    }
+    if(canopyGeos.length){ // roofs on posts: drawn like buildings, no collider
+      const m=new THREE.Mesh(mergeByMaterial(canopyGeos,2),[this.roofMat,this.facadeMat]);
+      m.castShadow=lod===0; m.receiveShadow=true; group.add(m);
     }
     const addMerged=(geos,mat,shadow=true)=>{
       if(!geos.length) return;
@@ -566,6 +590,12 @@ export class CityStreamer{
     }
     return {group,lod,props,colliders,buildingCount:buildings.length,arcadeCount};
   }
+}
+function pointInPoly(x,z,P){
+  let c=false;
+  for(let i=0,j=P.length-1;i<P.length;j=i++){ const [xi,zi]=P[i],[xj,zj]=P[j];
+    if((zi>z)!==(zj>z)&&x<(xj-xi)*(z-zi)/(zj-zi)+xi) c=!c; }
+  return c;
 }
 function bbox(poly){
   let minX=1e9,maxX=-1e9,minZ=1e9,maxZ=-1e9;

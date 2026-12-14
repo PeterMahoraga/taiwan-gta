@@ -442,7 +442,8 @@ async function init(){
   scene.add(carVisual.group);
   carBody=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
     .setTranslation(14,1.0,12.8).setRotation({x:0,y:Math.sin(-1.724/2),z:0,w:Math.cos(-1.724/2)})
-    .setLinearDamping(0.08).setAngularDamping(0.55).setCanSleep(false));
+    .setLinearDamping(0.08).setAngularDamping(0.55).setCanSleep(false)
+    .setCcdEnabled(true));   // fast car vs thin building walls: no tunnelling
   world.createCollider(collider.setMass(1200).setFriction(0.55),carBody);
   carController=world.createVehicleController(carBody);
   for(const p of wheelDefs){

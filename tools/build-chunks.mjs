@@ -341,7 +341,11 @@ function toFeatures(el) {
   const out = []; // { category, feature, lines（判定 chunk 用） }
   const name = tags.name ?? null;
 
-  if (tags.building) {
+  // 地下建物（捷運站體、地下街：layer<0、location=underground）不在地面上，
+  // 擠出成地面方塊會蓋住道路，所以不輸出。
+  const underground = tags.location === 'underground' || tags.location === 'underwater' ||
+    (parseIntOrNull(tags.layer) ?? 0) < 0;
+  if (tags.building && !underground) {
     const clipped = clipPolygonLines(lines);
     if (clipped.length) out.push({
       category: 'buildings',

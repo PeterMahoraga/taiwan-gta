@@ -22,6 +22,7 @@
     "verify-osm": "node tools/verify-osm.mjs",
     "compress-models": "node tools/compress-models.mjs",
     "test-physics": "node tools/test-physics.mjs",
+    "test-drive": "node tools/test-drive.mjs",
     "test": "node tools/acceptance.mjs",
     "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs",

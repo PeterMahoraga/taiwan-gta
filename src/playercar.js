@@ -6,7 +6,11 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 // (wheel-front-left / -right, wheel-back-left / -right, body), so the
 // Rapier vehicle matches what is drawn. Kenney cars face +z (front wheels
 // at +z), the same as the procedural cars.
-export const KENNEY_SCALE = 1.55;   // Kenney units -> metres (sedan ≈ 3.95 m)
+export const KENNEY_SCALE = 1.55;   // Kenney units -> metres (sedan ≈ 3.95 m long)
+// Kenney's toy cars are wide for their length: at 1.55 the sedan would be
+// 2.33 m wide and scrape both walls of a 3 m Taipei alley. Narrow it to a
+// real compact car (≈1.86 m) so it fits the lanes and 巷弄.
+export const KENNEY_WIDTH = 0.8;
 const DIR = 'models/kenney-car-kit/Models/GLB format/';
 let loader = null;
 export function kenneyLoader(){
@@ -20,7 +24,7 @@ const WHEELS = ['wheel-front-left','wheel-front-right','wheel-back-left','wheel-
 export async function loadDrivableCar(file = 'sedan.glb'){
   const gltf = await kenneyLoader().loadAsync(DIR + file);
   const model = gltf.scene;
-  model.scale.setScalar(KENNEY_SCALE);
+  model.scale.set(KENNEY_SCALE * KENNEY_WIDTH, KENNEY_SCALE, KENNEY_SCALE);
   const group = new THREE.Group();
   group.add(model);
   model.updateMatrixWorld(true);
