@@ -1,0 +1,1345 @@
+{
+  "attribution": "© OpenStreetMap contributors",
+  "license": "ODbL 1.0 (Open Database License) — https://www.openstreetmap.org/copyright",
+  "format": "tgc1-binary-v1",
+  "formatNote": "二進位 TGC1 chunk（src/chunkbin.js 定義）；名稱在 data/names.json。",
+  "generatedAt": "2026-12-13T14:51:32.707Z",
+  "sourceFetchedAt": "2026-12-13T14:31:22.405Z",
+  "bbox": {
+    "south": 25.0365,
+    "west": 121.5265,
+    "north": 25.0515,
+    "east": 121.5465
+  },
+  "areaBoundsMeters": {
+    "minX": -892.57,
+    "maxX": 1124.54,
+    "minZ": -1032.76,
+    "maxZ": 625.85
+  },
+  "clippingNote": "幾何已裁切到 bbox 範圍；被裁成多段的道路以同 id 多筆 polyline 輸出。",
+  "origin": {
+    "lat0": 25.04216,
+    "lon0": 121.53535,
+    "label": "北科大正校門"
+  },
+  "projection": "x=(lon-lon0)*111320*cos(lat0); z=-(lat-lat0)*110574（公尺，北為 -z）",
+  "chunkSize": 256,
+  "chunkCount": 72,
+  "totals": {
+    "unique": {
+      "buildings": 3080,
+      "roads": 2308,
+      "water": 10,
+      "green": 121,
+      "pois": 327
+    },
+    "chunkAssignments": {
+      "buildings": 3559,
+      "roads": 3125,
+      "water": 10,
+      "green": 154,
+      "pois": 327
+    },
+    "note": "unique 為去重後 feature 數；跨 chunk 的 feature 會複製到經過的每個 chunk，故 chunkAssignments 較大，渲染端可用 id 去重。"
+  },
+  "skippedNoGeometryOrOutsideArea": 3,
+  "chunks": [
+    {
+      "cx": -4,
+      "cz": -5,
+      "file": "chunk_-4_-5.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 8,
+        "roads": 3,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": -4,
+      "cz": -4,
+      "file": "chunk_-4_-4.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 84,
+        "roads": 16,
+        "water": 0,
+        "green": 1,
+        "pois": 5
+      }
+    },
+    {
+      "cx": -4,
+      "cz": -3,
+      "file": "chunk_-4_-3.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 37,
+        "roads": 19,
+        "water": 0,
+        "green": 4,
+        "pois": 3
+      }
+    },
+    {
+      "cx": -4,
+      "cz": -2,
+      "file": "chunk_-4_-2.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 18,
+        "roads": 20,
+        "water": 0,
+        "green": 13,
+        "pois": 0
+      }
+    },
+    {
+      "cx": -4,
+      "cz": -1,
+      "file": "chunk_-4_-1.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 43,
+        "roads": 42,
+        "water": 0,
+        "green": 2,
+        "pois": 5
+      }
+    },
+    {
+      "cx": -4,
+      "cz": 0,
+      "file": "chunk_-4_0.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 43,
+        "roads": 19,
+        "water": 0,
+        "green": 0,
+        "pois": 6
+      }
+    },
+    {
+      "cx": -4,
+      "cz": 1,
+      "file": "chunk_-4_1.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 49,
+        "roads": 23,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": -4,
+      "cz": 2,
+      "file": "chunk_-4_2.bin",
+      "bounds": {
+        "minX": -1024,
+        "maxX": -768,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 36,
+        "roads": 12,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": -3,
+      "cz": -5,
+      "file": "chunk_-3_-5.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 3,
+        "roads": 9,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": -3,
+      "cz": -4,
+      "file": "chunk_-3_-4.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 33,
+        "roads": 37,
+        "water": 0,
+        "green": 1,
+        "pois": 8
+      }
+    },
+    {
+      "cx": -3,
+      "cz": -3,
+      "file": "chunk_-3_-3.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 36,
+        "roads": 88,
+        "water": 0,
+        "green": 1,
+        "pois": 5
+      }
+    },
+    {
+      "cx": -3,
+      "cz": -2,
+      "file": "chunk_-3_-2.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 34,
+        "roads": 42,
+        "water": 2,
+        "green": 10,
+        "pois": 1
+      }
+    },
+    {
+      "cx": -3,
+      "cz": -1,
+      "file": "chunk_-3_-1.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 74,
+        "roads": 87,
+        "water": 0,
+        "green": 13,
+        "pois": 1
+      }
+    },
+    {
+      "cx": -3,
+      "cz": 0,
+      "file": "chunk_-3_0.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 105,
+        "roads": 65,
+        "water": 0,
+        "green": 5,
+        "pois": 9
+      }
+    },
+    {
+      "cx": -3,
+      "cz": 1,
+      "file": "chunk_-3_1.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 117,
+        "roads": 67,
+        "water": 0,
+        "green": 3,
+        "pois": 12
+      }
+    },
+    {
+      "cx": -3,
+      "cz": 2,
+      "file": "chunk_-3_2.bin",
+      "bounds": {
+        "minX": -768,
+        "maxX": -512,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 60,
+        "roads": 27,
+        "water": 0,
+        "green": 0,
+        "pois": 3
+      }
+    },
+    {
+      "cx": -2,
+      "cz": -5,
+      "file": "chunk_-2_-5.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 3,
+        "roads": 3,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": -2,
+      "cz": -4,
+      "file": "chunk_-2_-4.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 38,
+        "roads": 11,
+        "water": 0,
+        "green": 1,
+        "pois": 6
+      }
+    },
+    {
+      "cx": -2,
+      "cz": -3,
+      "file": "chunk_-2_-3.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 74,
+        "roads": 40,
+        "water": 0,
+        "green": 2,
+        "pois": 7
+      }
+    },
+    {
+      "cx": -2,
+      "cz": -2,
+      "file": "chunk_-2_-2.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 46,
+        "roads": 93,
+        "water": 0,
+        "green": 3,
+        "pois": 7
+      }
+    },
+    {
+      "cx": -2,
+      "cz": -1,
+      "file": "chunk_-2_-1.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 91,
+        "roads": 65,
+        "water": 0,
+        "green": 3,
+        "pois": 18
+      }
+    },
+    {
+      "cx": -2,
+      "cz": 0,
+      "file": "chunk_-2_0.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 128,
+        "roads": 76,
+        "water": 0,
+        "green": 10,
+        "pois": 15
+      }
+    },
+    {
+      "cx": -2,
+      "cz": 1,
+      "file": "chunk_-2_1.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 111,
+        "roads": 60,
+        "water": 0,
+        "green": 3,
+        "pois": 7
+      }
+    },
+    {
+      "cx": -2,
+      "cz": 2,
+      "file": "chunk_-2_2.bin",
+      "bounds": {
+        "minX": -512,
+        "maxX": -256,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 65,
+        "roads": 20,
+        "water": 0,
+        "green": 0,
+        "pois": 1
+      }
+    },
+    {
+      "cx": -1,
+      "cz": -5,
+      "file": "chunk_-1_-5.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 7,
+        "roads": 11,
+        "water": 0,
+        "green": 0,
+        "pois": 1
+      }
+    },
+    {
+      "cx": -1,
+      "cz": -4,
+      "file": "chunk_-1_-4.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 56,
+        "roads": 78,
+        "water": 0,
+        "green": 2,
+        "pois": 7
+      }
+    },
+    {
+      "cx": -1,
+      "cz": -3,
+      "file": "chunk_-1_-3.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 54,
+        "roads": 53,
+        "water": 0,
+        "green": 0,
+        "pois": 13
+      }
+    },
+    {
+      "cx": -1,
+      "cz": -2,
+      "file": "chunk_-1_-2.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 74,
+        "roads": 80,
+        "water": 0,
+        "green": 2,
+        "pois": 5
+      }
+    },
+    {
+      "cx": -1,
+      "cz": -1,
+      "file": "chunk_-1_-1.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 69,
+        "roads": 273,
+        "water": 6,
+        "green": 24,
+        "pois": 9
+      }
+    },
+    {
+      "cx": -1,
+      "cz": 0,
+      "file": "chunk_-1_0.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 69,
+        "roads": 53,
+        "water": 0,
+        "green": 0,
+        "pois": 11
+      }
+    },
+    {
+      "cx": -1,
+      "cz": 1,
+      "file": "chunk_-1_1.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 79,
+        "roads": 63,
+        "water": 0,
+        "green": 1,
+        "pois": 13
+      }
+    },
+    {
+      "cx": -1,
+      "cz": 2,
+      "file": "chunk_-1_2.bin",
+      "bounds": {
+        "minX": -256,
+        "maxX": 0,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 29,
+        "roads": 21,
+        "water": 0,
+        "green": 1,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 0,
+      "cz": -5,
+      "file": "chunk_0_-5.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 3,
+        "roads": 10,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 0,
+      "cz": -4,
+      "file": "chunk_0_-4.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 40,
+        "roads": 25,
+        "water": 0,
+        "green": 1,
+        "pois": 6
+      }
+    },
+    {
+      "cx": 0,
+      "cz": -3,
+      "file": "chunk_0_-3.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 56,
+        "roads": 54,
+        "water": 0,
+        "green": 0,
+        "pois": 6
+      }
+    },
+    {
+      "cx": 0,
+      "cz": -2,
+      "file": "chunk_0_-2.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 39,
+        "roads": 84,
+        "water": 0,
+        "green": 1,
+        "pois": 9
+      }
+    },
+    {
+      "cx": 0,
+      "cz": -1,
+      "file": "chunk_0_-1.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 15,
+        "roads": 75,
+        "water": 0,
+        "green": 9,
+        "pois": 6
+      }
+    },
+    {
+      "cx": 0,
+      "cz": 0,
+      "file": "chunk_0_0.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 35,
+        "roads": 75,
+        "water": 0,
+        "green": 1,
+        "pois": 3
+      }
+    },
+    {
+      "cx": 0,
+      "cz": 1,
+      "file": "chunk_0_1.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 32,
+        "roads": 49,
+        "water": 0,
+        "green": 0,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 0,
+      "cz": 2,
+      "file": "chunk_0_2.bin",
+      "bounds": {
+        "minX": 0,
+        "maxX": 256,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 44,
+        "roads": 13,
+        "water": 0,
+        "green": 1,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 1,
+      "cz": -5,
+      "file": "chunk_1_-5.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 5,
+        "roads": 1,
+        "water": 0,
+        "green": 1,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 1,
+      "cz": -4,
+      "file": "chunk_1_-4.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 27,
+        "roads": 21,
+        "water": 0,
+        "green": 2,
+        "pois": 1
+      }
+    },
+    {
+      "cx": 1,
+      "cz": -3,
+      "file": "chunk_1_-3.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 60,
+        "roads": 41,
+        "water": 0,
+        "green": 1,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 1,
+      "cz": -2,
+      "file": "chunk_1_-2.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 44,
+        "roads": 84,
+        "water": 0,
+        "green": 1,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 1,
+      "cz": -1,
+      "file": "chunk_1_-1.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 69,
+        "roads": 59,
+        "water": 0,
+        "green": 2,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 1,
+      "cz": 0,
+      "file": "chunk_1_0.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 43,
+        "roads": 52,
+        "water": 0,
+        "green": 1,
+        "pois": 6
+      }
+    },
+    {
+      "cx": 1,
+      "cz": 1,
+      "file": "chunk_1_1.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 15,
+        "roads": 67,
+        "water": 0,
+        "green": 2,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 1,
+      "cz": 2,
+      "file": "chunk_1_2.bin",
+      "bounds": {
+        "minX": 256,
+        "maxX": 512,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 15,
+        "roads": 14,
+        "water": 0,
+        "green": 0,
+        "pois": 1
+      }
+    },
+    {
+      "cx": 2,
+      "cz": -5,
+      "file": "chunk_2_-5.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 9,
+        "roads": 4,
+        "water": 0,
+        "green": 1,
+        "pois": 1
+      }
+    },
+    {
+      "cx": 2,
+      "cz": -4,
+      "file": "chunk_2_-4.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 133,
+        "roads": 28,
+        "water": 0,
+        "green": 2,
+        "pois": 3
+      }
+    },
+    {
+      "cx": 2,
+      "cz": -3,
+      "file": "chunk_2_-3.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 133,
+        "roads": 56,
+        "water": 0,
+        "green": 1,
+        "pois": 11
+      }
+    },
+    {
+      "cx": 2,
+      "cz": -2,
+      "file": "chunk_2_-2.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 60,
+        "roads": 52,
+        "water": 0,
+        "green": 0,
+        "pois": 4
+      }
+    },
+    {
+      "cx": 2,
+      "cz": -1,
+      "file": "chunk_2_-1.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 134,
+        "roads": 81,
+        "water": 0,
+        "green": 3,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 2,
+      "cz": 0,
+      "file": "chunk_2_0.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 64,
+        "roads": 58,
+        "water": 0,
+        "green": 0,
+        "pois": 10
+      }
+    },
+    {
+      "cx": 2,
+      "cz": 1,
+      "file": "chunk_2_1.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 40,
+        "roads": 47,
+        "water": 0,
+        "green": 5,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 2,
+      "cz": 2,
+      "file": "chunk_2_2.bin",
+      "bounds": {
+        "minX": 512,
+        "maxX": 768,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 12,
+        "roads": 12,
+        "water": 1,
+        "green": 3,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 3,
+      "cz": -5,
+      "file": "chunk_3_-5.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 11,
+        "roads": 9,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 3,
+      "cz": -4,
+      "file": "chunk_3_-4.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 89,
+        "roads": 36,
+        "water": 0,
+        "green": 0,
+        "pois": 6
+      }
+    },
+    {
+      "cx": 3,
+      "cz": -3,
+      "file": "chunk_3_-3.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 57,
+        "roads": 66,
+        "water": 0,
+        "green": 0,
+        "pois": 8
+      }
+    },
+    {
+      "cx": 3,
+      "cz": -2,
+      "file": "chunk_3_-2.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 79,
+        "roads": 51,
+        "water": 0,
+        "green": 0,
+        "pois": 7
+      }
+    },
+    {
+      "cx": 3,
+      "cz": -1,
+      "file": "chunk_3_-1.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 79,
+        "roads": 41,
+        "water": 1,
+        "green": 3,
+        "pois": 9
+      }
+    },
+    {
+      "cx": 3,
+      "cz": 0,
+      "file": "chunk_3_0.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 51,
+        "roads": 64,
+        "water": 0,
+        "green": 1,
+        "pois": 20
+      }
+    },
+    {
+      "cx": 3,
+      "cz": 1,
+      "file": "chunk_3_1.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 34,
+        "roads": 60,
+        "water": 0,
+        "green": 0,
+        "pois": 9
+      }
+    },
+    {
+      "cx": 3,
+      "cz": 2,
+      "file": "chunk_3_2.bin",
+      "bounds": {
+        "minX": 768,
+        "maxX": 1024,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 20,
+        "roads": 15,
+        "water": 0,
+        "green": 0,
+        "pois": 3
+      }
+    },
+    {
+      "cx": 4,
+      "cz": -5,
+      "file": "chunk_4_-5.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": -1280,
+        "maxZ": -1024
+      },
+      "counts": {
+        "buildings": 3,
+        "roads": 1,
+        "water": 0,
+        "green": 0,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 4,
+      "cz": -4,
+      "file": "chunk_4_-4.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": -1024,
+        "maxZ": -768
+      },
+      "counts": {
+        "buildings": 23,
+        "roads": 10,
+        "water": 0,
+        "green": 2,
+        "pois": 0
+      }
+    },
+    {
+      "cx": 4,
+      "cz": -3,
+      "file": "chunk_4_-3.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": -768,
+        "maxZ": -512
+      },
+      "counts": {
+        "buildings": 38,
+        "roads": 25,
+        "water": 0,
+        "green": 1,
+        "pois": 1
+      }
+    },
+    {
+      "cx": 4,
+      "cz": -2,
+      "file": "chunk_4_-2.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": -512,
+        "maxZ": -256
+      },
+      "counts": {
+        "buildings": 47,
+        "roads": 23,
+        "water": 0,
+        "green": 1,
+        "pois": 1
+      }
+    },
+    {
+      "cx": 4,
+      "cz": -1,
+      "file": "chunk_4_-1.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": -256,
+        "maxZ": 0
+      },
+      "counts": {
+        "buildings": 38,
+        "roads": 17,
+        "water": 0,
+        "green": 1,
+        "pois": 3
+      }
+    },
+    {
+      "cx": 4,
+      "cz": 0,
+      "file": "chunk_4_0.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": 0,
+        "maxZ": 256
+      },
+      "counts": {
+        "buildings": 38,
+        "roads": 36,
+        "water": 0,
+        "green": 1,
+        "pois": 1
+      }
+    },
+    {
+      "cx": 4,
+      "cz": 1,
+      "file": "chunk_4_1.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": 256,
+        "maxZ": 512
+      },
+      "counts": {
+        "buildings": 36,
+        "roads": 28,
+        "water": 0,
+        "green": 0,
+        "pois": 2
+      }
+    },
+    {
+      "cx": 4,
+      "cz": 2,
+      "file": "chunk_4_2.bin",
+      "bounds": {
+        "minX": 1024,
+        "maxX": 1280,
+        "minZ": 512,
+        "maxZ": 768
+      },
+      "counts": {
+        "buildings": 16,
+        "roads": 5,
+        "water": 0,
+        "green": 1,
+        "pois": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>低配版 GTA：台灣全島 — 北科大里程碑</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b1020;font-family:"Microsoft JhengHei","Noto Sans TC",sans-serif;color:#fff}
+  #app{position:fixed;inset:0} canvas{display:block}
+  .hud{position:fixed;z-index:10;text-shadow:0 1px 3px #000;pointer-events:none}
+  #topRight{top:14px;right:16px;text-align:right;font-size:15px;line-height:1.45}
+  #money{font-size:26px;font-weight:800;color:#b7ffb0;letter-spacing:1px}
+  #stars{font-size:24px;color:#ffd83d;letter-spacing:3px}
+  #weapon{font-size:16px;font-weight:700}
+  #landmarks{left:14px;top:14px;font-size:13px;line-height:1.65;background:rgba(0,0,0,.28);padding:8px 10px;border-radius:8px;white-space:nowrap}
+  #tutorial{left:50%;top:72px;transform:translateX(-50%);background:rgba(0,0,0,.55);padding:10px 18px;border-radius:10px;font-size:16px;transition:opacity 1s;text-align:center}
+  #location{left:16px;bottom:16px;font-size:17px;font-weight:700}
+  #speed{right:18px;bottom:16px;font-size:24px;font-weight:800;text-align:right}
+  #minimap{right:16px;bottom:74px;width:168px;height:168px;border:2px solid rgba(255,255,255,.65);border-radius:50%;background:rgba(20,30,20,.75)}
+  #credit{right:10px;bottom:4px;font-size:11px;opacity:.85}
+  #debug{left:14px;top:210px;font-family:Consolas,monospace;font-size:12px;line-height:1.5;background:rgba(0,0,0,.62);padding:10px;border-radius:8px;display:none;white-space:pre}
+  #settings{position:fixed;z-index:20;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(12,16,28,.94);padding:22px 28px;border-radius:14px;display:none;min-width:320px;line-height:2}
+  #settings button,#settings select{font-size:15px;padding:4px 10px}
+  #loading{position:fixed;inset:0;z-index:30;background:#0b1020;display:flex;align-items:center;justify-content:center;font-size:20px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="loading">載入北科大周邊…</div>
+<div class="hud" id="landmarks"></div>
+<div class="hud" id="topRight">
+  <div id="stars">★★★★★</div>
+  <div id="money">$ 001250</div>
+  <div id="weapon">武器：拳頭（1/2/3 切換）</div>
+  <div>主角：阿凱（退伍軍人）</div>
+  <div>C 切換・X 技能</div>
+  <div id="clock">12:00</div>
+</div>
+<div class="hud" id="tutorial">出生在國立臺北科技大學校門口<br>WASD 移動・Shift 衝刺・Space 跳躍・E 上下車・F3 除錯・Esc 設定</div>
+<div class="hud" id="debug"></div>
+<div class="hud" id="location">台北市大安區 忠孝東路三段</div>
+<canvas class="hud" id="minimap" width="336" height="336"></canvas>
+<div class="hud" id="speed"></div>
+<div class="hud" id="credit">© OpenStreetMap contributors</div>
+<div id="settings">
+  <h2 style="margin:0">設定</h2>
+  <label>畫質 <select id="quality"><option value="low">低</option><option value="medium">中</option><option value="high" selected>高</option></select></label><br>
+  <label><input type="checkbox" id="postfx"> 後製 Bloom／色彩分級</label><br>
+  <label>時間 <input type="range" id="timeSlider" min="0" max="24" step="0.1" value="12"></label><br>
+  <button id="repairCar">修車（依車況收費）</button>
+  <button id="showTutorial">重看教學</button>
+  <button id="closeSettings">關閉（Esc）</button>
+  <div style="font-size:13px;opacity:.85">操作：WASD、Shift 衝刺、Space 跳躍／手煞車、E 上下車、R 翻車復位、滑鼠轉鏡頭、左鍵射擊、T 推進時間、F3 除錯。畫質低/中/高會改變串流半徑、細節密度、陰影與車流數量。</div>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{
+  "attribution": "© OpenStreetMap contributors",
+  "license": "ODbL 1.0 (Open Database License) — https://www.openstreetmap.org/copyright",
+  "bbox": {
+    "south": 25.0365,
+    "west": 121.5265,
+    "north": 25.0515,
+    "east": 121.5465
+  },
+  "fetchedAt": "2026-12-13T14:31:22.405Z",
+  "endpoint": "https://overpass-api.de/api/interpreter",
+  "failedEndpointsBeforeSuccess": [],
+  "totalElements": 5839,
+  "elementTypes": {
+    "node": 270,
+    "way": 5507,
+    "relation": 62
+  },
+  "counts": {
+    "buildings": 3080,
+    "roads": 2416,
+    "water": 10,
+    "green": 121,
+    "pois": 331
+  },
+  "countsNote": "分類可重疊（例：學校建築同時計入 buildings 與 pois），故各類加總可能大於 totalElements。",
+  "poiBreakdown": {
+    "shop=convenience": 88,
+    "amenity=school": 11,
+    "amenity=university": 1,
+    "railway=subway_entrance": 17,
+    "railway=station": 2,
+    "public_transport": 214
+  },
+  "query": "[out:json][timeout:90];\n(\n  way[\"building\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"building\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"highway\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"waterway\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"waterway\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"natural\"=\"water\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"natural\"=\"water\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"leisure\"=\"park\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"leisure\"=\"park\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"landuse\"~\"^(grass|meadow|recreation_ground|village_green)$\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"landuse\"~\"^(grass|meadow|recreation_ground|village_green)$\"](25.0365,121.5265,25.0515,121.5465);\n  node[\"shop\"=\"convenience\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"shop\"=\"convenience\"](25.0365,121.5265,25.0515,121.5465);\n  node[\"amenity\"~\"^(school|university)$\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"amenity\"~\"^(school|university)$\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"amenity\"~\"^(school|university)$\"](25.0365,121.5265,25.0515,121.5465);\n  node[\"railway\"~\"^(subway_entrance|station)$\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"railway\"~\"^(subway_entrance|station)$\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"railway\"~\"^(subway_entrance|station)$\"](25.0365,121.5265,25.0515,121.5465);\n  node[\"public_transport\"](25.0365,121.5265,25.0515,121.5465);\n  way[\"public_transport\"](25.0365,121.5265,25.0515,121.5465);\n  relation[\"public_transport\"](25.0365,121.5265,25.0515,121.5465);\n);\nout geom;"
+}

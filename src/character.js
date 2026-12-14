@@ -1,0 +1,213 @@
+import * as THREE from 'three';
+// Self-made procedural articulated low-poly character (no external model).
+// Mixamo skeletal animation is a documented gap (needs Adobe login, not
+// obtained); procedural keyframe poses with cross-fade blending are used
+// instead. States: idle walk run sprint jump land swim enterVehicle ride
+// aim shoot hit fall. One-shots (land/shoot/hit/enterVehicle) play for a
+// fixed duration then blend back to the locomotion state.
+export const ANIM_STATES=['idle','walk','run','sprint','jump','land','swim',
+  'enterVehicle','ride','aim','shoot','hit','fall'];
+const mat=(c,r=0.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+function limb(w,len,color){
+  const g=new THREE.Group();
+  const m=new THREE.Mesh(new THREE.CapsuleGeometry(w,len,3,8),mat(color));
+  m.position.y=-len/2; m.castShadow=true; g.add(m); return g;
+}
+export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
+  shoes=0xe8e8e8,hair=0x1c1a18,hat=null,glasses=false,backpack=null,
+  height=1,build=1}={}){
+  const root=new THREE.Group(); root.name='character';
+  const hips=new THREE.Group(); hips.position.y=0.96; root.add(hips);
+  const pelvis=new THREE.Mesh(new THREE.BoxGeometry(0.34,0.22,0.22),mat(pants));
+  pelvis.castShadow=true; hips.add(pelvis);
+  const torso=new THREE.Group(); torso.position.y=0.1; hips.add(torso);
+  const chest=new THREE.Mesh(new THREE.CapsuleGeometry(0.21,0.34,4,10),mat(shirt));
+  chest.position.y=0.3; chest.scale.set(1.15*build,1,0.72); chest.castShadow=true; torso.add(chest);
+  if(backpack!==null){
+    const bp=new THREE.Mesh(new THREE.BoxGeometry(0.34,0.46,0.18),mat(backpack,0.95));
+    bp.position.set(0,0.32,-0.24); bp.castShadow=true; torso.add(bp);
+    const flap=new THREE.Mesh(new THREE.BoxGeometry(0.3,0.16,0.05),mat(backpack,0.8));
+    flap.position.set(0,0.48,-0.34); torso.add(flap);
+  }
+  const neck=new THREE.Group(); neck.position.y=0.62; torso.add(neck);
+  const head=new THREE.Mesh(new THREE.SphereGeometry(0.145,14,12),mat(skin,0.65));
+  head.position.y=0.17; head.scale.set(0.92,1.12,0.98); head.castShadow=true; neck.add(head);
+  const hairMesh=new THREE.Mesh(new THREE.SphereGeometry(0.152,14,10,0,Math.PI*2,0,Math.PI*0.55),mat(hair,0.95));
+  hairMesh.position.set(0,0.2,-0.012); neck.add(hairMesh);
+  if(hat==='cap'){
+    const cap=new THREE.Mesh(new THREE.SphereGeometry(0.16,12,8,0,Math.PI*2,0,Math.PI*0.5),mat(0x2456a8,0.9));
+    cap.position.y=0.22; neck.add(cap);
+    const brim=new THREE.Mesh(new THREE.BoxGeometry(0.2,0.02,0.16),mat(0x1c4484,0.9));
+    brim.position.set(0,0.24,0.19); neck.add(brim);
+  }else if(hat==='helmet'){
+    const helm=new THREE.Mesh(new THREE.SphereGeometry(0.175,14,10,0,Math.PI*2,0,Math.PI*0.62),mat(0xf2c618,0.35));
+    helm.position.y=0.19; helm.castShadow=true; neck.add(helm);
+    const visor=new THREE.Mesh(new THREE.BoxGeometry(0.22,0.09,0.02),
+      new THREE.MeshStandardMaterial({color:0x22303a,roughness:0.15,metalness:0.4,transparent:true,opacity:0.75}));
+    visor.position.set(0,0.17,0.15); neck.add(visor);
+  }else if(hat==='straw'){
+    const brim=new THREE.Mesh(new THREE.CylinderGeometry(0.27,0.27,0.02,14),mat(0xd8c088,1));
+    brim.position.y=0.3; neck.add(brim);
+    const top=new THREE.Mesh(new THREE.CylinderGeometry(0.14,0.16,0.12,12),mat(0xcbb27a,1));
+    top.position.y=0.36; neck.add(top);
+  }
+  if(glasses){
+    const gm=mat(0x14181c,0.4);
+    for(const sx of [-0.06,0.06]){
+      const lens=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.07,0.015),gm);
+      lens.position.set(sx,0.19,0.135); neck.add(lens);
+    }
+    const bridge=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.015,0.015),gm);
+    bridge.position.set(0,0.2,0.135); neck.add(bridge);
+  }
+  const mkArm=side=>{
+    const sh=new THREE.Group(); sh.position.set(0.27*side*build,0.52,0); torso.add(sh);
+    sh.add(limb(0.065*build,0.24,shirt));
+    const el=new THREE.Group(); el.position.y=-0.32; sh.add(el);
+    el.add(limb(0.055,0.22,skin));
+    const hand=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.13,0.04),mat(skin,0.65));
+    hand.position.y=-0.34; el.add(hand);
+    return {sh,el};
+  };
+  const mkLeg=side=>{
+    const hip=new THREE.Group(); hip.position.set(0.12*side,-0.08,0); hips.add(hip);
+    hip.add(limb(0.085*build,0.3,pants));
+    const knee=new THREE.Group(); knee.position.y=-0.42; hip.add(knee);
+    knee.add(limb(0.065,0.3,pants));
+    const shoe=new THREE.Mesh(new THREE.BoxGeometry(0.11,0.08,0.27),mat(shoes,0.7));
+    shoe.position.set(0,-0.44,0.05); shoe.castShadow=true; knee.add(shoe);
+    return {hip,knee};
+  };
+  const armL=mkArm(-1),armR=mkArm(1),legL=mkLeg(-1),legR=mkLeg(1);
+  root.scale.setScalar(height);
+  let phase=0, state='idle', prevState='idle', blendT=1;
+  let oneShot=null, oneShotT=0;
+  const cur={};
+  const KEYS=['hipLx','hipRx','kneeL','kneeR','shLx','shRx','shLz','shRz',
+    'elL','elR','torsoX','torsoY','hipsY','hipsX','neckX'];
+  for(const k of KEYS) cur[k]=0;
+  cur.hipsY=0.96;
+  function poseFor(name){
+    const p={hipLx:0,hipRx:0,kneeL:0.04,kneeR:0.04,shLx:0,shRx:0,shLz:0.08,
+      shRz:-0.08,elL:-0.25,elR:-0.25,torsoX:0,torsoY:0,hipsY:0.96,hipsX:0,neckX:0};
+    const s=Math.sin(phase), c=Math.cos(phase);
+    switch(name){
+      case 'idle':
+        p.shLx=Math.sin(phase*0.35)*0.04; p.shRx=-p.shLx;
+        p.hipsY=0.96+Math.sin(phase*0.7)*0.008; break;
+      case 'walk': case 'run': case 'sprint': {
+        const amp=name==='walk'?0.62:name==='run'?0.85:1.05;
+        p.hipLx=s*amp; p.hipRx=-s*amp;
+        p.kneeL=Math.max(0,-c)*(amp+0.15)+0.04;
+        p.kneeR=Math.max(0,c)*(amp+0.15)+0.04;
+        p.shLx=-s*amp*0.8; p.shRx=s*amp*0.8;
+        p.elL=-0.3-Math.max(0,s)*0.6; p.elR=-0.3-Math.max(0,-s)*0.6;
+        p.hipsY=0.96+Math.abs(c)*(name==='walk'?0.03:0.055);
+        p.torsoX=name==='walk'?0.06:name==='run'?0.14:0.24; p.torsoY=s*0.09; break; }
+      case 'jump':
+        p.hipLx=-0.5; p.hipRx=0.32; p.kneeL=0.75; p.kneeR=0.38;
+        p.shLx=-0.7; p.shRx=-0.5; p.shLz=0.6; p.shRz=-0.6;
+        p.elL=-0.4; p.elR=-0.4; p.torsoX=0.16; p.hipsY=1.0; break;
+      case 'land': {
+        const k=Math.sin(Math.min(1,oneShotT/0.32)*Math.PI);
+        p.hipLx=-0.55*k; p.hipRx=-0.5*k; p.kneeL=0.95*k; p.kneeR=0.9*k;
+        p.hipsY=0.96-0.3*k; p.torsoX=0.38*k; p.shLx=0.5*k; p.shRx=0.5*k; break; }
+      case 'swim': {
+        const stroke=Math.sin(phase*1.4);
+        p.torsoX=1.15; p.hipsY=0.55; p.neckX=-0.9;
+        p.shLx=-2.6+stroke*1.5; p.shRx=-2.6-stroke*1.5;
+        p.elL=-0.5+Math.max(0,stroke)*0.7; p.elR=-0.5+Math.max(0,-stroke)*0.7;
+        p.hipLx=0.25+s*0.4; p.hipRx=0.25-s*0.4;
+        p.kneeL=0.3+Math.max(0,-c)*0.5; p.kneeR=0.3+Math.max(0,c)*0.5; break; }
+      case 'enterVehicle': {
+        const k=Math.sin(Math.min(1,oneShotT/0.65)*Math.PI);
+        p.hipLx=-1.25*k; p.kneeL=1.35*k; p.hipRx=-0.35*k; p.kneeR=0.5*k;
+        p.hipsY=0.96-0.28*k; p.torsoX=0.3*k; p.torsoY=-0.45*k;
+        p.shLx=-0.9*k; p.shRx=-0.55*k; break; }
+      case 'ride':
+        p.hipLx=-1.15; p.hipRx=-1.15; p.kneeL=1.25; p.kneeR=1.25;
+        p.hipsY=0.98; p.torsoX=0.22;
+        p.shLx=-0.85; p.shRx=-0.85; p.shLz=0.32; p.shRz=-0.32;
+        p.elL=-0.35; p.elR=-0.35; break;
+      case 'aim':
+        p.shRx=-1.42; p.elR=-0.06; p.shLx=-0.9; p.elL=-0.85;
+        p.torsoY=-0.28; p.hipLx=0.18; p.hipRx=-0.22;
+        p.kneeL=0.12; p.kneeR=0.2; p.hipsY=0.93; break;
+      case 'shoot': {
+        const k=Math.max(0,1-oneShotT/0.22);
+        p.shRx=-1.42+k*0.22; p.elR=-0.06-k*0.3;
+        p.shLx=-0.9; p.elL=-0.85; p.torsoY=-0.28-k*0.1; p.torsoX=-k*0.06;
+        p.hipLx=0.18; p.hipRx=-0.22; p.hipsY=0.93; break; }
+      case 'hit': {
+        const k=Math.sin(Math.min(1,oneShotT/0.45)*Math.PI);
+        p.torsoX=-0.42*k; p.neckX=-0.35*k; p.hipsY=0.96-0.1*k;
+        p.shLx=0.75*k; p.shRx=0.65*k; p.shLz=0.7*k; p.shRz=-0.7*k;
+        p.hipLx=0.3*k; p.hipRx=-0.25*k; p.kneeL=0.4*k; p.kneeR=0.35*k; break; }
+      case 'fall':
+        p.hipsX=-Math.PI/2+0.12; p.hipsY=0.28;
+        p.shLz=1.25; p.shRz=-0.9; p.shLx=0.4; p.shRx=-0.3;
+        p.hipLx=0.15; p.hipRx=-0.1; p.kneeL=0.25; p.kneeR=0.1; p.neckX=0.3; break;
+    }
+    return p;
+  }
+  function setState(name){
+    if(!ANIM_STATES.includes(name)) return false;
+    if(['land','shoot','hit','enterVehicle'].includes(name)){ oneShot=name; oneShotT=0; }
+    else if(name!==state){ prevState=state; state=name; blendT=0; }
+    return true;
+  }
+  function animate(dt,speed=0,grounded=true,aiming=false,opts={}){
+    phase+=dt*(2.2+speed*1.5);
+    let target=opts.state;
+    if(!target){
+      if(opts.riding) target='ride';
+      else if(opts.swimming) target='swim';
+      else if(!grounded) target='jump';
+      else if(aiming) target='aim';
+      else if(speed>5.6) target='sprint';
+      else if(speed>2.2) target='run';
+      else if(speed>0.25) target='walk';
+      else target='idle';
+    }
+    if(target!==state&&!oneShot){ prevState=state; state=target; blendT=0; }
+    blendT=Math.min(1,blendT+dt/0.22);
+    let pose;
+    if(oneShot){
+      oneShotT+=dt;
+      const dur={land:0.32,shoot:0.22,hit:0.45,enterVehicle:0.65}[oneShot];
+      pose=poseFor(oneShot);
+      if(oneShotT>=dur) oneShot=null;
+    }else{
+      const a=poseFor(prevState), b=poseFor(state);
+      const t=blendT*blendT*(3-2*blendT);
+      pose={}; for(const k of KEYS) pose[k]=a[k]+(b[k]-a[k])*t;
+    }
+    const rate=Math.min(1,dt*18);
+    for(const k of KEYS) cur[k]+=(pose[k]-cur[k])*rate;
+    legL.hip.rotation.x=cur.hipLx; legR.hip.rotation.x=cur.hipRx;
+    legL.knee.rotation.x=cur.kneeL; legR.knee.rotation.x=cur.kneeR;
+    armL.sh.rotation.x=cur.shLx; armR.sh.rotation.x=cur.shRx;
+    armL.sh.rotation.z=cur.shLz; armR.sh.rotation.z=cur.shRz;
+    armL.el.rotation.x=cur.elL; armR.el.rotation.x=cur.elR;
+    torso.rotation.x=cur.torsoX; torso.rotation.y=cur.torsoY;
+    hips.position.y=cur.hipsY; hips.rotation.x=cur.hipsX;
+    neck.rotation.x=cur.neckX;
+  }
+  let tris=0; root.traverse(o=>{ if(o.geometry){ const g=o.geometry;
+    tris+=(g.index?g.index.count:g.attributes.position.count)/3; }});
+  return {group:root,animate,setState,triangles:Math.round(tris),
+    get state(){ return oneShot||state; },
+    parts:{hips,torso,neck,armL,armR,legL,legR}};
+}
+export const HERO_STYLE={skin:0xc98d64,shirt:0x2e5f8a,pants:0x333a44,
+  shoes:0xf0f0f0,hair:0x1c1a18,backpack:0x3a4a3a,height:1.02,build:1.08};
+export const NPC_STYLES=[
+  {skin:0xd9a37a,shirt:0xb84a3a,pants:0x2c3550,hair:0x141414,hat:'cap',height:0.98},
+  {skin:0xb87a52,shirt:0xe8e2d2,pants:0x5a4a38,hair:0x2a2018,glasses:true,height:1.0,build:0.92},
+  {skin:0xc98d64,shirt:0x3a7d5c,pants:0x22262e,hair:0x0f0f0f,backpack:0xc23a2a,height:1.04},
+  {skin:0xe0b08a,shirt:0xe0a83a,pants:0x3a4a6a,hair:0x4a3220,hat:'straw',height:0.95,build:1.12},
+  {skin:0xa86a44,shirt:0x6a4a8a,pants:0x2e2e34,hair:0x181818,glasses:true,backpack:0x2456a8,height:1.01},
+  {skin:0xd9a37a,shirt:0xdadada,pants:0x7a3a3a,hair:0x33241a,height:0.97,build:0.9},
+  {skin:0xc98d64,shirt:0x2a2a2e,pants:0x4a5a3a,hair:0x101010,hat:'helmet',height:1.05,build:1.15},
+  {skin:0xb87a52,shirt:0x8ab8d8,pants:0xe2ddd2,hair:0x201812,hat:'cap',glasses:true,height:0.99},
+];

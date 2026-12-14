@@ -1,0 +1,31 @@
+{
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.14.0",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "draco3dgltf": "^1.5.9",
+    "vite": "^6.0.0"
+  },
+  "name": "taiwan-gta-sa",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "build-chunks": "node tools/build-chunks.mjs",
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "fetch-osm": "node tools/fetch-osm.mjs",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "verify-osm": "node tools/verify-osm.mjs",
+    "compress-models": "node tools/compress-models.mjs",
+    "test-physics": "node tools/test-physics.mjs",
+    "test": "node tools/acceptance.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=18"
+  }
+}
