@@ -334,5 +334,15 @@ await RAPIER.init();
   check('junctions covered by asphalt, paving triangulates whole', ok, pick(/\d+ samples within 12 m of \d+ junctions, \d+ on no asphalt/));
 }
 
+// 19. hills outside the street area, water and swimming (tools/test-terrain.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-terrain.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('terrain: streets flat, hills climbable by car and on foot, ponds swimmable', ok,
+    `${pick(/highest [\d.]+ m/)}; ${pick(/reached \d+ m of \d+ m in \d+ s/)}; ${pick(/\d+\/\d+ pond centres/)}`);
+}
+
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

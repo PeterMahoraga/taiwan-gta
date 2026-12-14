@@ -7,6 +7,7 @@ const SETS = {
   concrete: ['textures/polyhaven/concrete_pavement/concrete_pavement_', 'diff', 'nor_gl', 'rough'],
   grass:    ['textures/polyhaven/grass_ground/grass_ground_', 'diff', 'nor_gl', 'rough'],
   brick:    ['textures/polyhaven/brick_wall_001/brick_wall_001_', 'diffuse', 'nor_gl', 'rough'],
+  rock:     ['textures/polyhaven/mossy_rock/mossy_rock_', 'diff', 'nor_gl', 'rough'],
 };
 const cache = new Map();
 let loader = null;

@@ -22,6 +22,8 @@ import { ChaseCamera } from './camera/chaseCamera.js';
 import { createFollowGround, FallGuard } from './physics/worldGround.js';
 import { BigMap } from './ui/bigMap.js';
 import { RoadGraph } from './gps.js';
+import { Terrain, setFlatArea, loadDem } from './terrain.js';
+import { animateWater, swimWaterAt } from './waterSurface.js';
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -53,10 +55,15 @@ const camera = new THREE.PerspectiveCamera(62, innerWidth/innerHeight, 0.25, 300
 camera.position.set(14, 7, -18);
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1600, 24, 14),
   new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite:false, fog:false,
-    uniforms:{ top:{value:new THREE.Color(0x4f9fe0)}, bottom:{value:new THREE.Color(0xdff2fa)} },
+    uniforms:{ top:{value:new THREE.Color(0x4f9fe0)}, bottom:{value:new THREE.Color(0xdff2fa)}, fogC:{value:new THREE.Color(0xd6e6ee)} },
     vertexShader:'varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-    fragmentShader:'uniform vec3 top; uniform vec3 bottom; varying vec3 vP;'+
-      'void main(){ float t=clamp(normalize(vP).y*1.6+0.25,0.0,1.0); gl_FragColor=vec4(mix(bottom,top,t),1.0); }' }));
+    // at and below the horizon: the fog colour exactly as the lit scene shows
+    // it (three applies fog after tone mapping, in sRGB), so fogged ground meets the sky with no seam
+    fragmentShader:'uniform vec3 top; uniform vec3 bottom; uniform vec3 fogC; varying vec3 vP;'+
+      'void main(){ float y=normalize(vP).y; float t=clamp(y*1.6+0.25,0.0,1.0);'+
+      ' vec3 f=linearToOutputTexel(vec4(fogC,1.0)).rgb;'+
+      ' gl_FragColor=vec4(mix(f,mix(bottom,top,t),smoothstep(0.0,0.12,y)),1.0); }' }));
+sky.renderOrder=-2; // mountain backdrop (src/terrain.js) draws right after it
 scene.add(sky);
 const sun = new THREE.DirectionalLight(0xffffff, 2.8);
 sun.castShadow = true;
@@ -127,7 +134,7 @@ const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
-let ground=null, baseGround=null; const fallGuard=new FallGuard();
+let ground=null, baseGround=null, terrain=null; const fallGuard=new FallGuard();
 let bigMap=null, roadGraph=null, routeT=0;
 const projectLL=(lat,lon)=>[(lon-ORIGIN.lon)*111320*Math.cos(ORIGIN.lat*Math.PI/180),-(lat-ORIGIN.lat)*110574];
 const chunkColliders=new Map(); // key -> [{body,collider}]
@@ -136,6 +143,7 @@ function applyTimecycle(){
   const tc = sampleTimecycle(state.hour);
   sky.material.uniforms.top.value.copy(tc.skyTop);
   sky.material.uniforms.bottom.value.copy(tc.skyBottom);
+  sky.material.uniforms.fogC.value.copy(tc.fog);
   scene.fog.color.copy(tc.fog); scene.fog.near=tc.fogNear; scene.fog.far=tc.fogFar;
   const ang = (state.hour-6)/12*Math.PI;
   const sx=Math.cos(ang)*420, sy=Math.max(18,Math.sin(ang)*420);
@@ -143,6 +151,7 @@ function applyTimecycle(){
   sun.position.set(focus.x+sx, sy, focus.z+180);
   sun.target.position.copy(focus);
   sun.color.copy(tc.sun); sun.intensity=tc.sunIntensity;
+  if(terrain) terrain.setLight(tc.fog,Math.min(1,Math.max(0.22,tc.sunIntensity/2.8)),tc.fogNear,tc.fogFar);
   hemi.intensity=tc.hemiIntensity; ambient.color.copy(tc.ambient); ambient.intensity=0.35;
   applyEnvironment(state.hour);
   const night = (state.hour<5.6||state.hour>18.4);
@@ -419,6 +428,7 @@ function applyQuality(q){
     if(sun.shadow.map){ sun.shadow.map.dispose(); sun.shadow.map=null; }
   }
   if(streamer) streamer.setQuality(q);       // stream radii + detail density
+  if(terrain) terrain.setQuality(q);         // hill forest radius
   if(traffic) traffic.cars.forEach((c,i)=>{  // low: half the traffic drawn
     c.v.group.visible=q!=='low'||i%2===0; });
   if(q==='low'){ state.postfx=false; $('postfx').checked=false; }
@@ -465,6 +475,10 @@ async function init(){
   // ground collider follows the player (src/physics/worldGround.js); the old
   // fixed ±1200 m box let the car fall out of the world past 1.2 km
   ground=createFollowGround(RAPIER,world); baseGround=base.ground;
+  // hills outside the street data (src/terrain.js): drawn mesh + heightfield
+  setFlatArea(getNetwork()&&getNetwork().bounds);
+  await loadDem();
+  terrain=new Terrain(scene,RAPIER,world);
   for(const c of base.colliders) addColliderBox(c);
   streamer=new CityStreamer(scene,{onColliders:setChunkColliders});
   try{ await streamer.loadIndex(); }
@@ -540,7 +554,7 @@ async function init(){
   const repairBtn=$('repairCar');
   if(repairBtn) repairBtn.addEventListener('click',()=>{
     const cost=Math.round((100-carDamage.health)*4);
-    if(state.money>=cost){ state.money-=cost; carDamage.repair(); updateHUD(); }
+    if(state.money>=cost){ state.money-=cost; carDamage.repair(); state.carFlooded=false; updateHUD(); }
   });
   updateHUD(); applyTimecycle();
   $('loading').style.display='none';
@@ -567,7 +581,8 @@ const SHOTS={
 };
 const waitMs=ms=>new Promise(r=>setTimeout(r,ms));
 async function renderShot(name){
-  const p=SHOTS[name];
+  const num=k=>(params.get(k)||'').split(',').map(Number);
+  const p=name==='custom'?{cam:num('cam'),look:num('look'),car:params.get('car')?num('car'):[...num('look').filter((_,i)=>i!==1),0]}:SHOTS[name];
   if(!p){ console.error('unknown shot',name,Object.keys(SHOTS)); window.__shotError='unknown shot'; return; }
   state.hour=parseFloat(params.get('time') ?? '12'); state.timeSpeed=0;
   $('tutorial').style.opacity=0;
@@ -592,6 +607,8 @@ async function renderShot(name){
   carVisual.group.position.set(ct.x,ct.y-carVisual.yOffset,ct.z);
   carVisual.group.quaternion.set(cr.x,cr.y,cr.z,cr.w);
   camera.position.set(cx,cy,cz); camera.lookAt(lx,ly,lz);
+  if(terrain) terrain.update(cx,cz,camera);
+  sky.position.copy(camera.position);
   hero.group.position.set(vx+2.5,0,vz+2.5);
   applyTimecycle();
   updateLandmarks(ct.x,ct.z);
@@ -599,7 +616,7 @@ async function renderShot(name){
   drawMinimap(ct.x,ct.z,yaw);
   await waitMs(300); // texture uploads / GLB decode
   if(state.postfx&&composer) composer.render(); else renderer.render(scene,camera);
-  window.__shotReady=true;
+  window.__shotScene=scene; window.__shotReady=true;
   console.log('shot ready',name,'draw calls',renderer.info.render.calls);
 }
 
@@ -626,14 +643,18 @@ function loop(now){
   let speed=0;
   if(!state.inVehicle){
     const sprint=keys.has('ShiftLeft')||keys.has('ShiftRight');
-    const sp=sprint?7.2:3.6;
+    // swimming in a pond: slower, no jump, body sinks to the shoulders
+    const pb=playerBody.translation();
+    const swimming=!!swimWaterAt(pb.x,pb.z,streamer?streamer.waterBodies:[]);
+    state.swimming=swimming;
+    const sp=swimming?(sprint?3.0:1.8):sprint?7.2:3.6;
     const f=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0);
     const s=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
     const sin=Math.sin(state.camYaw), cos=Math.cos(state.camYaw);
     let mx=(-sin*f+cos*s), mz=(-cos*f-sin*s);
     const ml=Math.hypot(mx,mz)||1; if(f||s){ mx=mx/ml*sp; mz=mz/ml*sp; } else { mx=0;mz=0; }
     speed=Math.hypot(mx,mz);
-    if(grounded&&keys.has('Space')){ vy=5.4; grounded=false; }
+    if(grounded&&!swimming&&keys.has('Space')){ vy=5.4; grounded=false; }
     vy-=9.81*dt; if(grounded&&vy<0) vy=-1.2;
     const desired={x:mx*dt,y:vy*dt,z:mz*dt};
     charController.computeColliderMovement(playerCollider,desired);
@@ -645,9 +666,9 @@ function loop(now){
     grounded=charController.computedGrounded()||nt.y<=0.96;
     if(grounded&&!wasGrounded&&fallVy<-2.5) hero.setState('land');
     if(grounded&&vy<0) vy=0;
-    hero.group.position.set(nt.x,nt.y-0.95,nt.z);
+    hero.group.position.set(nt.x,nt.y-0.95-(swimming?1.25:0),nt.z);
     if(speed>0.1) hero.group.rotation.y=Math.atan2(mx,mz);
-    hero.animate(dt,speed,grounded,state.weapon>0);
+    hero.animate(dt,speed,grounded,state.weapon>0&&!swimming,{swimming});
   } else {
     const isScooter=state.vehicleKind==='scooter';
     const enginePower=carDamage.health<=0?0:carDamage.health<30?0.45:1;
@@ -666,7 +687,10 @@ function loop(now){
       ctrl.updateVehicle(dt);
       speed=Math.abs(ctrl.currentVehicleSpeed());
     }else{
-      carPhys.enginePower=enginePower;
+      // driven into a pond: the engine floods and stops
+      const cb=carBody.translation();
+      if(swimWaterAt(cb.x,cb.z,streamer?streamer.waterBodies:[])){ state.carFlooded=true; carDamage.health=Math.max(0,carDamage.health-dt*4); }
+      carPhys.enginePower=state.carFlooded?0:enginePower;
       carPhys.step(world.timestep,{
         throttle:keys.has('KeyW')?1:0, brake:keys.has('KeyS')?1:0,
         steer:(keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0), handbrake:keys.has('Space') });
@@ -682,6 +706,9 @@ function loop(now){
   }
   if(!(state.inVehicle&&state.vehicleKind==='car')) carPhys.step(world.timestep,CAR_IDLE);
   if(ground) ground.follow(focus.x,focus.z,baseGround);
+  if(terrain) terrain.update(focus.x,focus.z,camera);
+  animateWater(now/1000);
+  sky.position.copy(camera.position); // the 1.6 km sky sphere used to stay at the origin
   const velBefore=carBody.linvel();
   prevVel.set(velBefore.x,velBefore.y,velBefore.z);
   world.step();
@@ -792,6 +819,8 @@ function loop(now){
         (carDamage.burning?' 起火！':carDamage.smoking?' 冒煙':'')+'</span>')
     : '';
   if(state.wpToast>0){ state.wpToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">到達導航點</span>'; }
+  if(state.carFlooded&&state.inVehicle&&state.vehicleKind==='car') $('speed').innerHTML+='<br><span style="font-size:14px">車子泡水熄火，按 E 下車（修車可修好）</span>';
+  if(state.swimming&&!state.inVehicle) $('speed').innerHTML+='<br><span style="font-size:14px">游泳中</span>';
   if(state.fellToast>0){ state.fellToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">掉出地圖，已放回最近的路面</span>'; }
   if(state.camToast>0){ state.camToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">鏡頭：'+chase.modeName+'（C 切換）</span>'; }
   if(state.debug){

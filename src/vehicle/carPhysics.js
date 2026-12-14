@@ -256,6 +256,12 @@ export class CarPhysics {
         if (vx > 0 && om < lim) om = lim;
         if (vx < 0 && om > lim) om = lim;
       }
+      // TCS: a driven wheel spinning past the tyre's peak slip loses grip
+      // (tractionLoss); hold it at the peak instead, like ABS does for brakes
+      if (h.tcs && Td !== 0 && Tb === 0) {
+        const s = Math.sign(Td), k = kappaOf(om) * s;
+        if (k > this.kappaPeak) om = (vx + s * this.kappaPeak * den) / r;
+      }
       w.omega = om;
       w.spin += om * dt;
       let kappa = kappaOf(om);

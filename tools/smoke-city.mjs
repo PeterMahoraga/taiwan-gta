@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { StreetNetwork, setNetwork, curbSpots, sidewalkLines } from '../src/streets.js';
 import { buildBase, CityStreamer } from '../src/city.js';
 import { Traffic } from '../src/traffic.js';
+import { decodeChunk } from '../src/chunkbin.js';
 
 // procedural textures draw on a canvas: give them a no-op 2D context
 const ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'measureText' ? () => ({ width: 10 }) :
@@ -38,11 +39,14 @@ const count = g => { let calls = 0, tris = 0, inst = 0;
     calls += groups; const n = geo.index ? geo.index.count : geo.attributes.position.count;
     tris += n / 3 * (o.isInstancedMesh ? o.count : 1); if (o.isInstancedMesh) inst += o.count; });
   return { calls, tris: Math.round(tris), inst }; };
+const groundTrees = [];
 for (const lod of [0, 1]) {
   let calls = 0, tris = 0, inst = 0, colliders = 0, n = 0;
   for (const c of st.index.chunks) {
     try {
       const e = await st.buildChunk(c, lod, lod === 0);
+      if (lod === 0) e.group.traverse(o => { if (o.name === 'groundTrees') { const m = new THREE.Matrix4();
+        for (let i = 0; i < o.count; i++) { o.getMatrixAt(i, m); groundTrees.push([m.elements[12], m.elements[14]]); } } });
       const k = count(e.group); calls += k.calls; tris += k.tris; inst += k.inst;
       colliders += e.colliders.length; n++;
     } catch (err) { fail++; console.log('FAIL chunk', c.file, 'lod', lod, err.message); }
@@ -61,6 +65,29 @@ for (const lod of [0, 1]) {
   for (const n of ['trees', 'lamps', 'bins', 'boxes', 'busPoles', 'scooters'])
     if (!(k[n] > 0)) { fail++; console.log('FAIL no', n); }
   if (!(st.markTris > 0)) { fail++; console.log('FAIL no road markings'); }
+}
+{ // trees on parks / school grounds: none inside or within 2 m of ANY building (all chunks)
+  const pip = (x, z, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, zi] = P[i], [xj, zj] = P[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; };
+  const sd = (x, z, a, b) => { const dx = b[0] - a[0], dz = b[1] - a[1], L = dx * dx + dz * dz;
+    const t = L > 0 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L)) : 0; return Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz); };
+  const grid = new Map(), G = 32;
+  for (const c of st.index.chunks) {
+    const buf = readFileSync(join(root, 'public/data/chunks', c.file));
+    const d = decodeChunk(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length));
+    for (const b of d.buildings) { if (!b.polygon || b.polygon.length < 3) continue;
+      const xs = b.polygon.map(p => p[0]), zs = b.polygon.map(p => p[1]);
+      for (let i = Math.floor((Math.min(...xs) - 3) / G); i <= Math.floor((Math.max(...xs) + 3) / G); i++)
+        for (let j = Math.floor((Math.min(...zs) - 3) / G); j <= Math.floor((Math.max(...zs) + 3) / G); j++) {
+          const k = i + ',' + j; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(b.polygon); } }
+  }
+  let bad = 0;
+  for (const [x, z] of groundTrees) {
+    const list = grid.get(Math.floor(x / G) + ',' + Math.floor(z / G)) || [];
+    if (list.some(P => pip(x, z, P) || P.some((p, i) => sd(x, z, P[(i + P.length - 1) % P.length], p) < 2))) bad++;
+  }
+  console.log(`park/campus trees ${groundTrees.length}, inside or within 2 m of a building: ${bad}`);
+  if (bad) fail++;
 }
 const tr = new Traffic(scene, 14, { x: 7, z: 7 });
 console.log('traffic: edges', tr.graph.edges.length, 'signal heads', tr.lights.count);

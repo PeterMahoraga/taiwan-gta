@@ -2,11 +2,15 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildingAtlas, atlasTileUV, ARCHETYPES, roofTexture, roadTexture,
          sidewalkTexture, grassTexture, signTexture, signAtlas, shopTexture,
-         treeTexture, glowTexture, facadeTexture, concreteTexture } from './textures.js';
+         glowTexture, facadeTexture, concreteTexture } from './textures.js';
 import { decodeChunk } from './chunkbin.js';
 import { mergeByMaterial } from './geomerge.js';
+import { waterMaterial } from './waterSurface.js';
 import { cleanPolygon, edgeURanges, storeys, setTileRect, makeFacadeMaterial } from './facade.js';
 import { pbrOptions } from './pbr.js';
+import { treeGeometry, treeMaterial, leafColor } from './trees.js';
+import { TREES } from './config/trees.js';
+import { scooterGeometry, scooterMaterial } from './scooter.js';
 import { kenneyLoader } from './playercar.js';
 import { getNetwork, loadSurfaces, flatSurface, raisedSurface, cumLengths, pointAt, buildMarkings } from './streets.js';
 // Self-made procedural city streamed from OSM binary chunks (TGC1).
@@ -145,11 +149,11 @@ export class CityStreamer{
     // kind -> [material, y, uv metres per repeat, tint]
     this.surfKinds={
       paving:  ['paving',-0.09,2.5,0xd6d1c7],
-      campus:  ['paving',-0.08,2.5,0xd9b896],
+      campus:  ['paving',-0.08,2.5,0xcac3b6],
       plaza:   ['paving',-0.07,2.5,0xeee3d2],
       parking: ['asphalt',-0.06,4,0xc8c8c8],
       grass:   ['grass',-0.05,3,0xffffff],
-      path:    ['paving',-0.03,2,0xe3d2b4],
+      path:    ['paving',-0.03,2,0xd9cfbe],
       carriage:['asphalt',0,4,0xffffff],
     };
     this.uvSidewalk=2;
@@ -159,8 +163,6 @@ export class CityStreamer{
     this.surfFarMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.95,...off(3)});
     // street furniture (instanced per chunk), shared materials
     this.propMats={
-      leaf:new THREE.MeshStandardMaterial({map:treeTexture(),transparent:true,alphaTest:0.35,
-        side:THREE.DoubleSide,roughness:1}),
       pole:new THREE.MeshStandardMaterial({color:0xffffff,roughness:0.75,metalness:0.2}),
       lampHead:new THREE.MeshStandardMaterial({color:0xfff2cc,emissive:0xffd98a,emissiveIntensity:0}),
       glow:new THREE.PointsMaterial({map:glowTexture(),size:7,transparent:true,opacity:0,
@@ -237,6 +239,41 @@ export class CityStreamer{
         }
       }
     }
+  }
+  // Trees on OSM parks (grass) and school grounds (campus): jittered grid,
+  // never inside a building footprint or within TREES.ground.clear metres of
+  // one, never on a carriageway.
+  buildGroundTrees(surf,buildings,group){
+    const T=TREES.ground, pts=[];
+    const rings=k=>(surf[k]||[]).map(poly=>poly.map(r=>{ const a=[]; for(let i=0;i<r.length;i+=2) a.push([r[i],r[i+1]]); return a; }));
+    const inPoly=(x,z,poly)=>pointInPoly(x,z,poly[0])&&!poly.slice(1).some(h=>pointInPoly(x,z,h));
+    const carriage=rings('carriage');
+    const bl=buildings.map(b=>({p:b.polygon,bb:bbox(b.polygon)})).filter(b=>b.bb);
+    const nearBuilding=(x,z)=>bl.some(({p,bb})=>{
+      if(x<bb.minX-T.clear||x>bb.maxX+T.clear||z<bb.minZ-T.clear||z>bb.maxZ+T.clear) return false;
+      if(pointInPoly(x,z,p)) return true;
+      for(let i=0,j=p.length-1;i<p.length;j=i++){ if(segDist(x,z,p[j],p[i])<T.clear) return true; }
+      return false; });
+    const h=(i,j,k)=>{ let v=Math.sin(i*127.1+j*311.7+k*74.7)*43758.5453; return v-Math.floor(v); };
+    for(const [kind,cell,cover] of [['grass',T.parkCell,T.parkCover],['campus',T.campusCell,T.campusCover]]){
+      for(const poly of rings(kind)){
+        const bb=bbox(poly[0]); if(!bb) continue;
+        for(let i=Math.floor(bb.minX/cell);i<=Math.floor(bb.maxX/cell);i++)
+          for(let j=Math.floor(bb.minZ/cell);j<=Math.floor(bb.maxZ/cell);j++){
+            if(h(i,j,1)>cover) continue;
+            const x=(i+0.15+0.7*h(i,j,2))*cell, z=(j+0.15+0.7*h(i,j,3))*cell;
+            if(!inPoly(x,z,poly)||carriage.some(c=>inPoly(x,z,c))||nearBuilding(x,z)) continue;
+            pts.push([x,-0.05,z,h(i,j,4)*6.283,0.8+0.5*h(i,j,5)]);
+          }
+      }
+    }
+    if(!pts.length) return;
+    const im=new THREE.InstancedMesh(treeGeometry('street'),treeMaterial(),pts.length);
+    const d=new THREE.Object3D(), c=new THREE.Color();
+    pts.forEach((p,k)=>{ d.position.set(p[0],p[1],p[2]); d.rotation.set(0,p[3],0); d.scale.setScalar(p[4]); d.updateMatrix();
+      im.setMatrixAt(k,d.matrix); let r=p[3]/6.283; im.setColorAt(k,leafColor(()=>(r=(r*9.73+0.37)%1),c)); });
+    im.name='groundTrees'; im.castShadow=true; im.receiveShadow=true; group.add(im);
+    this.propKinds=this.propKinds||{}; this.propKinds.groundTrees=(this.propKinds.groundTrees||0)+pts.length;
   }
   // mid LOD: one untextured mesh, kinds told apart by vertex colour
   buildSurfacesFar(surf,group){
@@ -341,7 +378,6 @@ export class CityStreamer{
     const dummy=new THREE.Object3D();
     const G=this.propGeos||(this.propGeos=makePropGeos());
     const cyl=[]; // [x,y,z,radius,height,color]
-    for(const t of trees) cyl.push([t[0],t[1],t[2],0.2,3.2,0x5a4632]);
     const KL=this.kenneyLight;
     if(!KL) for(const l of lamps) cyl.push([l[0],l[1],l[2],0.11,7.8,0x4a5058]);
     for(const b2 of bins) cyl.push([b2[0],b2[1],b2[2],0.32,0.85,0x2e6a4a]);
@@ -362,7 +398,12 @@ export class CityStreamer{
         dummy.scale.set(1,1,1); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix); });
       im.castShadow=shadow; im.receiveShadow=true; group.add(im); return im;
     };
-    inst(G.leaves,this.propMats.leaf,trees);
+    // 行道樹: lumpy low-poly crown + trunk (src/trees.js), one green per tree
+    if(trees.length){
+      const im=inst(treeGeometry('street'),treeMaterial(),trees), c=new THREE.Color();
+      trees.forEach((t,i)=>{ let r=Math.abs(Math.sin(t[0]*12.9898+t[2]*78.233))%1;
+        im.setColorAt(i,leafColor(()=>(r=(r*9.73+0.37)%1),c)); });
+    }
     // boxes (transformers, mailboxes, bus-stop panels): one unit-box InstancedMesh
     if(boxes.length){
       const im=new THREE.InstancedMesh(G.box,this.propMats.pole,boxes.length), c=new THREE.Color();
@@ -373,7 +414,7 @@ export class CityStreamer{
     }
     if(scooters.length){
       const SC=[0xd8d8d8,0x1d1d1f,0xb8202a,0x2d4f8c,0xe8d9b0,0x6f7a80,0xf2f2ee];
-      const im=new THREE.InstancedMesh(G.scooter,this.propMats.pole,scooters.length), c=new THREE.Color();
+      const im=new THREE.InstancedMesh(scooterGeometry(),scooterMaterial(),scooters.length), c=new THREE.Color();
       scooters.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3],0);
         dummy.scale.set(1,1,1); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
         im.setColorAt(i,c.set(SC[Math.floor(p[4]*SC.length)%SC.length])); });
@@ -589,6 +630,7 @@ export class CityStreamer{
     let surf=null;
     try{ surf=await loadSurfaces(getNetwork(),meta.cx,meta.cz); }catch(e){ console.warn('surface load failed',meta.file,e); }
     if(surf) this.buildSurfaces(surf,group,colliders,lod);
+    if(surf&&lod===0&&props) this.buildGroundTrees(surf,buildings,group);
     if(lod===0) this.buildMarkings(meta,group);
     if(lod===0&&props) this.buildStreetProps(meta,group,lod);
     // water: OSM polygons/polylines only (no global plane, city cannot flood)
@@ -604,8 +646,7 @@ export class CityStreamer{
     }
     if(waterGeos.length){
       const m=new THREE.Mesh(mergeGeometries(waterGeos.map(g=>g.index?g.toNonIndexed():g),false),
-        new THREE.MeshStandardMaterial({color:0x2a6a9a,roughness:0.15,metalness:0.3,
-          transparent:true,opacity:0.82}));
+waterMaterial());
       group.add(m);
     }
     return {group,lod,props,colliders,buildingCount:buildings.length,arcadeCount};
@@ -623,6 +664,11 @@ function footprint(poly){
     edges.push({ax:p[0],az:p[1],dx,dz,len,nx:dz*sgn,nz:-dx*sgn});
   }
   return {poly,edges};
+}
+function segDist(x,z,a,b){
+  const dx=b[0]-a[0], dz=b[1]-a[1], L=dx*dx+dz*dz;
+  const t=L>0?Math.max(0,Math.min(1,((x-a[0])*dx+(z-a[1])*dz)/L)):0;
+  return Math.hypot(x-a[0]-t*dx,z-a[1]-t*dz);
 }
 function pointInPoly(x,z,P){
   let c=false;
@@ -703,23 +749,11 @@ function buildingHeight(b){
 
 function makePropGeos(){
   const cyl=new THREE.CylinderGeometry(1,1,1,8); cyl.translate(0,0.5,0);
-  const leafParts=[0,Math.PI/2,Math.PI/4].map(ry=>{
-    const g=new THREE.PlaneGeometry(5.6,5.2); g.translate(0,5.4,0); g.rotateY(ry); return g; });
-  const leaves=mergeGeometries(leafParts,false);
   const arm=new THREE.BoxGeometry(0.08,0.08,1.5); arm.translate(0,7.75,0.7);
   const head=new THREE.BoxGeometry(0.34,0.14,0.7); head.translate(0,7.65,1.4);
   const lampHead=mergeGeometries([arm,head],false);
   const box=new THREE.BoxGeometry(1,1,1);
-  // low-poly scooter (機車), facing +z, ~1.8 m long; tinted per instance
-  const wheel=r=>{ const g=new THREE.CylinderGeometry(0.24,0.24,0.1,10); g.rotateZ(Math.PI/2); g.translate(0,0.24,r); return g; };
-  const sc=[wheel(0.62),wheel(-0.6),
-    boxGeo(0.34,0.32,1.1,0,0.5,-0.15),      // floor + body
-    boxGeo(0.36,0.14,0.62,0,0.86,-0.3),     // seat
-    boxGeo(0.4,0.62,0.16,0,0.72,0.42),      // front shield
-    boxGeo(0.62,0.05,0.05,0,1.08,0.48),     // handlebar
-    boxGeo(0.3,0.16,0.4,0,0.62,-0.72)];     // tail
-  const scooter=mergeGeometries(sc.map(g=>g.index?g.toNonIndexed():g).map(g=>{ g.deleteAttribute('uv'); return g; }),false);
-  return {cyl,leaves,lampHead,box,scooter};
+  return {cyl,lampHead,box};
 }
 
 // Static base (always loaded, few draw calls): city base plane, NTUT gate,
@@ -768,59 +802,69 @@ function buildLandmarks(scene,colliders){
 // parapets and round piers every ~24 m. Visual only (no physics): ground
 // traffic and the player drive underneath.
 function buildBridges(scene,net){
-  const deckGeos=[],wallGeos=[],pierGeos=[];
+  const deckGeos=[],sideGeos=[],wallGeos=[],pierGeos=[];
   let count=0;
+  const geo=(pos,uv,idx)=>{ const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    g.setIndex(idx); const n=g.toNonIndexed(); n.computeVertexNormals(); return n; };
   for(const r of net.roads){
     if(!r.bridge||!r.h||r.pts.length<2) continue;
     const H=r.h; if(Math.max(...H)<2.5) continue;
     count++;
-    const hw=r.w/2+0.6;
-    const pos=[],uv=[],idx=[],wpos=[],widx=[];
+    const hw=r.w/2+0.6, girder=1.4, wallH=1.05, wallT=0.25;
+    // deck top: asphalt, u across the width (1 tile = 8 m), v along the road
+    const tp=[],tu=[],ti=[], sp=[],su=[],si=[], wp=[],wu=[],wi=[];
     let dist=0;
     for(let i=0;i<r.pts.length;i++){
       const p=r.pts[i], q=r.pts[Math.min(i+1,r.pts.length-1)], o=r.pts[Math.max(i-1,0)];
       let dx=q[0]-o[0], dz=q[1]-o[1]; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
       const nx=-dz, nz=dx, y=H[i]??H[H.length-1];
       if(i>0) dist+=Math.hypot(p[0]-r.pts[i-1][0],p[1]-r.pts[i-1][1]);
-      // deck top + underside
-      pos.push(p[0]+nx*hw,y,p[1]+nz*hw, p[0]-nx*hw,y,p[1]-nz*hw,
-               p[0]+nx*hw,y-1.2,p[1]+nz*hw, p[0]-nx*hw,y-1.2,p[1]-nz*hw);
-      uv.push(0,dist/10,1,dist/10,0,dist/10,1,dist/10);
-      // parapets (two thin walls, 1 m)
-      for(const sd of [1,-1]) wpos.push(p[0]+nx*hw*sd,y,p[1]+nz*hw*sd, p[0]+nx*hw*sd,y+1,p[1]+nz*hw*sd);
+      const v=dist/8, L1=[p[0]+nx*hw,p[1]+nz*hw], R1=[p[0]-nx*hw,p[1]-nz*hw];
+      tp.push(L1[0],y,L1[1], R1[0],y,R1[1]); tu.push(0,v, 2*hw/8,v);
+      // concrete box girder: outer faces + soffit (u along the road in 4 m tiles, v down the face)
+      const L2=[p[0]+nx*(hw-0.3),p[1]+nz*(hw-0.3)], R2=[p[0]-nx*(hw-0.3),p[1]-nz*(hw-0.3)], w=dist/4;
+      sp.push(L1[0],y+wallH,L1[1], L1[0],y-girder,L1[1], L2[0],y-girder,L2[1],
+              R1[0],y+wallH,R1[1], R1[0],y-girder,R1[1], R2[0],y-girder,R2[1]);
+      su.push(w,0, w,(wallH+girder)/4, w,(wallH+girder+0.3)/4, w,0, w,(wallH+girder)/4, w,(wallH+girder+0.3)/4);
+      // parapet inner faces + top
+      const Li=[L1[0]-nx*wallT,L1[1]-nz*wallT], Ri=[R1[0]+nx*wallT,R1[1]+nz*wallT];
+      wp.push(Li[0],y,Li[1], Li[0],y+wallH,Li[1], L1[0],y+wallH,L1[1],
+              Ri[0],y,Ri[1], Ri[0],y+wallH,Ri[1], R1[0],y+wallH,R1[1]);
+      wu.push(w,0.3, w,0, w,0.05, w,0.3, w,0, w,0.05);
       if(i>0){
-        const a=(i-1)*4, c=i*4;
-        idx.push(a,a+1,c, a+1,c+1,c, a+2,c+2,a+3, a+3,c+2,c+3,   // top, bottom
-                 a,c,a+2, a+2,c,c+2, a+1,a+3,c+1, a+3,c+3,c+1);   // sides
-        const wa=(i-1)*4, wc=i*4;
-        widx.push(wa,wc,wa+1, wa+1,wc,wc+1, wa+2,wa+3,wc+2, wa+3,wc+3,wc+2,
-                  wa,wa+1,wc, wa+1,wc+1,wc, wa+2,wc+2,wa+3, wa+3,wc+2,wc+3);
+        const a=(i-1)*2, c=i*2; ti.push(a,c,a+1, a+1,c,c+1);
+        const A=(i-1)*6, C=i*6;
+        // left face, left soffit, right face, right soffit, centre soffit (L2-R2)
+        si.push(A,A+1,C, A+1,C+1,C,  A+1,A+2,C+1, A+2,C+2,C+1,
+                A+3,C+3,A+4, A+4,C+3,C+4,  A+4,C+4,A+5, A+5,C+4,C+5,
+                A+2,A+5,C+2, A+5,C+5,C+2);
+        wi.push(A,C,A+1, A+1,C,C+1, A+1,C+1,A+2, A+2,C+1,C+2,
+                A+3,A+4,C+3, A+4,C+4,C+3, A+4,A+5,C+4, A+5,C+5,C+4);
       }
     }
-    const dg=new THREE.BufferGeometry();
-    dg.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
-    dg.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
-    dg.setIndex(idx); dg.computeVertexNormals(); deckGeos.push(dg.toNonIndexed());
-    const wg=new THREE.BufferGeometry();
-    wg.setAttribute('position',new THREE.Float32BufferAttribute(wpos,3));
-    wg.setIndex(widx); wg.computeVertexNormals(); wallGeos.push(wg.toNonIndexed());
-    // piers
+    deckGeos.push(geo(tp,tu,ti)); sideGeos.push(geo(sp,su,si)); wallGeos.push(geo(wp,wu,wi));
+    // piers: a column under the centre line every ~30 m with a cross-head beam
     const cum=cumLengths(r.pts), L=cum[cum.length-1];
-    for(let s=12;s<L-6;s+=24){
+    for(let s=15;s<L-6;s+=30){
       const p=pointAt(r.pts,cum,s);
       const i=p.i, t=(s-cum[i-1])/((cum[i]-cum[i-1])||1);
       const y=(H[i-1]??0)*(1-t)+(H[i]??0)*t;
       if(y<4) continue;
-      const pg=new THREE.CylinderGeometry(0.9,1.0,y-1.2,10);
-      pg.translate(p.x,(y-1.2)/2,p.z); pierGeos.push(pg.toNonIndexed());
+      const d=r.pts[i], e=r.pts[i-1], ang=Math.atan2(d[0]-e[0],d[1]-e[1]);
+      const col=new THREE.BoxGeometry(1.8,y-girder,1.4); col.translate(0,(y-girder)/2,0);
+      const cap=new THREE.BoxGeometry(Math.min(2*hw-1,2*hw*0.8),1.0,1.6); cap.translate(0,y-girder-0.5,0);
+      for(const g of [col,cap]){ g.rotateY(ang+Math.PI/2); g.translate(p.x,0,p.z); pierGeos.push(g.toNonIndexed()); }
     }
   }
-  const deckMat=new THREE.MeshStandardMaterial(pbrOptions('asphalt',roadTexture(),{color:0xb0b0b0,roughness:0.95,side:THREE.DoubleSide}));
-  const conc=new THREE.MeshStandardMaterial({color:0x9c9890,roughness:0.92,side:THREE.DoubleSide});
+  const deckMat=new THREE.MeshStandardMaterial(pbrOptions('asphalt',roadTexture(),{color:0xb0b0b0,roughness:0.95}));
+  const ctex=concreteTexture(); ctex.wrapS=ctex.wrapT=THREE.RepeatWrapping;
+  const conc=new THREE.MeshStandardMaterial({map:ctex,color:0xc9c4ba,roughness:0.9,side:THREE.DoubleSide});
   const add=(geos,mat)=>{ if(!geos.length) return;
-    const m=new THREE.Mesh(mergeGeometries(geos,false),mat); m.castShadow=true; m.receiveShadow=true; scene.add(m); };
-  for(const gg of deckGeos) gg.deleteAttribute('normal'), gg.computeVertexNormals();
-  add(deckGeos,deckMat); add(wallGeos,conc); add(pierGeos,conc);
+    const m=new THREE.Mesh(mergeGeometries(geos.map(g=>{ for(const k of Object.keys(g.attributes)) if(!['position','normal','uv'].includes(k)) g.deleteAttribute(k); if(!g.attributes.uv) g.setAttribute('uv',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*2),2)); return g; }),false),mat);
+    m.castShadow=true; m.receiveShadow=true; scene.add(m); };
+  add(deckGeos,deckMat); add(sideGeos,conc); add([...wallGeos,...pierGeos],conc);
   return count;
 }
 export const _detailGeom={footprint,fitBox,streetEdge,pointInPoly,bbox,buildingHeight};

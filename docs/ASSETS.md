@@ -38,6 +38,7 @@
 | Concrete Pavement（人行道／混凝土鋪面） | https://polyhaven.com/a/concrete_pavement | CC0 | `public/textures/polyhaven/concrete_pavement/`（diff/nor_gl/rough 1k jpg） | 2,586,341 B |
 | Brick Wall 001（磚牆） | https://polyhaven.com/a/brick_wall_001 | CC0 | `public/textures/polyhaven/brick_wall_001/`（diffuse/nor_gl/rough 1k jpg） | 1,080,753 B |
 | Grass Ground（草地） | https://polyhaven.com/a/grass_ground | CC0 | `public/textures/polyhaven/grass_ground/`（diff/nor_gl/rough 1k jpg） | 2,515,290 B |
+| Mossy Rock（山坡岩石，作者 Rob Tuytel） | https://polyhaven.com/a/mossy_rock | CC0 | `public/textures/polyhaven/mossy_rock/`（diff/nor_gl/rough 1k jpg，2026-12-14 經 api.polyhaven.com 取得） | 2,901,083 B |
 | Urban Street 01 HDRI（市街環境光） | https://polyhaven.com/a/urban_street_01 | CC0 | `public/textures/polyhaven/hdri/urban_street_01_2k.hdr` | 7,286,632 B |
 | Venice Sunset HDRI（夕陽環境光） | https://polyhaven.com/a/venice_sunset | CC0 | `public/textures/polyhaven/hdri/venice_sunset_2k.hdr` | 5,723,224 B |
 
@@ -60,6 +61,8 @@
 | Kenney City Kit (Roads) `light-curved.glb` | 街道彎臂路燈（InstancedMesh） | `src/city.js` |
 | Poly Haven asphalt_02、concrete_pavement、grass_ground | 車道、鋪面與人行道、草地的 PBR 貼圖 | `src/pbr.js`、`src/city.js` |
 | Poly Haven urban_street_01、venice_sunset HDRI | 白天與黃昏環境光 | `src/main.js` |
+| Poly Haven grass_ground、mossy_rock | 山坡近景細節（依坡度混合，世界座標 UV） | `src/terrain.js` |
+| Copernicus DEM GLO-30 | 臺北周邊真實山形（`public/data/terrain/dem.bin`，1,165,576 B） | `tools/fetch-dem.mjs`、`src/terrain.js` |
 
 brick_wall_001 已在 `src/pbr.js` 登記但目前沒有材質使用；ambientCG Asphalt010 目前未使用。
 

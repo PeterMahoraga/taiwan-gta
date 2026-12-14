@@ -9,6 +9,7 @@
     "@gltf-transform/functions": "^4.5.1",
     "clipper-lib": "^6.4.2",
     "draco3dgltf": "^1.5.9",
+    "geotiff": "^2.1.3",
     "vite": "^6.0.0"
   },
   "name": "taiwan-gta-sa",
@@ -28,6 +29,7 @@
     "test-map": "node tools/test-map.mjs",
     "test-buildings": "node tools/test-buildings.mjs",
     "test-surfaces": "node tools/test-surfaces.mjs",
+    "test-terrain": "node tools/test-terrain.mjs",
     "test": "node tools/acceptance.mjs",
     "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs",

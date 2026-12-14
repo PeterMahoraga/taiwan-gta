@@ -180,16 +180,36 @@ export function shopTexture(){ return canvasTex(512,256,(g,w,h)=>{
     g.strokeStyle='#888'; g.strokeRect(24+i*122,104,104,128); }
   grime(g,w,h,140,0.1);
 },false);}
-export function treeTexture(){ return canvasTex(256,256,(g,w,h)=>{
-  srand(111); g.clearRect(0,0,w,h);
-  for(let i=0;i<420;i++){ const a=rnd()*Math.PI*2, r=Math.pow(rnd(),0.6)*105;
-    const x=128+Math.cos(a)*r, y=118+Math.sin(a)*r*0.92;
-    g.fillStyle=`rgba(${34+rnd()*46|0},${86+rnd()*76|0},${30+rnd()*36|0},0.95)`;
-    g.beginPath(); g.arc(x,y,7+rnd()*17,0,7); g.fill(); }
-},false);}
 export function glowTexture(){ return canvasTex(128,128,(g)=>{
   const gr=g.createRadialGradient(64,64,2,64,64,62);
   gr.addColorStop(0,'rgba(255,240,200,1)'); gr.addColorStop(0.35,'rgba(255,210,130,0.55)');
   gr.addColorStop(1,'rgba(255,190,90,0)'); g.fillStyle=gr; g.fillRect(0,0,128,128);
 },false);}
 export const FACADE_NAMES=ARCHETYPES.map(f=>f.name);
+// Forest canopy seen from above, grey (brightness only; the hill's vertex
+// colour gives the green). Tileable: every crown is also drawn shifted by
+// the tile size. userData.mean = mean linear brightness, so the shader can
+// divide by it and keep the hill's average colour.
+let canopyCache=null;
+export function canopyTexture(){
+  if(canopyCache!==null) return canopyCache;
+  const t=canvasTex(512,512,(g,w,h)=>{
+    srand(4242); g.fillStyle='rgb(70,70,70)'; g.fillRect(0,0,w,h);
+    for(let i=0;i<1100;i++){
+      const x=rnd()*w, y=rnd()*h, r=7+rnd()*15, b=95+rnd()*90;
+      for(const dx of [-w,0,w]) for(const dy of [-h,0,h]){
+        const cx=x+dx, cy=y+dy; if(cx<-r||cx>w+r||cy<-r||cy>h+r) continue;
+        const gr=g.createRadialGradient(cx-r*0.35,cy-r*0.4,r*0.1,cx,cy,r);
+        gr.addColorStop(0,`rgb(${b+40|0},${b+40|0},${b+40|0})`); gr.addColorStop(0.7,`rgb(${b|0},${b|0},${b|0})`);
+        gr.addColorStop(1,'rgb(40,40,40)');
+        g.fillStyle=gr; g.beginPath(); g.arc(cx,cy,r,0,7); g.fill();
+      }
+    }
+  });
+  if(t){
+    const d=t.image.getContext('2d').getImageData(0,0,512,512).data; let s=0;
+    for(let i=0;i<d.length;i+=4){ const v=d[i]/255; s+=v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4); }
+    t.userData.mean=s/(d.length/4);
+  }
+  canopyCache=t; return t;
+}

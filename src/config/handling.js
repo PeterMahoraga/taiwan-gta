@@ -21,6 +21,7 @@ const base = {
   engineType: 'P',
   brakeBias: 0.62,          // share of brake torque on the front axle
   abs: true,
+  tcs: true,                // traction control: driven wheels kept at the tyre's peak slip (hill starts, wet roads)
   suspensionBias: 0.5,
   antiDive: 0.3,
   seatOffset: 0.25,
