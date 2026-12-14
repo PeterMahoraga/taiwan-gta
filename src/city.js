@@ -650,7 +650,7 @@ export function buildBase(scene){
   ground.receiveShadow=true; scene.add(ground);
   buildLandmarks(scene,colliders);
   if(net) stats.bridges=buildBridges(scene,net);
-  return {colliders,stats,lampHeads:null,trafficLights:null,lampGlow:null,propGroup:null};
+  return {colliders,stats,ground,lampHeads:null,trafficLights:null,lampGlow:null,propGroup:null};
 }
 // NTUT main gate on the campus driveway that meets 忠孝東路三段 (OSM: the
 // driveway crosses the north sidewalk at x≈0, z≈4..7; the road runs at

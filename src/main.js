@@ -19,6 +19,7 @@ import { loadDrivableCar, KENNEY_SCALE } from './playercar.js';
 import { HANDLING } from './config/handling.js';
 import { createCar } from './vehicle/carPhysics.js';
 import { ChaseCamera } from './camera/chaseCamera.js';
+import { createFollowGround, FallGuard } from './physics/worldGround.js';
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -124,6 +125,7 @@ const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
+let ground=null, baseGround=null; const fallGuard=new FallGuard();
 const chunkColliders=new Map(); // key -> [{body,collider}]
 
 function applyTimecycle(){
@@ -247,8 +249,16 @@ addEventListener('pointermove',e=>{ if(!dragging) return;
   state.camYaw-=(e.clientX-lastMX)*0.005;
   state.camPitch=THREE.MathUtils.clamp(state.camPitch+(e.clientY-lastMY)*0.004,-0.15,1.1);
   lastMX=e.clientX; lastMY=e.clientY; });
+// mouse look without holding a button: click the game to lock the pointer
+// (browser pointer lock), Esc releases it. Left/right turns the view.
+addEventListener('mousemove',e=>{ if(document.pointerLockElement!==renderer.domElement) return;
+  if(state.inVehicle) chase.drag(e.movementX*0.003);
+  state.camYaw-=e.movementX*0.003;
+  state.camPitch=THREE.MathUtils.clamp(state.camPitch+e.movementY*0.0025,-0.15,1.1); });
 addEventListener('wheel',e=>{ state.camDist=THREE.MathUtils.clamp(state.camDist+e.deltaY*0.01,4.5,18); });
 renderer.domElement.addEventListener('click',()=>{
+  if(document.pointerLockElement!==renderer.domElement&&renderer.domElement.requestPointerLock&&!params.has('shot'))
+    try{ const r=renderer.domElement.requestPointerLock(); if(r&&r.catch) r.catch(()=>{}); }catch(e){}
   if(state.weapon>0&&!state.inVehicle){ state.wanted=Math.min(5,state.wanted+1); updateHUD(); if(hero) hero.setState('shoot'); }
 });
 function setWeapon(i){ state.weapon=i; updateHUD(); }
@@ -418,8 +428,9 @@ async function init(){
   lampHeads=base.lampHeads; trafficLights=base.trafficLights; lampGlow=base.lampGlow;
   world=new RAPIER.World({x:0,y:-9.81,z:0});
   world.timestep=1/60;
-  const groundBody=world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0,-0.5,0));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(1200,0.5,1200).setFriction(1),groundBody);
+  // ground collider follows the player (src/physics/worldGround.js); the old
+  // fixed ±1200 m box let the car fall out of the world past 1.2 km
+  ground=createFollowGround(RAPIER,world); baseGround=base.ground;
   for(const c of base.colliders) addColliderBox(c);
   streamer=new CityStreamer(scene,{onColliders:setChunkColliders});
   try{ await streamer.loadIndex(); }
@@ -627,9 +638,14 @@ function loop(now){
     }
   }
   if(!(state.inVehicle&&state.vehicleKind==='car')) carPhys.step(world.timestep,CAR_IDLE);
+  if(ground) ground.follow(focus.x,focus.z,baseGround);
   const velBefore=carBody.linvel();
   prevVel.set(velBefore.x,velBefore.y,velBefore.z);
   world.step();
+  // fell out of the world anyway (gap in the colliders): back to the last
+  // place it was resting, upright, same heading
+  if(fallGuard.update(carBody,dt,()=>{ for(const w of carPhys.wheels) w.omega=0; prevVel.set(0,0,0); })) state.fellToast=2.5;
+  if(fallGuard.update(scooterBody,dt)) state.fellToast=2.5;
   // impact damage from velocity delta (collision impulse proxy)
   const velAfter=carBody.linvel();
   const dvVec=new THREE.Vector3(velAfter.x-prevVel.x,0,velAfter.z-prevVel.z);
@@ -732,6 +748,7 @@ function loop(now){
       : '<br><span style="font-size:14px">'+(carPhys.gear<0?'R':carPhys.gear+' 檔')+'・車況 '+Math.round(carDamage.health)+'%'+
         (carDamage.burning?' 起火！':carDamage.smoking?' 冒煙':'')+'</span>')
     : '';
+  if(state.fellToast>0){ state.fellToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">掉出地圖，已放回最近的路面</span>'; }
   if(state.camToast>0){ state.camToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">鏡頭：'+chase.modeName+'（C 切換）</span>'; }
   if(state.debug){
     const carLines=carPhys.debugLines().join('\n');

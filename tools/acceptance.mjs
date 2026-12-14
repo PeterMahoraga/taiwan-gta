@@ -298,6 +298,15 @@ await RAPIER.init();
   check('car physics test (0-100, 100-0, handbrake, rest, rollover)', ok,
     `${pick(/0-100 km\/h: [\d.]+ s/)}; ${pick(/stops in [\d.]+ m/)}`);
 }
+// 15. ground follows the player, chase camera stays above it (tools/test-ground.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-ground.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('ground past 1.2 km + chase camera above ground', ok,
+    `${pick(/drove x [\d]+ → [\d]+ m/)}; ${pick(/lowest camera [\d.]+ m/)}`);
+}
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
