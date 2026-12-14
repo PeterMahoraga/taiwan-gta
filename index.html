@@ -29,6 +29,12 @@
 <body>
 <div id="app"></div>
 <div id="loading">載入北科大周邊…</div>
+<script>
+// an error before the game starts (for example no WebGL) shows on the loading screen instead of leaving it waiting
+addEventListener('error',function(e){ var el=document.getElementById('loading'); if(!el||el.style.display==='none') return;
+  var m=String(e.message||'').replace(/^Uncaught /,'').replace(/[.。]\s*$/,'');
+  el.textContent='載入失敗：'+m+(/webgl/i.test(m)?'。這個瀏覽器不能用 WebGL 3D 繪圖：請在 Chrome 或 Edge 的設定開啟「可用時使用圖形加速」，再重新整理。':''); });
+</script>
 <div class="hud" id="landmarks"></div>
 <div class="hud" id="topRight">
   <div id="stars">★★★★★</div>
