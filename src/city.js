@@ -127,6 +127,7 @@ export class CityStreamer{
     this.detailScale=1;
     this.stats={buildings:0,chunksLoaded:0,near:0,mid:0,far:0,arcades:0,archetypes:20};
     this.waterBodies=[]; // OSM water polygons/polylines from loaded chunks
+    this.keepClear=null;  // (x,z,r)=>true where no street prop may stand (metro exit kiosks)
     const atlas=buildingAtlas();
     this.facadeMat=makeFacadeMaterial({map:atlas.map,
       emissiveMap:atlas.emissiveMap,emissive:0xffffff,emissiveIntensity:0,roughness:0.92,
@@ -236,7 +237,7 @@ export class CityStreamer{
         if(lod===0){
           const pos=g.attributes.position.array;
           const idx=g.index?g.index.array:Uint32Array.from({length:pos.length/3},(_,i)=>i);
-          colliders.push({trimesh:{vertices:new Float32Array(pos),indices:new Uint32Array(idx)}});
+          colliders.push({trimesh:{vertices:new Float32Array(pos),indices:new Uint32Array(idx)},ground:true});
         }
       }
     }
@@ -263,7 +264,7 @@ export class CityStreamer{
           for(let j=Math.floor(bb.minZ/cell);j<=Math.floor(bb.maxZ/cell);j++){
             if(h(i,j,1)>cover) continue;
             const x=(i+0.15+0.7*h(i,j,2))*cell, z=(j+0.15+0.7*h(i,j,3))*cell;
-            if(!inPoly(x,z,poly)||carriage.some(c=>inPoly(x,z,c))||nearBuilding(x,z)) continue;
+            if(!inPoly(x,z,poly)||carriage.some(c=>inPoly(x,z,c))||nearBuilding(x,z)||(this.keepClear&&this.keepClear(x,z,1.2))) continue;
             pts.push([x,-0.05,z,h(i,j,4)*6.283,0.8+0.5*h(i,j,5)]);
           }
       }
@@ -377,6 +378,10 @@ export class CityStreamer{
           }
         }
       }
+    }
+    // keep the metro exit kiosks clear
+    if(this.keepClear) for(const list of [trees,lamps,bins,hydrants,boxes,busPoles,scooters]){
+      for(let i=list.length-1;i>=0;i--) if(this.keepClear(list[i][0],list[i][2],list===trees?1.0:0.6)) list.splice(i,1);
     }
     // 4 draw calls per chunk: every pole/trunk/bin/hydrant is one scaled
     // unit cylinder with a per-instance colour, plus leaves, lamp heads, glow.

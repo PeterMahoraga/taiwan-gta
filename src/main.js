@@ -25,6 +25,9 @@ import { RoadGraph } from './gps.js';
 import { Terrain, setFlatArea, loadDem } from './terrain.js';
 import { animateWater, swimWaterAt } from './waterSurface.js';
 import { findLedge, startClimb, climbStep } from './climb.js';
+import { Metro, loadMetro, punchHoles } from './metro.js';
+let metro=null;                       // underground stations (src/metro.js)
+const groundHandles=new Set();        // street ground colliders the walker leaves out underground
 let climbing=null, spaceWas=false;   // walker climbing state (src/climb.js)
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
@@ -172,6 +175,21 @@ function applyTimecycle(){
   $('clock').textContent = String(hh).padStart(2,'0')+':'+String(mm).padStart(2,'0')+
     (night?' 夜晚':state.hour>16.5?' 黃昏':' 白天');
 }
+// under the street: no sun, flat white station light, little fog; a line
+// on screen says which station and floor (src/metro.js where())
+let metroLabel=null;
+function applyUnderground(camUnder,where){
+  if(camUnder){
+    sun.intensity=0; hemi.intensity=0.45; ambient.color.setRGB(0.95,0.96,0.97); ambient.intensity=1.15;
+    scene.fog.near=60; scene.fog.far=520;
+  }
+  if(!metroLabel){ metroLabel=document.createElement('div');
+    metroLabel.style.cssText='position:fixed;left:50%;top:14px;transform:translateX(-50%);padding:6px 14px;border-radius:4px;'+
+      'background:rgba(0,40,80,.72);color:#fff;font:bold 15px "Noto Sans TC","Microsoft JhengHei",sans-serif;pointer-events:none;display:none;z-index:20';
+    document.body.appendChild(metroLabel); }
+  const txt=where?where.label:'';
+  if(metroLabel.textContent!==txt){ metroLabel.textContent=txt; metroLabel.style.display=txt?'block':'none'; }
+}
 function addColliderBox(c){
   const body=world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(c.x,c.h/2,c.z));
   const collider=world.createCollider(RAPIER.ColliderDesc.cuboid(c.hx,c.h/2,c.hz).setFriction(0.9),body);
@@ -184,9 +202,10 @@ function addColliderTrimesh(c){
 }
 function setChunkColliders(key,list){
   const old=chunkColliders.get(key);
-  if(old){ for(const e of old){ world.removeCollider(e.collider,false);
+  if(old){ for(const e of old){ groundHandles.delete(e.collider.handle); world.removeCollider(e.collider,false);
     world.removeRigidBody(e.body); } chunkColliders.delete(key); }
-  if(list&&list.length) chunkColliders.set(key,list.map(c=>c.trimesh?addColliderTrimesh(c):addColliderBox(c)));
+  if(list&&list.length) chunkColliders.set(key,list.map(c=>{ const e=c.trimesh?addColliderTrimesh(c):addColliderBox(c);
+    if(c.ground) groundHandles.add(e.collider.handle); return e; }));
 }
 function spawnParked(spots){
   const types=[['scooter',0x2a6ab8],['taxi',0xf2c618],['scooter',0xc23a2a],['sports',0x2456c8],
@@ -209,9 +228,16 @@ function spawnNPCs(){
     const s=(i*37)%Math.max(1,line.len);
     scene.add(c.group);
     const n={c,line,s,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,flee:0};
+    for(let k=0;k<200&&npcBlocked(n,n.s);k++) n.s=(n.s+1)%Math.max(1,line.len);
     placeNPC(n); npcs.push(n);
   }
 }
+function npcAt(n,s){
+  const p=pointAt(n.line.road.pts,n.line.cum,s);
+  return [p.x-p.dz*n.line.off, p.z+p.dx*n.line.off];
+}
+// metro exit kiosks stand on some sidewalks: NPCs turn round in front of them
+function npcBlocked(n,s){ if(!metro) return false; const [x,z]=npcAt(n,s); return metro.blocked(x,z,0.3); }
 function placeNPC(n){
   const p=pointAt(n.line.road.pts,n.line.cum,n.s);
   const x=p.x-p.dz*n.line.off, z=p.z+p.dx*n.line.off;
@@ -481,8 +507,17 @@ async function init(){
   setFlatArea(getNetwork()&&getNetwork().bounds);
   await loadDem();
   terrain=new Terrain(scene,RAPIER,world);
-  for(const c of base.colliders) c.trimesh?addColliderTrimesh(c):addColliderBox(c);
+  for(const c of base.colliders){ const e=c.trimesh?addColliderTrimesh(c):addColliderBox(c); if(c.ground) groundHandles.add(e.collider.handle); }
+  groundHandles.add(ground.body.collider(0).handle);
   streamer=new CityStreamer(scene,{onColliders:setChunkColliders});
+  // MRT stations under the street (src/metro.js, data from tools/build-metro.mjs)
+  const metroData=await loadMetro();
+  if(metroData){
+    metro=new Metro(metroData); metro.build(); metro.addTo(scene); metro.addColliders(RAPIER,world);
+    streamer.keepClear=(x,z,r)=>metro.blocked(x,z,r);
+    for(const m of [...Object.values(streamer.surfMats),streamer.markMat,streamer.surfFarMat,base.ground.material]) punchHoles(m);
+    metro.setHoles();
+  }
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }
   // spawn on the north sidewalk of 忠孝東路三段, east of the NTUT gate
@@ -539,10 +574,10 @@ async function init(){
   }
   const spots=curbSpots(SPAWN.x,SPAWN.z,220,16).filter(p=>Math.hypot(p.x-14,p.z-11.8)>9);
   const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=16) break; }
-  spawnParked(pick.slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
+  spawnParked(pick.filter(p=>!(metro&&metro.blocked(p.x,p.z,2.5))).slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
   for(const v of parked) registerOccluder(v.group);
   for(const n of npcs) registerOccluder(n.c.group);
-  traffic=new Traffic(scene,14,SPAWN);
+  traffic=new Traffic(scene,14,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
   trafficLights=traffic.lights;
   window.__hdriReady=hdriReady;
   window.__assetsReady=loadKenneyCars(scene,pick.slice(8,16)).then(n=>{ state.kenneyCars=n; });
@@ -562,7 +597,7 @@ async function init(){
   $('loading').style.display='none';
   const shotName=params.get('shot');
   if(shotName){ await renderShot(shotName); return; }
-  window.__game={state,hero,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
+  window.__game={state,hero,playerBody,world,RAPIER,metro,groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
@@ -635,7 +670,16 @@ async function renderShot(name){
       }
     }
   }
+  // &walker=x,y,z[,yaw]: the walker standing there (feet height y), e.g. in a station
+  let wpos=null;
+  if(params.has('walker')){
+    const [wx,wy,wz,wr]=num('walker'); wpos=[wx,wy,wz];
+    playerBody.setTranslation({x:wx,y:wy+0.95,z:wz},true); world.step();
+    hero.group.position.set(wx,wy,wz); hero.group.rotation.y=wr||0;
+    for(let i=0;i<10;i++) hero.animate(1/60,0,true,false,{});
+  }
   applyTimecycle();
+  if(metro){ metro.update(cx,cz); applyUnderground(cy<-0.4, wpos?metro.where(...wpos):null); }
   updateLandmarks(ct.x,ct.z);
   const yaw=Math.atan2(cx-lx,cz-lz);
   drawMinimap(ct.x,ct.z,yaw);
@@ -681,7 +725,13 @@ function loop(now){
     speed=Math.hypot(mx,mz);
     // Space: climb or vault what is in front (src/climb.js), else jump
     const spaceNow=keys.has('Space'), spacePress=spaceNow&&!spaceWas; spaceWas=spaceNow;
-    if(!climbing&&grounded&&!swimming&&spacePress){
+    // in an MRT kiosk or underground the street ground is left out of the
+    // walker's moves (the station floors carry it), see src/metro.js
+    const pt0=playerBody.translation();
+    const underground=!!(metro&&metro.walkerMode(pt0.x,pt0.y-0.95,pt0.z));
+    state.underground=underground;
+    const walkFilter=underground?(c=>!groundHandles.has(c.handle)&&!(terrain&&terrain.collider&&c.handle===terrain.collider.handle)):undefined;
+    if(!climbing&&grounded&&!swimming&&!underground&&spacePress){
       const ry=speed>0.1?Math.atan2(mx,mz):hero.group.rotation.y;
       const ledge=findLedge(world,RAPIER,playerCollider,playerBody.translation(),{x:Math.sin(ry),z:Math.cos(ry)});
       if(ledge){ climbing=startClimb(ledge,playerBody.translation(),{x:Math.sin(ry),z:Math.cos(ry)}); hero.group.rotation.y=ry; }
@@ -697,13 +747,13 @@ function loop(now){
     if(grounded&&!swimming&&spacePress){ vy=5.4; grounded=false; }
     vy-=9.81*dt; if(grounded&&vy<0) vy=-1.2;
     const desired={x:mx*dt,y:vy*dt,z:mz*dt};
-    charController.computeColliderMovement(playerCollider,desired);
+    charController.computeColliderMovement(playerCollider,desired,undefined,undefined,walkFilter);
     const mv=charController.computedMovement();
     const t=playerBody.translation();
-    const nt={x:t.x+mv.x,y:Math.max(0.95,t.y+mv.y),z:t.z+mv.z};
+    const nt={x:t.x+mv.x,y:underground?t.y+mv.y:Math.max(0.95,t.y+mv.y),z:t.z+mv.z};
     playerBody.setNextKinematicTranslation(nt);
     const wasGrounded=grounded, fallVy=vy;
-    grounded=charController.computedGrounded()||nt.y<=0.96;
+    grounded=charController.computedGrounded()||(!underground&&nt.y<=0.96);
     if(grounded&&!wasGrounded&&fallVy<-2.5) hero.setState('land');
     if(grounded&&vy<0) vy=0;
     hero.group.position.set(nt.x,nt.y-0.95-(swimming?1.25:0),nt.z);
@@ -807,7 +857,8 @@ function loop(now){
     const dz=n.c.group.position.z-carVisual.group.position.z;
     if(state.inVehicle&&speed>7&&dx*dx+dz*dz<64){ n.flee=1.2; }
     if(n.flee>0){ n.flee-=dt; sp*=2.6; }
-    n.s+=n.dir*sp*dt;
+    const ns=n.s+n.dir*sp*dt;
+    if(npcBlocked(n,ns)&&!npcBlocked(n,n.s)) n.dir=-n.dir; else n.s=ns;
     if(n.s>n.line.len-2){ n.s=n.line.len-2; n.dir=-1; }
     if(n.s<2){ n.s=2; n.dir=1; }
     placeNPC(n);
@@ -831,19 +882,21 @@ function loop(now){
       target.z+Math.cos(state.camYaw)*Math.cos(state.camPitch)*dist);
     const dir=desiredCam.clone().sub(target); const len=dir.length(); dir.normalize();
     const ray=new RAPIER.Ray({x:target.x,y:target.y,z:target.z},{x:dir.x,y:dir.y,z:dir.z});
-    hit=world.castRay(ray,len,true,undefined,undefined,playerCollider,undefined);
+    hit=world.castRay(ray,len,true,undefined,undefined,playerCollider,undefined,
+      state.underground?(c=>!groundHandles.has(c.handle)):undefined);
     let camPos=desiredCam;
     if(hit&&hit.timeOfImpact<len-0.3){
       camPos=target.clone().add(dir.multiplyScalar(Math.max(1.2,hit.timeOfImpact-0.3)));
     }
-    if(camPos.y<0.55) camPos.y=0.55;
+    if(camPos.y<0.55&&!state.underground) camPos.y=0.55;
+    if(state.underground&&metro){ const cap=metro.camCap(camPos.x,camPos.z); if(cap!==null&&camPos.y>cap) camPos.y=cap; }
     camera.position.lerp(camPos,Math.min(1,dt*10));
     camera.lookAt(target);
   }
   // violation = final camera beyond the spring-arm hit or below ground+0.5
   if(hit&&camera.position.distanceTo(target)>hit.timeOfImpact+0.05)
     state.cameraViolations++;
-  if(camera.position.y<0.5){ state.cameraViolations++; camera.position.y=0.5; camera.lookAt(target); }
+  if(camera.position.y<0.5&&!(state.underground&&!state.inVehicle)){ state.cameraViolations++; camera.position.y=0.5; camera.lookAt(target); }
   updateOccluderFade(target);
   if(!state.tutorialDone){
     const moved=state.startPos?hero.group.position.distanceTo(state.startPos):0;
@@ -851,6 +904,7 @@ function loop(now){
       $('tutorial').style.opacity=0; state.tutorialDone=true; }
   }
   applyTimecycle();
+  if(metro){ metro.update(focus.x,focus.z); applyUnderground(camera.position.y<-0.4, metro.where(focus.x,focus.y,focus.z)); }
   updateLandmarks(focus.x,focus.z);
   drawMinimap(focus.x,focus.z,state.camYaw);
   $('speed').innerHTML=state.inVehicle

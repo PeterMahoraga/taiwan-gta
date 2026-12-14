@@ -363,5 +363,14 @@ await RAPIER.init();
   check('climb: walls 0.6-2.3 m and the car roof climbed, thin wall vaulted, too high / low ceiling refused', ok, `${n}/${t} cases`);
 }
 
+// 22. metro stations: every exit reaches every platform and back (tools/test-metro.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-metro.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('metro: walk from every exit kiosk down to every platform and back up to the street', ok, `${n}/${t} cases`);
+}
+
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

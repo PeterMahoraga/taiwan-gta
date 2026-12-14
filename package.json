@@ -36,7 +36,9 @@
     "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs",
     "build-streets": "node tools/build-streets.mjs",
-    "smoke": "node tools/smoke-city.mjs"
+    "smoke": "node tools/smoke-city.mjs",
+    "build-metro": "node tools/build-metro.mjs",
+    "test-metro": "node tools/test-metro.mjs"
   },
   "type": "module",
   "version": "0.1.0",

@@ -88,7 +88,8 @@ const laneOffset=(road,lane)=>{
 };
 
 export class Traffic{
-  constructor(scene,count=14,center={x:0,z:0}){
+  constructor(scene,count=14,center={x:0,z:0},opts={}){
+    this.keepClear=opts.keepClear||null;   // e.g. metro exit kiosks: no signal pole inside
     this.cars=[]; this.phase=0; this.phaseT=0;
     const net=getNetwork();
     this.graph=net?buildGraph(net):{nodes:[],edges:[]};
@@ -191,6 +192,7 @@ export class Traffic{
       const off=e.road.oneway?e.road.w/2+1.2:e.road.w/2+1.2;
       const x=p.x-dz*off, z=p.z+dx*off;
       if(e.road.bridge||deckClearance(x,z,0.5)<6.6) return; // no pole through a deck
+      if(this.keepClear&&this.keepClear(x,z,0.3)) return;
       (Math.abs(dx)>=Math.abs(dz)?ew:ns).push([x,0.15,z,Math.atan2(-dx,-dz)]);
     };
     for(const e of edges){
