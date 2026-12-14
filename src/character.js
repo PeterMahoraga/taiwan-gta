@@ -3,10 +3,10 @@ import * as THREE from 'three';
 // Mixamo skeletal animation is a documented gap (needs Adobe login, not
 // obtained); procedural keyframe poses with cross-fade blending are used
 // instead. States: idle walk run sprint jump land swim enterVehicle ride
-// aim shoot hit fall. One-shots (land/shoot/hit/enterVehicle) play for a
+// aim shoot hit fall climb. One-shots (land/shoot/hit/enterVehicle) play for a
 // fixed duration then blend back to the locomotion state.
 export const ANIM_STATES=['idle','walk','run','sprint','jump','land','swim',
-  'enterVehicle','ride','aim','shoot','hit','fall'];
+  'enterVehicle','ride','aim','shoot','hit','fall','climb'];
 const mat=(c,r=0.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
 function limb(w,len,color){
   const g=new THREE.Group();
@@ -82,6 +82,7 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
   root.scale.setScalar(height);
   let phase=0, state='idle', prevState='idle', blendT=1;
   let oneShot=null, oneShotT=0;
+  let climbPhase='reach', climbP=0;   // climb progress from src/climb.js
   const cur={};
   const KEYS=['hipLx','hipRx','kneeL','kneeR','shLx','shRx','shLz','shRz',
     'elL','elR','torsoX','torsoY','hipsY','hipsX','neckX'];
@@ -143,6 +144,31 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
         p.torsoX=-0.42*k; p.neckX=-0.35*k; p.hipsY=0.96-0.1*k;
         p.shLx=0.75*k; p.shRx=0.65*k; p.shLz=0.7*k; p.shRz=-0.7*k;
         p.hipLx=0.3*k; p.hipRx=-0.25*k; p.kneeL=0.4*k; p.kneeR=0.35*k; break; }
+      case 'climb': {
+        // reach: step in, hands up onto the edge, one knee against the wall;
+        // pull: chin over the edge, hands push down beside the hips as the
+        // body rises, lean over the top; over: legs come up and stand
+        const q=climbP, e=q*q*(3-2*q);
+        if(climbPhase==='reach'){
+          p.shLx=-2.5*e; p.shRx=-2.4*e; p.shLz=0.08+0.12*e; p.shRz=-0.08-0.12*e;
+          p.elL=-0.25-0.25*e; p.elR=-0.25-0.3*e;
+          p.hipLx=-0.7*e; p.kneeL=0.04+1.0*e; p.hipRx=-0.1*e; p.kneeR=0.04+0.25*e;
+          p.torsoX=0.08*e; p.neckX=-0.3*e;
+        }else if(climbPhase==='pull'){
+          p.shLx=-2.5+2.2*e; p.shRx=-2.4+2.1*e; p.shLz=0.2+0.1*e; p.shRz=-0.2-0.1*e;
+          p.elL=-0.5-0.9*Math.sin(q*Math.PI)+0.3*e; p.elR=-0.55-0.9*Math.sin(q*Math.PI)+0.35*e;
+          p.torsoX=0.08+0.55*e; p.neckX=-0.3+0.1*e;
+          const f=Math.min(1,q*2.5), g=f*f*(3-2*f);   // legs tuck up early
+          p.hipLx=-0.7-0.6*g; p.kneeL=1.04+0.5*g; p.hipRx=-0.1-0.8*g; p.kneeR=0.29+1.0*g;
+          p.hipsY=0.96-0.05*e;
+        }else{
+          p.shLx=-0.3+0.3*e; p.shRx=-0.3+0.3*e; p.shLz=0.3-0.22*e; p.shRz=-0.3+0.22*e;
+          p.elL=-0.6+0.35*e; p.elR=-0.55+0.3*e;
+          p.torsoX=0.63-0.57*e; p.neckX=-0.2+0.2*e;
+          p.hipLx=-1.3+1.3*e; p.kneeL=1.54-1.5*e; p.hipRx=-0.6+0.6*e; p.kneeR=0.89-0.85*e;
+          p.hipsY=0.91+0.05*e;
+        }
+        break; }
       case 'fall':
         p.hipsX=-Math.PI/2+0.12; p.hipsY=0.28;
         p.shLz=1.25; p.shRz=-0.9; p.shLx=0.4; p.shRx=-0.3;
@@ -158,6 +184,7 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
   }
   function animate(dt,speed=0,grounded=true,aiming=false,opts={}){
     phase+=dt*(2.2+speed*1.5);
+    if(opts.climbPhase){ climbPhase=opts.climbPhase; climbP=opts.climbP||0; }
     let target=opts.state;
     if(!target){
       if(opts.riding) target='ride';

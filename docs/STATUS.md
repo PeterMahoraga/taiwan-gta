@@ -1,6 +1,6 @@
 # 狀態（只寫畫面上實際看到的）
 
-更新：2026-12-14（第六輪）
+更新：2026-12-14（第七輪）
 
 ## 畫面上實際看到的
 
@@ -50,7 +50,32 @@ GPU 上的顏色、效能可能不同。下面只寫截圖上看到的：
 沒做到、**未截圖**：
 - 實際開車上匝道、走樓梯的動態畫面（只有物理測試）
 - 車流 AI 不會開上高架
-- 捷運地下站、飛機、攀爬
+- 捷運地下站、飛機
+
+## 2026-12-14 第七輪：攀爬（`src/climb.js`）
+
+做了什麼：
+- 面對牆、矮牆、平台或車子按空白鍵：上緣高 0.45–2.4 m、上面平、頭頂有 1.85 m 空間時爬上去；不然照常跳
+- 爬的動作分三段：走到牆邊、兩手伸上去搭住邊緣（高的會跳起來吊著）、撐上去、跨上頂面
+- 頂面站不下的窄牆（高 1.3 m 以下、另一側地面高低差 1 m 內）直接翻過去
+- 玩家車加了車廂碰撞（不加重量），可以爬上車頂站著
+- 爬的途中不能上車；空白鍵改成按一下跳一次（原本按住會一直跳）
+- 參數在 `src/config/climb.js`
+
+截圖（雲端 SwiftShader，`?shot=custom&climb=` 用遊戲同一份程式跑到動作中途停下來，**不是動態畫面**）看到的：
+- 在忠孝東路邊的玩家車旁：伸手搭車頂、一腳抬起踩在車門上、撐到車頂上、最後站在車頂上
+- 車頂站的位置腳在車頂上，沒有陷進去或浮空
+
+測試（node 物理，不是畫面）：`npm run test-climb` 10/10 PASS
+- 0.6、1.2、1.8、2.3 m 的牆爬上去後，再往前走 1 秒還在頂面上
+- 2.9 m 的牆、0.3 m 的路緣、上方 1 m 就有天花板的平台：不爬
+- 1.0 m 薄牆翻過去落在另一側地面；2.0 m 薄圍牆不爬
+- 玩家車車頂（1.99 m）爬上去站穩
+
+沒做到、**未截圖**：
+- 實際按鍵操作的動態畫面（動作連不連貫、鏡頭跟不跟得上）
+- 爬到正在移動的車上：人不會跟著車走
+- 玩家車模型（Kenney）比例偏高，車頂約 2 m，跟主角差不多高；這是原本的車模型，這輪沒改
 
 ## 2026-12-14 第五輪：地形、山上樹林、水面、橋、行道樹、機車
 
@@ -211,8 +236,10 @@ Peter 實際玩 S1 的截圖（120 km/h、離北科大 1.7 km、台北車站 0.3
 
 - `npm run build`：成功
 - `npm run test-merge`：PASS
-- `SKIP_BUILD=1 npm test`：37 PASS / 0 FAIL（第六輪；含 test-car、test-map、test-ground、test-buildings、test-surfaces、test-terrain、test-elevated）
+- `SKIP_BUILD=1 npm test`：38 PASS / 0 FAIL（第七輪；含 test-car、test-map、test-ground、test-buildings、test-surfaces、test-terrain、test-elevated、test-climb）
 - `npm run test-elevated`（第六輪新增）：all PASS，數字見上
+- `npm run test-climb`（第七輪新增）：10/10 PASS
+- 加了車廂碰撞後重跑 `test-car`、`test-physics`、`test-drive`：all PASS
 - `npm run smoke`：all PASS。近 LOD 平均每 chunk 16.6 個 draw call、141,508 個三角形（第五輪）
 - `npm run test-drive`（第二輪新增）：all PASS。S1 換成新物理後重跑：一樣 148/150 段開得過，卡住的是同 2 段
 - `npm run test-car`（S1 新增）：12 項 all PASS，數字見上表

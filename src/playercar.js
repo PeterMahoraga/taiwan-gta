@@ -31,7 +31,10 @@ export function carGeometry(boxes){
   const bb = boxes.body;
   const sx = bb.max[0] - bb.min[0], sz = bb.max[2] - bb.min[2];
   return { wheels, wheelRadius, width: sx, length: sz, height: bb.max[1],
-    chassis: { hx: sx / 2 * 0.92, hz: sz / 2 * 0.95, y0: Math.max(0.3, wheelRadius * 0.7), y1: bb.max[1] * 0.8 } };
+    chassis: { hx: sx / 2 * 0.92, hz: sz / 2 * 0.95, y0: Math.max(0.3, wheelRadius * 0.7), y1: bb.max[1] * 0.8 },
+    // the cabin above the chassis box, up to the roof: something to stand on
+    // and climb onto (massless, src/vehicle/carPhysics.js)
+    cabin: { hx: sx / 2 * 0.78, hz: sz / 2 * 0.42, y0: bb.max[1] * 0.8 - 0.02, y1: bb.max[1] - 0.02, z: (bb.min[2] + bb.max[2]) / 2 } };
 }
 export async function loadDrivableCar(file = 'sedan.glb'){
   const gltf = await kenneyLoader().loadAsync(DIR + file);

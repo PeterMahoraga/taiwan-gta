@@ -68,6 +68,9 @@ export function createCar(RAPIER, world, geom, handling, { x = 0, y = 0, z = 0, 
   const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(c.hx, hy, c.hz)
     .setMassProperties(m, { x: com.x, y: com.y, z: com.z }, inertia, { x: 0, y: 0, z: 0, w: 1 })
     .setFriction(0.55).setRestitution(0.1), body);
+  if(geom.cabin){ const k = geom.cabin; // massless: the handling table sets the mass
+    world.createCollider(RAPIER.ColliderDesc.cuboid(k.hx, (k.y1 - k.y0) / 2, k.hz).setDensity(0)
+      .setTranslation(0, (k.y0 + k.y1) / 2 - yc, k.z || 0).setFriction(0.55).setRestitution(0.1), body); }
   const phys = new CarPhysics(RAPIER, world, body, collider, geom, handling);
   return { body, collider, phys };
 }

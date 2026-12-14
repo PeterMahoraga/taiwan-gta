@@ -31,6 +31,7 @@
     "test-surfaces": "node tools/test-surfaces.mjs",
     "test-terrain": "node tools/test-terrain.mjs",
     "test-elevated": "node tools/test-elevated.mjs",
+    "test-climb": "node tools/test-climb.mjs",
     "test": "node tools/acceptance.mjs",
     "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs",

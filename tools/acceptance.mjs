@@ -141,7 +141,7 @@ check('HUD protagonist two lines',
     if (!hero.setState(st)) ok = false;
     for (let i = 0; i < 40; i++) hero.animate(1 / 60, 3, true, false, { state: st });
   }
-  check('character 13 anim states + blend', ok && ANIM_STATES.length === 13,
+  check('character 14 anim states (incl. climb) + blend', ok && ANIM_STATES.length === 14,
     `hero ${hero.triangles} tris`);
   const sigs = new Set(NPC_STYLES.map(s => JSON.stringify(s)));
   const npcTris = NPC_STYLES.map(s => buildCharacter(s).triangles);
@@ -352,6 +352,15 @@ await RAPIER.init();
   const pick = re => (out.match(re) || [])[0] || '?';
   check('elevated: ramps drivable both ways, overpass stairs walkable, head room over streets', ok,
     `${pick(/drove up \d+\/\d+ on-ramps/)}; ${pick(/drove down \d+\/\d+ off-ramps/)}; ${pick(/lowest [\d.]+ m \([^)]*\)/)}`);
+}
+
+// 21. climbing walls, ledges and the car roof (tools/test-climb.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-climb.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('climb: walls 0.6-2.3 m and the car roof climbed, thin wall vaulted, too high / low ceiling refused', ok, `${n}/${t} cases`);
 }
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);

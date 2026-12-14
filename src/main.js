@@ -24,6 +24,8 @@ import { BigMap } from './ui/bigMap.js';
 import { RoadGraph } from './gps.js';
 import { Terrain, setFlatArea, loadDem } from './terrain.js';
 import { animateWater, swimWaterAt } from './waterSurface.js';
+import { findLedge, startClimb, climbStep } from './climb.js';
+let climbing=null, spaceWas=false;   // walker climbing state (src/climb.js)
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -283,7 +285,7 @@ renderer.domElement.addEventListener('click',()=>{
 });
 function setWeapon(i){ state.weapon=i; updateHUD(); }
 function toggleVehicle(){
-  if(!hero) return;
+  if(!hero||climbing) return;
   const p=hero.group.position;
   if(!state.inVehicle){
     const c=carBody.translation(), sc=scooterBody?scooterBody.translation():null;
@@ -610,6 +612,29 @@ async function renderShot(name){
   if(terrain) terrain.update(cx,cz,camera);
   sky.position.copy(camera.position);
   hero.group.position.set(vx+2.5,0,vz+2.5);
+  // &climb=<0..1>: the walker beside the car, climbing onto its roof with the
+  // game's own code (src/climb.js), stopped that far through the move
+  if(params.has('climb')){
+    const rx=Math.cos(vry), rz=-Math.sin(vry), off=carPhys.geom?.chassis?.hx??0.86;
+    const px=ct.x+rx*(off+0.84), pz=ct.z+rz*(off+0.84);
+    playerBody.setTranslation({x:px,y:0.95+(terrain?0:0),z:pz},true); world.step();
+    const ledge=findLedge(world,RAPIER,playerCollider,playerBody.translation(),{x:-rx,z:-rz});
+    hero.group.rotation.y=Math.atan2(-rx,-rz);
+    hero.group.position.set(px,0,pz);
+    console.log('shot climb ledge',ledge&&ledge.kind,ledge&&ledge.top.toFixed(2));
+    if(ledge){
+      const c=startClimb(ledge,playerBody.translation(),{x:-rx,z:-rz}), stop=parseFloat(params.get('climb'))*(c.reach+c.pull+c.over);
+      let after=0;
+      for(let i=0;i<600;i++){
+        const r=c.t>=c.reach+c.pull+c.over?{pos:playerBody.translation(),done:true}:climbStep(c,1/60);
+        playerBody.setNextKinematicTranslation(r.pos); world.step();
+        hero.group.position.set(r.pos.x,r.pos.y-0.95,r.pos.z);
+        hero.animate(1/60,0,true,false,r.done?{}:{state:'climb',climbPhase:r.phase,climbP:r.p});
+        if(r.done&&++after>40) break;
+        if(!r.done&&c.t>=stop) break;
+      }
+    }
+  }
   applyTimecycle();
   updateLandmarks(ct.x,ct.z);
   const yaw=Math.atan2(cx-lx,cz-lz);
@@ -654,7 +679,22 @@ function loop(now){
     let mx=(-sin*f+cos*s), mz=(-cos*f-sin*s);
     const ml=Math.hypot(mx,mz)||1; if(f||s){ mx=mx/ml*sp; mz=mz/ml*sp; } else { mx=0;mz=0; }
     speed=Math.hypot(mx,mz);
-    if(grounded&&!swimming&&keys.has('Space')){ vy=5.4; grounded=false; }
+    // Space: climb or vault what is in front (src/climb.js), else jump
+    const spaceNow=keys.has('Space'), spacePress=spaceNow&&!spaceWas; spaceWas=spaceNow;
+    if(!climbing&&grounded&&!swimming&&spacePress){
+      const ry=speed>0.1?Math.atan2(mx,mz):hero.group.rotation.y;
+      const ledge=findLedge(world,RAPIER,playerCollider,playerBody.translation(),{x:Math.sin(ry),z:Math.cos(ry)});
+      if(ledge){ climbing=startClimb(ledge,playerBody.translation(),{x:Math.sin(ry),z:Math.cos(ry)}); hero.group.rotation.y=ry; }
+    }
+    if(climbing){
+      const r=climbStep(climbing,dt);
+      playerBody.setNextKinematicTranslation(r.pos);
+      hero.group.position.set(r.pos.x,r.pos.y-0.95,r.pos.z);
+      hero.animate(dt,0,true,false,{state:'climb',climbPhase:r.phase,climbP:r.p});
+      if(r.done){ climbing=null; grounded=true; vy=0; }
+      speed=0;
+    }else{
+    if(grounded&&!swimming&&spacePress){ vy=5.4; grounded=false; }
     vy-=9.81*dt; if(grounded&&vy<0) vy=-1.2;
     const desired={x:mx*dt,y:vy*dt,z:mz*dt};
     charController.computeColliderMovement(playerCollider,desired);
@@ -669,6 +709,7 @@ function loop(now){
     hero.group.position.set(nt.x,nt.y-0.95-(swimming?1.25:0),nt.z);
     if(speed>0.1) hero.group.rotation.y=Math.atan2(mx,mz);
     hero.animate(dt,speed,grounded,state.weapon>0&&!swimming,{swimming});
+    }
   } else {
     const isScooter=state.vehicleKind==='scooter';
     const enginePower=carDamage.health<=0?0:carDamage.health<30?0.45:1;
