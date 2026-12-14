@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildingAtlas, atlasTileUV, ARCHETYPES, roofTexture, roadTexture,
          sidewalkTexture, grassTexture, signTexture, signAtlas, shopTexture,
-         treeTexture, glowTexture, facadeTexture } from './textures.js';
+         treeTexture, glowTexture, facadeTexture, concreteTexture } from './textures.js';
 import { decodeChunk } from './chunkbin.js';
 import { mergeByMaterial } from './geomerge.js';
+import { getNetwork, loadSurfaces, flatSurface, raisedSurface, cumLengths, pointAt } from './streets.js';
 // Self-made procedural city streamed from OSM binary chunks (TGC1).
 // Buildings: OSM footprint extruded, archetype (20) x variant (4) chosen by
 // OSM type / levels / area / street frontage, all sharing ONE atlas material.
@@ -15,25 +16,14 @@ let seed=1234; const rnd=()=>{ seed=(seed*16807)%2147483647; return seed/2147483
 const hash=n=>{ let x=(n^0x9e3779b9)>>>0; x=Math.imul(x^(x>>>16),0x45d9f3b);
   x=Math.imul(x^(x>>>16),0x45d9f3b); return ((x^(x>>>16))>>>0)/4294967296; };
 
-export const MAIN_ROADS=[
-  {name:'忠孝東路三段',x1:-520,z1:0,x2:520,z2:0,w:34,axis:'ew'},
-  {name:'新生南路一段',x1:-95,z1:-520,x2:-95,z2:520,w:30,axis:'ns'},
-  {name:'復興南路一段',x1:300,z1:-520,x2:300,z2:520,w:30,axis:'ns'},
-  {name:'仁愛路三段',x1:-520,z1:300,x2:520,z2:300,w:32,axis:'ew'},
-  {name:'長安東路二段',x1:-520,z1:-420,x2:520,z2:-420,w:26,axis:'ew'},
-  {name:'建國南路一段',x1:150,z1:-520,x2:150,z2:520,w:30,axis:'ns'},
-  {name:'市民大道三段',x1:-520,z1:-150,x2:520,z2:-150,w:28,axis:'ew'},
-  {name:'濟南路三段',x1:-520,z1:130,x2:520,z2:130,w:18,axis:'ew'},
-  {name:'臨沂街',x1:40,z1:-420,x2:40,z2:300,w:10,axis:'ns'},
-  {name:'金山南路一段',x1:-260,z1:-520,x2:-260,z2:520,w:24,axis:'ns'},
-];
+// Main roads come from OSM (network.json via src/streets.js); the old
+// hand-placed MAIN_ROADS grid is gone. distToMainRoad -> nearest
+// primary/secondary/tertiary/trunk segment (spatial grid).
 export function distToMainRoad(x,z){
-  let best=1e9,road=null;
-  for(const r of MAIN_ROADS){
-    const d=r.axis==='ew'?Math.abs(z-r.z1):Math.abs(x-r.x1);
-    if(d<best){ best=d; road=r; }
-  }
-  return {dist:best,road};
+  const net=getNetwork();
+  if(!net) return {dist:1e9,road:null};
+  const n=net.nearest(x,z);
+  return {dist:n.dist,road:n.road,px:n.px,pz:n.pz,dirX:n.dirX,dirZ:n.dirZ};
 }
 function ribbon(points,width,y=0.03){
   const pos=[],uv=[],idx=[]; let dist=0;
@@ -96,7 +86,7 @@ export class CityStreamer{
     this.index=null; this.names={};
     this.loaded=new Map(); // key -> {group,lod,colliders,center}
     this.loading=new Set();
-    this.radii={near:430,mid:760,far:1250}; // metres, quality-scaled
+    this.radii={near:430,mid:760,far:1250,props:320}; // metres, quality-scaled
     this.detailScale=1;
     this.stats={buildings:0,chunksLoaded:0,near:0,mid:0,far:0,arcades:0,archetypes:20};
     this.waterBodies=[]; // OSM water polygons/polylines from loaded chunks
@@ -107,7 +97,38 @@ export class CityStreamer{
     this.detailMat=new THREE.MeshStandardMaterial({color:0x9aa0a4,roughness:0.65,metalness:0.35});
     this.arcadeMat=new THREE.MeshStandardMaterial({color:0xcabfa8,roughness:0.9});
     this.impostorMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.95});
-    this.roadMat=new THREE.MeshStandardMaterial({color:0x3a3d42,roughness:0.97});
+    // OSM ground: 4 materials per chunk (draw calls stay low). Kinds that
+    // share a texture are merged and told apart by vertex colour. Each kind
+    // has its own height so overlapping polygons never z-fight; the meshes
+    // also use polygonOffset against the city base plane.
+    const off=(k)=>({polygonOffset:true,polygonOffsetFactor:-k,polygonOffsetUnits:-k*2});
+    this.surfMats={
+      asphalt:new THREE.MeshStandardMaterial({map:roadTexture(),vertexColors:true,roughness:0.95,...off(4)}),
+      paving:new THREE.MeshStandardMaterial({map:sidewalkTexture(),vertexColors:true,roughness:0.95,...off(2)}),
+      grass:new THREE.MeshStandardMaterial({map:grassTexture(),roughness:1,...off(3)}),
+      sidewalk:new THREE.MeshStandardMaterial({map:sidewalkTexture(),roughness:0.93}),
+    };
+    // kind -> [material, y, uv metres per repeat, tint]
+    this.surfKinds={
+      paving:  ['paving',-0.09,3,0xc9c4ba],
+      campus:  ['paving',-0.08,3,0xc7ae92],
+      plaza:   ['paving',-0.07,2.5,0xe6dccb],
+      parking: ['asphalt',-0.06,6,0xb4b4b4],
+      grass:   ['grass',-0.05,4,0xffffff],
+      path:    ['paving',-0.03,2,0xd9cbb2],
+      carriage:['asphalt',0,10,0xffffff],
+    };
+    this.uvSidewalk=2.4;
+    this.surfFarMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.95,...off(3)});
+    // street furniture (instanced per chunk), shared materials
+    this.propMats={
+      leaf:new THREE.MeshStandardMaterial({map:treeTexture(),transparent:true,alphaTest:0.35,
+        side:THREE.DoubleSide,roughness:1}),
+      pole:new THREE.MeshStandardMaterial({color:0xffffff,roughness:0.75,metalness:0.2}),
+      lampHead:new THREE.MeshStandardMaterial({color:0xfff2cc,emissive:0xffd98a,emissiveIntensity:0}),
+      glow:new THREE.PointsMaterial({map:glowTexture(),size:7,transparent:true,opacity:0,
+        depthWrite:false,blending:THREE.AdditiveBlending,sizeAttenuation:true}),
+    };
     const sa=signAtlas();
     this.signMat=new THREE.MeshStandardMaterial({map:sa.map,roughness:0.7,
       emissiveMap:sa.map,emissive:0xffffff,emissiveIntensity:0});
@@ -118,15 +139,138 @@ export class CityStreamer{
     return this.index;
   }
   setQuality(q){
-    if(q==='low'){ this.radii={near:300,mid:520,far:800}; this.detailScale=0.45; }
-    else if(q==='medium'){ this.radii={near:380,mid:680,far:1050}; this.detailScale=0.75; }
-    else { this.radii={near:430,mid:760,far:1250}; this.detailScale=1; }
+    if(q==='low'){ this.radii={near:300,mid:520,far:800,props:200}; this.detailScale=0.45; }
+    else if(q==='medium'){ this.radii={near:380,mid:680,far:1050,props:260}; this.detailScale=0.75; }
+    else { this.radii={near:430,mid:760,far:1250,props:320}; this.detailScale=1; }
     // force LOD re-evaluation next update
     for(const e of this.loaded.values()) e.lod=-1;
   }
   setNight(night){
     this.facadeMat.emissiveIntensity=night?0.85:0;
     this.signMat.emissiveIntensity=night?0.55:0;
+    this.propMats.lampHead.emissiveIntensity=night?2.4:0;
+    this.propMats.glow.opacity=night?0.75:0;
+  }
+  buildSurfaces(surf,group,colliders,lod){
+    if(lod>=1) return this.buildSurfacesFar(surf,group);
+    const byMat={asphalt:[],paving:[],grass:[]};
+    const col=new THREE.Color();
+    for(const [k,[mat,y,uvs,tint]] of Object.entries(this.surfKinds)){
+      if(!surf[k]||!surf[k].length) continue;
+      let g=null; try{ g=flatSurface(surf[k],y,uvs); }catch(e){ console.warn('surface',k,e); }
+      if(!g) continue;
+      if(mat!=='grass'){
+        col.set(tint).convertSRGBToLinear();
+        const c=new Float32Array(g.attributes.position.count*3);
+        for(let i=0;i<c.length;i+=3){ c[i]=col.r; c[i+1]=col.g; c[i+2]=col.b; }
+        g.setAttribute('color',new THREE.BufferAttribute(c,3));
+      }
+      byMat[mat].push(g);
+    }
+    for(const [mat,geos] of Object.entries(byMat)){
+      if(!geos.length) continue;
+      const g=geos.length===1?geos[0]:mergeGeometries(geos,false);
+      const m=new THREE.Mesh(g,this.surfMats[mat]); m.receiveShadow=true; group.add(m);
+    }
+    if(surf.sidewalk&&surf.sidewalk.length){
+      let g=null; try{ g=raisedSurface(surf.sidewalk,0,0.15,this.uvSidewalk); }catch(e){ console.warn('sidewalk',e); }
+      if(g){
+        const m=new THREE.Mesh(g,this.surfMats.sidewalk); m.receiveShadow=true; group.add(m);
+        // 15 cm curb physics: the sidewalk slab as a trimesh (near LOD only)
+        if(lod===0){
+          const pos=g.attributes.position.array;
+          const idx=g.index?g.index.array:Uint32Array.from({length:pos.length/3},(_,i)=>i);
+          colliders.push({trimesh:{vertices:new Float32Array(pos),indices:new Uint32Array(idx)}});
+        }
+      }
+    }
+  }
+  // mid LOD: one untextured mesh, kinds told apart by vertex colour
+  buildSurfacesFar(surf,group){
+    const geos=[], col=new THREE.Color();
+    const flat={...this.surfKinds,sidewalk:['paving',0.15,1,0xb8b2a6]};
+    const far={asphalt:0x55585c,paving:null,grass:0x5d7f45};
+    for(const [k,[mat,y,,tint]] of Object.entries(flat)){
+      if(!surf[k]||!surf[k].length) continue;
+      let g=null; try{ g=flatSurface(surf[k],y,1); }catch(e){}
+      if(!g) continue;
+      g.deleteAttribute('uv');
+      col.set(far[mat]??tint).convertSRGBToLinear();
+      const c=new Float32Array(g.attributes.position.count*3);
+      for(let i=0;i<c.length;i+=3){ c[i]=col.r; c[i+1]=col.g; c[i+2]=col.b; }
+      g.setAttribute('color',new THREE.BufferAttribute(c,3)); geos.push(g);
+    }
+    if(!geos.length) return;
+    const m=new THREE.Mesh(geos.length===1?geos[0]:mergeGeometries(geos,false),this.surfFarMat);
+    m.receiveShadow=true; group.add(m);
+  }
+  // Trees, lamps, bins, hydrants along OSM roads that have sidewalks.
+  // A segment belongs to the chunk holding its midpoint (no duplicates).
+  buildStreetProps(meta,group,lod){
+    const net=getNetwork(); if(!net) return;
+    const b=meta.bounds;
+    const trees=[],lamps=[],bins=[],hydrants=[];
+    const dens=this.detailScale*(lod===0?1:0.5);
+    for(const r of net.roads){
+      if(r.sw<=0||r.bridge) continue;
+      const cum=r.cum||(r.cum=cumLengths(r.pts));
+      const L=cum[cum.length-1];
+      // quick reject: polyline bbox vs chunk
+      let inside=false;
+      for(const p of r.pts) if(p[0]>=b.minX-30&&p[0]<b.maxX+30&&p[1]>=b.minZ-30&&p[1]<b.maxZ+30){ inside=true; break; }
+      if(!inside) continue;
+      const off=r.w/2+Math.min(1.1,r.sw*0.35);
+      const step=(r.main?11:15)/Math.max(0.3,dens);
+      for(let s=step*0.5;s<L-2;s+=step){
+        const p=pointAt(r.pts,cum,s);
+        if(p.x<b.minX||p.x>=b.maxX||p.z<b.minZ||p.z>=b.maxZ) continue;
+        // skip near junctions: another road's carriageway close by
+        const nx=-p.dz, nz=p.dx;
+        for(const side of [-1,1]){
+          const x=p.x+nx*off*side, z=p.z+nz*off*side;
+          if(net.roadAt(x,z)) continue;
+          const k=Math.round(s/step);
+          const ry=Math.atan2(p.dx,p.dz);
+          if(r.main&&k%3===0) lamps.push([x,0.15,z,ry]);
+          else trees.push([x,0.15,z,ry]);
+          if(k%7===3) bins.push([x+p.dx*2,0.15,z+p.dz*2,ry]);
+          if(k%11===5) hydrants.push([x-p.dx*2,0.15,z-p.dz*2,ry]);
+        }
+      }
+    }
+    // 4 draw calls per chunk: every pole/trunk/bin/hydrant is one scaled
+    // unit cylinder with a per-instance colour, plus leaves, lamp heads, glow.
+    const dummy=new THREE.Object3D();
+    const G=this.propGeos||(this.propGeos=makePropGeos());
+    const cyl=[]; // [x,y,z,radius,height,color]
+    for(const t of trees) cyl.push([t[0],t[1],t[2],0.2,3.2,0x5a4632]);
+    for(const l of lamps) cyl.push([l[0],l[1],l[2],0.11,7.8,0x4a5058]);
+    for(const b2 of bins) cyl.push([b2[0],b2[1],b2[2],0.32,0.85,0x2e6a4a]);
+    for(const h of hydrants) cyl.push([h[0],h[1],h[2],0.18,0.62,0xc23a2a]);
+    if(cyl.length){
+      const im=new THREE.InstancedMesh(G.cyl,this.propMats.pole,cyl.length);
+      const c=new THREE.Color();
+      cyl.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,0,0);
+        dummy.scale.set(p[3],p[4],p[3]); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
+        im.setColorAt(i,c.set(p[5])); });
+      im.castShadow=true; im.receiveShadow=true; group.add(im);
+    }
+    const inst=(geo,mat,list,shadow=true)=>{
+      if(!list.length) return null;
+      const im=new THREE.InstancedMesh(geo,mat,list.length);
+      list.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3]||0,0);
+        dummy.scale.set(1,1,1); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix); });
+      im.castShadow=shadow; im.receiveShadow=true; group.add(im); return im;
+    };
+    inst(G.leaves,this.propMats.leaf,trees);
+    inst(G.lampHead,this.propMats.lampHead,lamps,false);
+    if(lamps.length){
+      const pg=new THREE.BufferGeometry();
+      pg.setAttribute('position',new THREE.Float32BufferAttribute(
+        lamps.flatMap(p=>[p[0]+Math.sin(p[3])*1.4,7.7,p[2]+Math.cos(p[3])*1.4]),3));
+      group.add(new THREE.Points(pg,this.propMats.glow));
+    }
+    this.propCount=(this.propCount||0)+trees.length+lamps.length+bins.length+hydrants.length;
   }
   chunkKey(cx,cz){ return cx+','+cz; }
   async update(px,pz){
@@ -136,7 +280,7 @@ export class CityStreamer{
       const cx=(c.bounds.minX+c.bounds.maxX)/2, cz=(c.bounds.minZ+c.bounds.maxZ)/2;
       const d=Math.hypot(cx-px,cz-pz);
       const lod=d<this.radii.near?0:d<this.radii.mid?1:d<this.radii.far?2:-1;
-      if(lod>=0) want.set(this.chunkKey(c.cx,c.cz),{meta:c,lod,center:[cx,cz]});
+      if(lod>=0) want.set(this.chunkKey(c.cx,c.cz),{meta:c,lod,props:lod===0&&d<this.radii.props,center:[cx,cz]});
     }
     // unload
     for(const [key,e] of [...this.loaded]){
@@ -149,12 +293,12 @@ export class CityStreamer{
       Math.hypot(b[1].center[0]-px,b[1].center[1]-pz));
     for(const [key,w] of sorted){
       const cur=this.loaded.get(key);
-      if(cur&&cur.lod===w.lod) continue;
+      if(cur&&cur.lod===w.lod&&cur.props===w.props) continue;
       if(builds>=3) break;
       if(this.loading.has(key)) continue;
       builds++;
       this.loading.add(key);
-      this.buildChunk(w.meta,w.lod).then(entry=>{
+      this.buildChunk(w.meta,w.lod,w.props).then(entry=>{
         this.loading.delete(key);
         const old=this.loaded.get(key);
         if(old) this.disposeEntry(key,old,true);
@@ -180,7 +324,7 @@ export class CityStreamer{
     this.stats={buildings:b,chunksLoaded:this.loaded.size,near,mid,far,
       arcades:arc,archetypes:20,totalChunks:this.index?this.index.chunkCount:0};
   }
-  async buildChunk(meta,lod){
+  async buildChunk(meta,lod,props=false){
     const buf=await (await fetch('data/chunks/'+meta.file)).arrayBuffer();
     const data=decodeChunk(buf);
     const group=new THREE.Group();
@@ -200,7 +344,7 @@ export class CityStreamer{
       if(geos.length){ const m=new THREE.Mesh(
         mergeGeometries(geos.map(g=>g.toNonIndexed()),false),this.impostorMat);
         group.add(m); }
-      return {group,lod,colliders,buildingCount:buildings.length,arcadeCount:0};
+      return {group,lod,props:false,colliders,buildingCount:buildings.length,arcadeCount:0};
     }
     const bGeos=[],detailGeos=[],arcadeGeos=[],signGeos=[],roadGeos=[];
     for(const b of buildings){
@@ -241,8 +385,9 @@ export class CityStreamer{
         }
         // 騎樓 arcade: street-facing low-rise, columns + 2F slab one structure
         if(arch.arcade&&frontage<46&&levels<=8&&bb.w>7&&bb.d>7&&road){
-          const horiz=road.axis==='ew';
-          const side=horiz?Math.sign(bb.cz-road.z1)||1:Math.sign(bb.cx-road.x1)||1;
+          const nr=distToMainRoad(bb.cx,bb.cz);
+          const horiz=Math.abs(nr.dirX)>=Math.abs(nr.dirZ);
+          const side=horiz?Math.sign(bb.cz-nr.pz)||1:Math.sign(bb.cx-nr.px)||1;
           const depth=3.4, slabY=3.65;
           const front=horiz?bb.cz-side*(bb.d/2):bb.cx-side*(bb.w/2);
           const span=horiz?bb.w:bb.d;
@@ -293,14 +438,12 @@ export class CityStreamer{
     addMerged(detailGeos,this.detailMat);
     addMerged(arcadeGeos,this.arcadeMat);
     addMerged(signGeos,this.signMat);
-    // OSM minor roads
-    for(const r of data.roads){
-      if(!r.polyline||r.polyline.length<2||r.tunnel) continue;
-      const w=r.highway==='primary'?15:r.highway==='secondary'?11.5:r.highway==='tertiary'?8.5:
-              r.highway==='residential'||r.highway==='unclassified'?6.5:3.8;
-      roadGeos.push(ribbon(r.polyline,w,0.028));
-    }
-    addMerged(roadGeos,this.roadMat,false);
+    // OSM paving: carriageway union, raised sidewalks (15 cm curb), paths,
+    // landuse ground (grass / campus / plaza / parking / paving).
+    let surf=null;
+    try{ surf=await loadSurfaces(getNetwork(),meta.cx,meta.cz); }catch(e){ console.warn('surface load failed',meta.file,e); }
+    if(surf) this.buildSurfaces(surf,group,colliders,lod);
+    if(lod===0&&props) this.buildStreetProps(meta,group,lod);
     // water: OSM polygons/polylines only (no global plane, city cannot flood)
     const waterGeos=[];
     for(const w of data.water){
@@ -318,18 +461,7 @@ export class CityStreamer{
           transparent:true,opacity:0.82}));
       group.add(m);
     }
-    // green areas as flat tinted polygons
-    const greenGeos=[];
-    for(const gn of data.green){
-      if(!gn.polygon||gn.polygon.length<3) continue;
-      try{ const g=extrudeFootprint(gn.polygon,0.06,atlasTileUV(2,0)); greenGeos.push(g); }catch(e){}
-    }
-    if(greenGeos.length){
-      const m=new THREE.Mesh(mergeGeometries(greenGeos.map(g=>g.index?g.toNonIndexed():g),false),
-        new THREE.MeshStandardMaterial({color:0x4d7038,roughness:1}));
-      m.receiveShadow=true; group.add(m);
-    }
-    return {group,lod,colliders,buildingCount:buildings.length,arcadeCount};
+    return {group,lod,props,colliders,buildingCount:buildings.length,arcadeCount};
   }
 }
 function bbox(poly){
@@ -344,155 +476,112 @@ function buildingHeight(b){
   return Math.min(150,Math.max(5.5,b.height||levels*3.2));
 }
 
-// Static base: ground, main roads, landmarks, props (always loaded, few calls)
+function makePropGeos(){
+  const cyl=new THREE.CylinderGeometry(1,1,1,8); cyl.translate(0,0.5,0);
+  const leafParts=[0,Math.PI/2,Math.PI/4].map(ry=>{
+    const g=new THREE.PlaneGeometry(5.6,5.2); g.translate(0,5.4,0); g.rotateY(ry); return g; });
+  const leaves=mergeGeometries(leafParts,false);
+  const arm=new THREE.BoxGeometry(0.08,0.08,1.5); arm.translate(0,7.75,0.7);
+  const head=new THREE.BoxGeometry(0.34,0.14,0.7); head.translate(0,7.65,1.4);
+  const lampHead=mergeGeometries([arm,head],false);
+  return {cyl,leaves,lampHead};
+}
+
+// Static base (always loaded, few draw calls): city base plane, NTUT gate,
+// elevated roads from OSM. Streets, sidewalks, landuse ground and street
+// props are per chunk (CityStreamer.buildSurfaces / buildStreetProps).
+// Where no OSM ground data exists the city is concrete, never grass.
 export function buildBase(scene){
   const colliders=[]; const stats={props:0};
-  const ground=new THREE.Mesh(new THREE.PlaneGeometry(2400,2400),
-    new THREE.MeshStandardMaterial({map:grassTexture(),roughness:1}));
-  ground.material.map.repeat.set(160,160); ground.rotation.x=-Math.PI/2;
+  const net=getNetwork();
+  const b=net?net.bounds:{minX:-900,maxX:1130,minZ:-1040,maxZ:630};
+  const cx=(b.minX+b.maxX)/2, cz=(b.minZ+b.maxZ)/2;
+  const size=Math.max(b.maxX-b.minX,b.maxZ-b.minZ)+1200;
+  const baseMat=new THREE.MeshStandardMaterial({map:concreteTexture(),roughness:0.97,color:0xb9b6ae});
+  if(baseMat.map) baseMat.map.repeat.set(size/6,size/6);
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(size,size),baseMat);
+  ground.rotation.x=-Math.PI/2; ground.position.set(cx,-0.12,cz);
   ground.receiveShadow=true; scene.add(ground);
-  const roadMat=new THREE.MeshStandardMaterial({map:roadTexture(),roughness:0.96});
-  const walkMat=new THREE.MeshStandardMaterial({map:sidewalkTexture(),roughness:0.98});
-  walkMat.map.repeat.set(30,30);
-  const walkGeos=[],roadGeos=[];
-  for(const r of MAIN_ROADS){
-    walkGeos.push(ribbon([[r.x1,r.z1],[r.x2,r.z2]],r.w+7,0.015));
-    roadGeos.push(ribbon([[r.x1,r.z1],[r.x2,r.z2]],r.w,0.035));
-  }
-  const walk=new THREE.Mesh(mergeGeometries(walkGeos.map(g=>g.toNonIndexed()),false),walkMat);
-  walk.receiveShadow=true; scene.add(walk);
-  const road=new THREE.Mesh(mergeGeometries(roadGeos.map(g=>g.toNonIndexed()),false),roadMat);
-  road.receiveShadow=true; scene.add(road);
   buildLandmarks(scene,colliders);
-  const props=buildProps(scene);
-  stats.props=props.count;
-  return {colliders,stats,lampHeads:props.lampHeads,trafficLights:props.trafficLights,
-          lampGlow:props.lampGlow,propGroup:props.group};
+  if(net) stats.bridges=buildBridges(scene,net);
+  return {colliders,stats,lampHeads:null,trafficLights:null,lampGlow:null,propGroup:null};
 }
+// NTUT main gate on the campus driveway that meets 忠孝東路三段 (OSM: the
+// driveway crosses the north sidewalk at x≈0, z≈4..7; the road runs at
+// ~9.3° to the x axis here). Origin of the projection = this gate.
 function buildLandmarks(scene,colliders){
   const g=new THREE.Group();
   const stone=new THREE.MeshStandardMaterial({color:0xb8b0a0,roughness:0.9});
   const darkStone=new THREE.MeshStandardMaterial({color:0x5a564e,roughness:0.9});
-  for(const sx of [-7,7]){ const p=new THREE.Mesh(new THREE.BoxGeometry(1.4,6.5,1.4),stone);
-    p.position.set(sx,3.25,26); p.castShadow=true; g.add(p);
-    colliders.push({x:sx,z:26,hx:0.7,hz:0.7,h:6.5}); }
-  const beam=new THREE.Mesh(new THREE.BoxGeometry(17,1.5,1.6),darkStone);
-  beam.position.set(0,6.6,26); beam.castShadow=true; g.add(beam);
-  const sign=new THREE.Mesh(new THREE.BoxGeometry(12,1.15,0.18),
+  const gate=new THREE.Group(); gate.position.set(0,0,1.5); gate.rotation.y=-0.163;
+  for(const sx of [-5.2,5.2]){ const p=new THREE.Mesh(new THREE.BoxGeometry(1.4,6.5,1.4),stone);
+    p.position.set(sx,3.25,0); p.castShadow=true; gate.add(p);
+    const wx=sx*Math.cos(0.163), wz=1.5+sx*Math.sin(0.163);
+    colliders.push({x:wx,z:wz,hx:0.7,hz:0.7,h:6.5}); }
+  const beam=new THREE.Mesh(new THREE.BoxGeometry(12.6,1.5,1.6),darkStone);
+  beam.position.set(0,6.6,0); beam.castShadow=true; gate.add(beam);
+  const sign=new THREE.Mesh(new THREE.BoxGeometry(9,1.0,0.18),
     new THREE.MeshStandardMaterial({map:signTexture('國立臺北科技大學','#24304a','#f5eeda')}));
-  sign.rotation.z=Math.PI/2; sign.scale.set(0.24,2.6,1); sign.position.set(0,6.6,25.05); g.add(sign);
-  const campus=new THREE.Mesh(new THREE.BoxGeometry(64,26,34),
-    new THREE.MeshStandardMaterial({map:facadeTexture(8,8),roughness:0.92}));
-  campus.position.set(0,13,58); campus.castShadow=true; campus.receiveShadow=true; g.add(campus);
-  colliders.push({x:0,z:58,hx:32,hz:17,h:26});
-  const shop=new THREE.Mesh(new THREE.BoxGeometry(16,5.5,11),
-    new THREE.MeshStandardMaterial({map:shopTexture(),roughness:0.85}));
-  shop.position.set(34,2.75,20); shop.castShadow=true; g.add(shop);
-  colliders.push({x:34,z:20,hx:8,hz:5.5,h:5.5});
-  for(let i=0;i<5;i++){ const col=new THREE.Mesh(new THREE.CylinderGeometry(0.28,0.28,3.6,10),stone);
-    col.position.set(27+i*3.6,1.8,13.6); col.castShadow=true; g.add(col); }
-  const arcadeRoof=new THREE.Mesh(new THREE.BoxGeometry(16.5,0.35,2.6),darkStone);
-  arcadeRoof.position.set(34,3.75,13.8); g.add(arcadeRoof);
-  const signs=[['牛肉麵','#b03030',-30,15],['檳榔','#1d7a3a',52,14],['機車行','#2456a8',-52,-16],
-               ['藥局','#1d8a5f',70,-16],['早餐店','#e07a1d',-70,15],['旅館','#6a3a8a',92,15]];
-  for(const [text,bg,x,z] of signs){
-    const s=new THREE.Mesh(new THREE.BoxGeometry(1.05,4.6,0.16),
-      new THREE.MeshStandardMaterial({map:signTexture(text,bg),roughness:0.7}));
-    s.position.set(x,4.6,z); s.castShadow=true; g.add(s);
-    const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,4.6,6),darkStone);
-    pole.position.set(x,2.3,z); g.add(pole);
-  }
-  const stall=new THREE.Mesh(new THREE.BoxGeometry(2.6,2.5,2.2),
-    new THREE.MeshStandardMaterial({color:0xd8e6ea,roughness:0.4,transparent:true,opacity:0.8}));
-  stall.position.set(52,1.25,17); stall.castShadow=true; g.add(stall);
-  const stallRoof=new THREE.Mesh(new THREE.BoxGeometry(3,0.14,2.6),
-    new THREE.MeshStandardMaterial({color:0x1d7a3a,roughness:0.8}));
-  stallRoof.position.set(52,2.65,17); g.add(stallRoof);
-  colliders.push({x:52,z:17,hx:1.3,hz:1.1,h:2.6});
-  const temple=new THREE.Group(); temple.position.set(-150,0,86);
-  const hall=new THREE.Mesh(new THREE.BoxGeometry(15,6,11),
-    new THREE.MeshStandardMaterial({color:0x9a4a38,roughness:0.9}));
-  hall.position.y=3; hall.castShadow=true; temple.add(hall);
-  for(const [y,s] of [[7.1,1],[8.5,0.66]]){
-    const roof=new THREE.Mesh(new THREE.ConeGeometry(11*s,2.6,4),
-      new THREE.MeshStandardMaterial({color:0xc46a24,roughness:0.85,flatShading:true}));
-    roof.position.y=y; roof.rotation.y=Math.PI/4; roof.scale.set(1.25,1,0.85);
-    roof.castShadow=true; temple.add(roof);
-  }
-  g.add(temple); colliders.push({x:-150,z:86,hx:7.5,hz:5.5,h:9});
+  sign.rotation.z=Math.PI/2; sign.scale.set(0.24,2.2,1); sign.position.set(0,6.6,0.85); gate.add(sign);
+  g.add(gate);
   scene.add(g);
 }
-function buildProps(scene){
-  const group=new THREE.Group(); scene.add(group);
+// Elevated roads (OSM bridge=yes): deck at the per-vertex height h[], side
+// parapets and round piers every ~24 m. Visual only (no physics): ground
+// traffic and the player drive underneath.
+function buildBridges(scene,net){
+  const deckGeos=[],wallGeos=[],pierGeos=[];
   let count=0;
-  const dummy=new THREE.Object3D();
-  const addInstanced=(geo,mat,positions,ryFn)=>{
-    const im=new THREE.InstancedMesh(geo,mat,positions.length);
-    positions.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]);
-      dummy.rotation.set(0,ryFn?ryFn(i):0,0); dummy.scale.setScalar(1);
-      dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix); });
-    im.castShadow=true; im.receiveShadow=true; group.add(im); count+=positions.length; return im;
-  };
-  const treePos=[],lampPos=[],polePos=[],binPos=[],hydrantPos=[],scooterBayPos=[];
-  for(const r of MAIN_ROADS){
-    const horiz=r.axis==='ew';
-    for(let d=-500;d<520;d+=26){
-      const off=r.w/2+3.2;
-      if(horiz){ treePos.push([d,0,r.z1-off],[d+13,0,r.z1+off]);
-        if(d%78===0){ lampPos.push([d,0,r.z1-off+1]); polePos.push([d+30,0,r.z1+off+1]); } }
-      else { treePos.push([r.x1-off,0,d],[r.x1+off,0,d+13]);
-        if(d%78===0){ lampPos.push([r.x1-off+1,0,d]); polePos.push([r.x1+off+1,0,d+30]); } }
+  for(const r of net.roads){
+    if(!r.bridge||!r.h||r.pts.length<2) continue;
+    const H=r.h; if(Math.max(...H)<2.5) continue;
+    count++;
+    const hw=r.w/2+0.6;
+    const pos=[],uv=[],idx=[],wpos=[],widx=[];
+    let dist=0;
+    for(let i=0;i<r.pts.length;i++){
+      const p=r.pts[i], q=r.pts[Math.min(i+1,r.pts.length-1)], o=r.pts[Math.max(i-1,0)];
+      let dx=q[0]-o[0], dz=q[1]-o[1]; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+      const nx=-dz, nz=dx, y=H[i]??H[H.length-1];
+      if(i>0) dist+=Math.hypot(p[0]-r.pts[i-1][0],p[1]-r.pts[i-1][1]);
+      // deck top + underside
+      pos.push(p[0]+nx*hw,y,p[1]+nz*hw, p[0]-nx*hw,y,p[1]-nz*hw,
+               p[0]+nx*hw,y-1.2,p[1]+nz*hw, p[0]-nx*hw,y-1.2,p[1]-nz*hw);
+      uv.push(0,dist/10,1,dist/10,0,dist/10,1,dist/10);
+      // parapets (two thin walls, 1 m)
+      for(const sd of [1,-1]) wpos.push(p[0]+nx*hw*sd,y,p[1]+nz*hw*sd, p[0]+nx*hw*sd,y+1,p[1]+nz*hw*sd);
+      if(i>0){
+        const a=(i-1)*4, c=i*4;
+        idx.push(a,a+1,c, a+1,c+1,c, a+2,c+2,a+3, a+3,c+2,c+3,   // top, bottom
+                 a,c,a+2, a+2,c,c+2, a+1,a+3,c+1, a+3,c+3,c+1);   // sides
+        const wa=(i-1)*4, wc=i*4;
+        widx.push(wa,wc,wa+1, wa+1,wc,wc+1, wa+2,wa+3,wc+2, wa+3,wc+3,wc+2,
+                  wa,wa+1,wc, wa+1,wc+1,wc, wa+2,wc+2,wa+3, wa+3,wc+2,wc+3);
+      }
+    }
+    const dg=new THREE.BufferGeometry();
+    dg.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    dg.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    dg.setIndex(idx); dg.computeVertexNormals(); deckGeos.push(dg.toNonIndexed());
+    const wg=new THREE.BufferGeometry();
+    wg.setAttribute('position',new THREE.Float32BufferAttribute(wpos,3));
+    wg.setIndex(widx); wg.computeVertexNormals(); wallGeos.push(wg.toNonIndexed());
+    // piers
+    const cum=cumLengths(r.pts), L=cum[cum.length-1];
+    for(let s=12;s<L-6;s+=24){
+      const p=pointAt(r.pts,cum,s);
+      const i=p.i, t=(s-cum[i-1])/((cum[i]-cum[i-1])||1);
+      const y=(H[i-1]??0)*(1-t)+(H[i]??0)*t;
+      if(y<4) continue;
+      const pg=new THREE.CylinderGeometry(0.9,1.0,y-1.2,10);
+      pg.translate(p.x,(y-1.2)/2,p.z); pierGeos.push(pg.toNonIndexed());
     }
   }
-  for(let i=0;i<70;i++) binPos.push([-480+rnd()*960,0,(rnd()<0.5?-1:1)*(20+rnd()*260)]);
-  for(let i=0;i<26;i++) hydrantPos.push([-420+rnd()*840,0,(rnd()<0.5?-1:1)*(19+rnd()*120)]);
-  for(let i=0;i<60;i++) scooterBayPos.push([-240+i*4.2,0.045,20.5]);
-  const trunkGeo=new THREE.CylinderGeometry(0.16,0.24,3.2,7); trunkGeo.translate(0,1.6,0);
-  addInstanced(trunkGeo,new THREE.MeshStandardMaterial({color:0x5a4632,roughness:1}),treePos);
-  const leafMat=new THREE.MeshStandardMaterial({map:treeTexture(),transparent:true,alphaTest:0.35,
-    side:THREE.DoubleSide,roughness:1});
-  for(const ry of [0,Math.PI/2,Math.PI/4]){
-    const leafGeo=new THREE.PlaneGeometry(5.6,5.2); leafGeo.translate(0,5.4,0);
-    addInstanced(leafGeo,leafMat,treePos,()=>ry);
-  }
-  const lampGeo=new THREE.CylinderGeometry(0.09,0.12,7.5,7); lampGeo.translate(0,3.75,0);
-  addInstanced(lampGeo,new THREE.MeshStandardMaterial({color:0x4a5058,roughness:0.6,metalness:0.6}),lampPos);
-  const lampHeadGeo=new THREE.SphereGeometry(0.3,10,8); lampHeadGeo.translate(0,7.6,0);
-  const lampHeads=addInstanced(lampHeadGeo,
-    new THREE.MeshStandardMaterial({color:0xfff2cc,emissive:0xffd98a,emissiveIntensity:0}),lampPos);
-  // night glow points (one draw call)
-  const glowGeo=new THREE.BufferGeometry();
-  glowGeo.setAttribute('position',new THREE.Float32BufferAttribute(
-    lampPos.flatMap(p=>[p[0],7.6,p[2]]),3));
-  const lampGlow=new THREE.Points(glowGeo,new THREE.PointsMaterial({map:glowTexture(),
-    size:7,transparent:true,opacity:0,depthWrite:false,blending:THREE.AdditiveBlending,
-    sizeAttenuation:true}));
-  group.add(lampGlow);
-  const poleGeo=new THREE.CylinderGeometry(0.14,0.18,10.5,7); poleGeo.translate(0,5.25,0);
-  addInstanced(poleGeo,new THREE.MeshStandardMaterial({color:0x6a625a,roughness:0.95}),polePos);
-  const crossGeo=new THREE.BoxGeometry(2.4,0.12,0.12); crossGeo.translate(0,9.8,0);
-  addInstanced(crossGeo,new THREE.MeshStandardMaterial({color:0x55504a,roughness:0.95}),polePos);
-  const binGeo=new THREE.CylinderGeometry(0.34,0.3,0.85,10); binGeo.translate(0,0.43,0);
-  addInstanced(binGeo,new THREE.MeshStandardMaterial({color:0x2e6a4a,roughness:0.8}),binPos);
-  const hydGeo=new THREE.CylinderGeometry(0.17,0.2,0.62,9); hydGeo.translate(0,0.31,0);
-  addInstanced(hydGeo,new THREE.MeshStandardMaterial({color:0xc23a2a,roughness:0.6}),hydrantPos);
-  const bayGeo=new THREE.PlaneGeometry(1.1,2.2); bayGeo.rotateX(-Math.PI/2);
-  addInstanced(bayGeo,new THREE.MeshStandardMaterial({color:0xe8e8e8,transparent:true,opacity:0.5}),scooterBayPos);
-  // traffic lights: two instanced sets (EW-facing / NS-facing) so phases differ
-  const tlEW=[],tlNS=[];
-  for(const x of [-95,40,150,300]) for(const z of [0,130,300,-150]){
-    tlEW.push([x+16,0,z+16],[x-16,0,z-16]);
-    tlNS.push([x+16,0,z-16],[x-16,0,z+16]);
-  }
-  const tlPole=new THREE.CylinderGeometry(0.09,0.11,5.6,7); tlPole.translate(0,2.8,0);
-  addInstanced(tlPole,new THREE.MeshStandardMaterial({color:0x3f454d,metalness:0.6,roughness:0.5}),[...tlEW,...tlNS]);
-  const tlBox=new THREE.BoxGeometry(0.42,1.15,0.34); tlBox.translate(0,5.5,0);
-  addInstanced(tlBox,new THREE.MeshStandardMaterial({color:0x22262b,roughness:0.7}),[...tlEW,...tlNS]);
-  const mkLights=pos=>{
-    const g=new THREE.SphereGeometry(0.14,8,8); g.translate(0,5.5,0);
-    return addInstanced(g,new THREE.MeshStandardMaterial({color:0x33dd66,
-      emissive:0x18aa44,emissiveIntensity:1.6}),pos);
-  };
-  const trafficLights={ew:mkLights(tlEW),ns:mkLights(tlNS)};
-  return {count,lampHeads,trafficLights,lampGlow,group};
+  const deckMat=new THREE.MeshStandardMaterial({map:roadTexture(),color:0x9a9a9a,roughness:0.95,side:THREE.DoubleSide});
+  const conc=new THREE.MeshStandardMaterial({color:0x9c9890,roughness:0.92,side:THREE.DoubleSide});
+  const add=(geos,mat)=>{ if(!geos.length) return;
+    const m=new THREE.Mesh(mergeGeometries(geos,false),mat); m.castShadow=true; m.receiveShadow=true; scene.add(m); };
+  for(const gg of deckGeos) gg.deleteAttribute('normal'), gg.computeVertexNormals();
+  add(deckGeos,deckMat); add(wallGeos,conc); add(pierGeos,conc);
+  return count;
 }

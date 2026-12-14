@@ -1,0 +1,311 @@
+#!/usr/bin/env node
+/**
+ * build-streets.mjs — 由 public/data/osm-raw.json 產生「街道網路」與「地面鋪面」。
+ *
+ * 輸出：
+ *   public/data/network.json            全區道路網（主幹道查詢、小地圖、位置欄、車流、標線）
+ *     roads[]  {id,name,hw,lanes,w,sw,oneway,bridge,layer,p:[x,z,...],h?:[...]}
+ *              w = 車道寬（m，依 OSM lanes，沒有則依道路等級）
+ *              sw = 單側人行道寬（m，0 = 無）
+ *              h = 高架橋各頂點高度（m，只有 bridge 才有）
+ *     nodes[]  路口 {x,z,a:[[roadIdx,vertexIdx],...]}（≥2 條車道路共用的 OSM 節點）
+ *   public/data/surfaces/s_<cx>_<cz>.json   每個 256 m chunk 的鋪面多邊形（含洞）
+ *     carriage  車道（所有車道路聯集 → 路口自然補面，不會有兩條 ribbon 交疊的破口）
+ *     sidewalk  人行道（車道外擴人行道寬，再扣掉車道；遊戲端擠出 15 cm → 路緣石）
+ *     path      人行步道 / 自行車道 / 階梯
+ *     grass / campus / parking / plaza / paving  依 OSM landuse、leisure、amenity
+ *   座標單位：公尺，取到 0.1 m。投影與 build-chunks.mjs 完全相同（不改投影）。
+ *
+ * 多邊形運算用 clipper-lib（Angus Johnson Clipper 6.4.2，Boost License）。
+ * 資料授權：© OpenStreetMap contributors，ODbL 1.0
+ *
+ * 用法：node tools/build-streets.mjs
+ */
+import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ClipperLib from 'clipper-lib';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const RAW_PATH = join(ROOT, 'public', 'data', 'osm-raw.json');
+const OUT_NET = join(ROOT, 'public', 'data', 'network.json');
+const SURF_DIR = join(ROOT, 'public', 'data', 'surfaces');
+
+const LAT0 = 25.04216, LON0 = 121.53535, CHUNK = 256;
+const COS_LAT0 = Math.cos((LAT0 * Math.PI) / 180);
+const project = (lat, lon) => [(lon - LON0) * 111320 * COS_LAT0, -(lat - LAT0) * 110574];
+const SCALE = 100; // clipper 整數座標：公分
+const r1 = (v) => Math.round(v * 10) / 10;
+
+// ---- 道路分級 ---------------------------------------------------------------
+const DRIVABLE = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential',
+  'unclassified', 'living_street', 'service', 'motorway_link', 'trunk_link', 'primary_link',
+  'secondary_link', 'tertiary_link']);
+const WALK = new Set(['footway', 'path', 'cycleway', 'steps', 'pedestrian', 'track', 'bridleway']);
+const BASE_W = { motorway: 22, trunk: 15, primary: 17, secondary: 12.5, tertiary: 9, residential: 6,
+  unclassified: 6, living_street: 5, service: 4.2, pedestrian: 5, footway: 2.2, path: 1.8,
+  cycleway: 2.2, steps: 2.4, track: 3, bridleway: 2 };
+const SIDEWALK = { trunk: 3, primary: 4, secondary: 3.5, tertiary: 3, residential: 1.6,
+  unclassified: 1.6, living_street: 0, service: 0 };
+const baseClass = (hw) => hw.replace(/_link$/, '');
+const parseIntOrNull = (v) => { if (v == null) return null;
+  const n = parseInt(String(v).split(';')[0], 10); return Number.isFinite(n) && n > 0 ? n : null; };
+export function roadWidth(hw, lanes, oneway) {
+  const c = baseClass(hw);
+  if (lanes && DRIVABLE.has(hw)) {
+    const lane = ['primary', 'trunk', 'secondary', 'motorway'].includes(c) ? 3.3 : 3.0;
+    // 台灣幹道車道外側多半有機車道/路肩
+    const shoulder = ['primary', 'secondary', 'trunk'].includes(c) ? 2.4 : ['tertiary'].includes(c) ? 1.2 : 0.4;
+    return Math.min(40, lanes * lane + shoulder);
+  }
+  const w = BASE_W[c] ?? 4;
+  return hw.endsWith('_link') ? Math.min(w, 7) : (oneway && DRIVABLE.has(hw) ? w * 0.75 : w);
+}
+
+// ---- 地面分類 ---------------------------------------------------------------
+function groundKind(t) {
+  if (['park', 'garden', 'nature_reserve', 'golf_course', 'dog_park'].includes(t.leisure)) return 'grass';
+  if (['grass', 'meadow', 'village_green', 'recreation_ground', 'forest', 'farmland', 'orchard',
+    'allotments', 'cemetery'].includes(t.landuse)) return 'grass';
+  if (['scrub', 'wood', 'grassland'].includes(t.natural)) return 'grass';
+  if (t.amenity === 'parking' || t.landuse === 'garages') return 'parking';
+  if (t.place === 'square' || t['area:highway'] || (t.highway === 'pedestrian' && t.area === 'yes') ||
+    ['pitch', 'sports_centre', 'track', 'playground', 'stadium'].includes(t.leisure)) return 'plaza';
+  if (['school', 'university', 'college', 'kindergarten', 'hospital'].includes(t.amenity) ||
+    t.landuse === 'education') return 'campus';
+  if (['residential', 'commercial', 'retail', 'construction', 'railway', 'religious',
+    'industrial'].includes(t.landuse) || t.amenity === 'place_of_worship' ||
+    t.amenity === 'marketplace') return 'paving';
+  return null;
+}
+
+// ---- clipper 小工具 ----------------------------------------------------------
+const { Clipper, ClipperOffset, ClipType, PolyType, PolyFillType, JoinType, EndType, PolyTree } = ClipperLib;
+const toPath = (pts) => pts.map(([x, z]) => ({ X: Math.round(x * SCALE), Y: Math.round(z * SCALE) }));
+function offsetLines(lines, halfWidths) {
+  // 每條線用自己的半寬外擴，結果聯集
+  const all = [];
+  for (let i = 0; i < lines.length; i++) {
+    const co = new ClipperOffset(2, 0.25 * SCALE);
+    co.AddPath(toPath(lines[i]), JoinType.jtRound, EndType.etOpenRound);
+    const out = new ClipperLib.Paths();
+    co.Execute(out, halfWidths[i] * SCALE);
+    all.push(...out);
+  }
+  return union(all);
+}
+function union(paths) {
+  const c = new Clipper();
+  c.AddPaths(paths, PolyType.ptSubject, true);
+  const out = new ClipperLib.Paths();
+  c.Execute(ClipType.ctUnion, out, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
+  return out;
+}
+function boolOp(type, a, b) {
+  const c = new Clipper();
+  c.AddPaths(a, PolyType.ptSubject, true);
+  c.AddPaths(b, PolyType.ptClip, true);
+  const out = new ClipperLib.Paths();
+  c.Execute(type, out, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
+  return out;
+}
+// 轉成 [[outer, hole, hole...], ...]，ring = [x,z,x,z,...]（公尺，0.1 m）
+function toPolygons(paths) {
+  const c = new Clipper();
+  c.AddPaths(paths, PolyType.ptSubject, true);
+  const tree = new PolyTree();
+  c.Execute(ClipType.ctUnion, tree, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
+  const polys = [];
+  const ring = (path) => {
+    const cleaned = Clipper.CleanPolygon(path, 0.05 * SCALE);
+    const out = [];
+    for (const p of cleaned) out.push(r1(p.X / SCALE), r1(p.Y / SCALE));
+    return out;
+  };
+  const area = (path) => Math.abs(Clipper.Area(path)) / (SCALE * SCALE);
+  const walk = (node) => {
+    for (const ch of node.Childs()) {
+      if (!ch.IsHole()) {
+        if (area(ch.Contour()) >= 1.0) {
+          const poly = [ring(ch.Contour())];
+          for (const h of ch.Childs()) if (area(h.Contour()) >= 0.5) poly.push(ring(h.Contour()));
+          if (poly[0].length >= 6) polys.push(poly);
+        }
+        for (const h of ch.Childs()) walk(h); // 洞裡的島
+      }
+    }
+  };
+  walk(tree);
+  return polys;
+}
+const rect = (x0, z0, x1, z1) => [toPath([[x0, z0], [x1, z0], [x1, z1], [x0, z1]])];
+
+// ---- 主程式 -----------------------------------------------------------------
+async function main() {
+  const raw = JSON.parse(await readFile(RAW_PATH, 'utf8'));
+  const els = raw.elements ?? [];
+  const bb = raw.bbox;
+  const [minX, maxZ] = project(bb.south, bb.west);
+  const [maxX, minZ] = project(bb.north, bb.east);
+
+  // 1. 道路
+  const roads = [];
+  for (const el of els) {
+    const t = el.tags ?? {};
+    if (el.type !== 'way' || !t.highway || !Array.isArray(el.geometry)) continue;
+    const hw = t.highway;
+    if (!DRIVABLE.has(hw) && !WALK.has(hw)) continue;
+    if (t.area === 'yes') continue; // 面狀步道交給地面
+    if (t.tunnel && t.tunnel !== 'no') continue;
+    if (['corridor', 'indoor'].includes(t.footway) || t.indoor === 'yes' || t.level?.startsWith?.('-')) continue;
+    const pts = el.geometry.map((g) => project(g.lat, g.lon));
+    if (pts.length < 2) continue;
+    const lanes = parseIntOrNull(t.lanes);
+    const oneway = t.oneway === 'yes' || t.oneway === '1' || t.junction === 'roundabout';
+    const bridge = !!t.bridge && t.bridge !== 'no';
+    const layer = parseIntOrNull(t.layer) ?? (bridge ? 1 : 0);
+    const w = roadWidth(hw, lanes, oneway);
+    const sw = bridge ? 0 : (SIDEWALK[baseClass(hw)] ?? 0);
+    roads.push({ id: el.id, name: t.name ?? null, hw, lanes, w: r1(w), sw, oneway, bridge, layer,
+      drivable: DRIVABLE.has(hw), pts });
+  }
+
+  // 2. 路口：共用節點（同一座標）且屬於 ≥2 條車道路，或同一條路中段被另一條路接上
+  const key = (p) => `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)}`;
+  const nodeMap = new Map();
+  roads.forEach((r, ri) => {
+    if (!r.drivable) return;
+    r.pts.forEach((p, vi) => {
+      const k = key(p);
+      if (!nodeMap.has(k)) nodeMap.set(k, { x: p[0], z: p[1], a: [] });
+      nodeMap.get(k).a.push([ri, vi]);
+    });
+  });
+  const nodes = [...nodeMap.values()].filter((n) => new Set(n.a.map((a) => a[0])).size >= 2);
+
+  // 3. 高架橋頂點高度：端點接到地面道路 = 0，其餘 = layer × 6.5 m，沿線依距離內插
+  const elevated = new Map(); // key -> height
+  for (const r of roads) if (r.bridge) for (const p of r.pts.slice(1, -1)) elevated.set(key(p), r.layer * 6.5);
+  const groundKeys = new Set();
+  for (const r of roads) if (!r.bridge && r.drivable) for (const p of r.pts) groundKeys.add(key(p));
+  for (let pass = 0; pass < 3; pass++) for (const r of roads) {
+    if (!r.bridge) continue;
+    const H = r.layer * 6.5;
+    const endH = (p) => groundKeys.has(key(p)) && !elevated.has(key(p)) ? 0 : (elevated.get(key(p)) ?? H);
+    const h0 = endH(r.pts[0]), h1 = endH(r.pts[r.pts.length - 1]);
+    const cum = [0];
+    for (let i = 1; i < r.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]));
+    const L = cum[cum.length - 1] || 1;
+    // 匝道：一端 0 一端高 → 線性坡；兩端都高 → 全段 H（端點用相鄰高度）
+    r.h = r.pts.map((p, i) => {
+      if (h0 === 0 && h1 === 0) return Math.min(H, Math.min(cum[i], L - cum[i]) * 0.12);
+      return r1(h0 + (h1 - h0) * (cum[i] / L));
+    });
+    if (h0 > 0) elevated.set(key(r.pts[0]), h0);
+    if (h1 > 0) elevated.set(key(r.pts[r.pts.length - 1]), h1);
+  }
+
+  // 4. 鋪面聯集
+  const groundRoads = roads.filter((r) => !r.bridge);
+  const drv = groundRoads.filter((r) => r.drivable);
+  const carriage = offsetLines(drv.map((r) => r.pts), drv.map((r) => r.w / 2));
+  const withWalk = drv.filter((r) => r.sw > 0);
+  const walkOuter = offsetLines(withWalk.map((r) => r.pts), withWalk.map((r) => r.w / 2 + r.sw));
+  const sidewalk = boolOp(ClipType.ctDifference, walkOuter, carriage);
+  const walkers = groundRoads.filter((r) => !r.drivable);
+  const pathAll = offsetLines(walkers.map((r) => r.pts), walkers.map((r) => r.w / 2));
+  const path = boolOp(ClipType.ctDifference, pathAll, union([...carriage, ...sidewalk]));
+
+  const groundPaths = { grass: [], campus: [], parking: [], plaza: [], paving: [] };
+  for (const el of els) {
+    const t = el.tags ?? {};
+    if (t.building) continue;
+    const kind = groundKind(t);
+    if (!kind) continue;
+    const rings = [];
+    if (el.type === 'way' && Array.isArray(el.geometry)) {
+      const pts = el.geometry.map((g) => project(g.lat, g.lon));
+      const closed = pts.length > 3 && pts[0][0] === pts.at(-1)[0] && pts[0][1] === pts.at(-1)[1];
+      if (closed) rings.push({ role: 'outer', pts });
+    } else if (el.type === 'relation' && Array.isArray(el.members)) {
+      // multipolygon：把同角色的片段接成環
+      const segs = { outer: [], inner: [] };
+      for (const m of el.members) if (Array.isArray(m.geometry) && m.geometry.length > 1)
+        (m.role === 'inner' ? segs.inner : segs.outer).push(m.geometry.map((g) => project(g.lat, g.lon)));
+      for (const role of ['outer', 'inner']) for (const ring of joinRings(segs[role])) rings.push({ role, pts: ring });
+    }
+    if (!rings.length) continue;
+    const outer = rings.filter((r) => r.role === 'outer').map((r) => toPath(r.pts));
+    const inner = rings.filter((r) => r.role === 'inner').map((r) => toPath(r.pts));
+    const shape = inner.length ? boolOp(ClipType.ctDifference, outer, inner) : outer;
+    groundPaths[kind].push(...shape);
+  }
+  const ground = {};
+  for (const k of Object.keys(groundPaths)) ground[k] = groundPaths[k].length ? union(groundPaths[k]) : [];
+
+  // 5. 依 chunk 裁切輸出
+  await mkdir(SURF_DIR, { recursive: true });
+  for (const f of await readdir(SURF_DIR)) if (/^s_-?\d+_-?\d+\.json$/.test(f)) await unlink(join(SURF_DIR, f));
+  const layers = { carriage, sidewalk, path, ...ground };
+  const chunkFiles = [];
+  const totals = {};
+  for (let cx = Math.floor(minX / CHUNK); cx <= Math.floor(maxX / CHUNK); cx++) {
+    for (let cz = Math.floor(minZ / CHUNK); cz <= Math.floor(maxZ / CHUNK); cz++) {
+      const clipRect = rect(cx * CHUNK, cz * CHUNK, (cx + 1) * CHUNK, (cz + 1) * CHUNK);
+      const out = { cx, cz };
+      let any = false;
+      for (const [name, paths] of Object.entries(layers)) {
+        if (!paths.length) continue;
+        const polys = toPolygons(boolOp(ClipType.ctIntersection, paths, clipRect));
+        if (polys.length) { out[name] = polys; any = true; totals[name] = (totals[name] ?? 0) + polys.length; }
+      }
+      if (!any) continue;
+      const file = `s_${cx}_${cz}.json`;
+      await writeFile(join(SURF_DIR, file), JSON.stringify(out));
+      chunkFiles.push({ cx, cz, file });
+    }
+  }
+
+  const net = {
+    attribution: '© OpenStreetMap contributors',
+    license: 'ODbL 1.0 — https://www.openstreetmap.org/copyright',
+    generatedAt: new Date().toISOString(),
+    sourceFetchedAt: raw.fetchedAt ?? null,
+    note: '由 tools/build-streets.mjs 產生。w=車道寬、sw=單側人行道寬（公尺）；h=高架橋頂點高度。',
+    chunkSize: CHUNK,
+    surfaces: chunkFiles,
+    roads: roads.map((r) => {
+      const o = { id: r.id, name: r.name, hw: r.hw, w: r.w, sw: r.sw,
+        p: r.pts.flatMap(([x, z]) => [r1(x), r1(z)]) };
+      if (r.lanes) o.lanes = r.lanes;
+      if (r.oneway) o.oneway = 1;
+      if (r.bridge) { o.bridge = 1; o.layer = r.layer; o.h = r.h; }
+      return o;
+    }),
+    nodes: nodes.map((n) => ({ x: r1(n.x), z: r1(n.z), a: n.a })),
+  };
+  await writeFile(OUT_NET, JSON.stringify(net));
+  console.log(`[build-streets] 道路 ${roads.length}（車道路 ${roads.filter((r) => r.drivable).length}、高架 ${roads.filter((r) => r.bridge).length}）、路口 ${nodes.length}`);
+  console.log(`[build-streets] 鋪面 chunk ${chunkFiles.length}；多邊形數`, totals);
+}
+
+// 把 multipolygon 的線段首尾相接成封閉環
+function joinRings(segs) {
+  const rings = [];
+  const pool = segs.map((s) => s.slice());
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01;
+  while (pool.length) {
+    let cur = pool.shift();
+    let guard = 0;
+    while (!same(cur[0], cur.at(-1)) && guard++ < 500) {
+      const i = pool.findIndex((s) => same(s[0], cur.at(-1)) || same(s.at(-1), cur.at(-1)));
+      if (i < 0) break;
+      const s = pool.splice(i, 1)[0];
+      cur = cur.concat(same(s[0], cur.at(-1)) ? s.slice(1) : s.reverse().slice(1));
+    }
+    if (cur.length > 3 && same(cur[0], cur.at(-1))) rings.push(cur);
+  }
+  return rings;
+}
+
+main().catch((e) => { console.error(e); process.exitCode = 1; });

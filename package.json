@@ -7,6 +7,7 @@
     "@gltf-transform/core": "^4.5.1",
     "@gltf-transform/extensions": "^4.5.1",
     "@gltf-transform/functions": "^4.5.1",
+    "clipper-lib": "^6.4.2",
     "draco3dgltf": "^1.5.9",
     "vite": "^6.0.0"
   },
@@ -23,7 +24,9 @@
     "test-physics": "node tools/test-physics.mjs",
     "test": "node tools/acceptance.mjs",
     "test-merge": "node tools/test-merge.mjs",
-    "screenshots": "node tools/screenshots.mjs"
+    "screenshots": "node tools/screenshots.mjs",
+    "build-streets": "node tools/build-streets.mjs",
+    "smoke": "node tools/smoke-city.mjs"
   },
   "type": "module",
   "version": "0.1.0",

@@ -5,7 +5,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { sampleTimecycle } from './timecycle.js';
-import { buildBase, CityStreamer, MAIN_ROADS, distToMainRoad } from './city.js';
+import { buildBase, CityStreamer } from './city.js';
+import { loadNetwork, getNetwork, pointAt, curbSpots, sidewalkLines } from './streets.js';
 import { buildCharacter, NPC_STYLES, HERO_STYLE } from './character.js';
 import { fmtKm, landmarkLine, wantedStyle, tutorialShouldFade, moneyLine } from './hud.js';
 import { waterDepthAt, surfaceTypeAt } from './water.js';
@@ -40,7 +41,7 @@ $('app').appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xd6e6ee, 150, 1000);
-const camera = new THREE.PerspectiveCamera(62, innerWidth/innerHeight, 0.1, 3000);
+const camera = new THREE.PerspectiveCamera(62, innerWidth/innerHeight, 0.25, 3000);
 camera.position.set(14, 7, -18);
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1600, 24, 14),
   new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite:false, fog:false,
@@ -130,20 +131,22 @@ function addColliderBox(c){
   const collider=world.createCollider(RAPIER.ColliderDesc.cuboid(c.hx,c.h/2,c.hz).setFriction(0.9),body);
   return {body,collider};
 }
+function addColliderTrimesh(c){
+  const body=world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  const collider=world.createCollider(RAPIER.ColliderDesc.trimesh(c.trimesh.vertices,c.trimesh.indices).setFriction(0.9),body);
+  return {body,collider};
+}
 function setChunkColliders(key,list){
   const old=chunkColliders.get(key);
   if(old){ for(const e of old){ world.removeCollider(e.collider,false);
     world.removeRigidBody(e.body); } chunkColliders.delete(key); }
-  if(list&&list.length) chunkColliders.set(key,list.map(addColliderBox));
+  if(list&&list.length) chunkColliders.set(key,list.map(c=>c.trimesh?addColliderTrimesh(c):addColliderBox(c)));
 }
-function spawnParked(){
-  const defs=[
-    ['scooter',0x2a6ab8,-9,14.5,0.1],['scooter',0xc23a2a,-6.5,14.5,-0.05],
-    ['taxi',0xf2c618,16,-11,Math.PI/2],['sports',0x2456c8,-24,-11,Math.PI/2],
-    ['police',0x22262e,58,-11,Math.PI/2],['van',0xd8d8d8,-58,11,-Math.PI/2],
-    ['bus',0x3a7d9a,120,-11,Math.PI/2],['sedan',0x5a7a4a,86,11,-Math.PI/2],
-  ];
-  for(const [type,color,x,z,ry] of defs){
+function spawnParked(spots){
+  const types=[['scooter',0x2a6ab8],['taxi',0xf2c618],['scooter',0xc23a2a],['sports',0x2456c8],
+    ['police',0x22262e],['van',0xd8d8d8],['bus',0x3a7d9a],['sedan',0x5a7a4a]];
+  for(let i=0;i<types.length&&i<spots.length;i++){
+    const [type,color]=types[i], {x,z,ry}=spots[i];
     const v = type==='scooter' ? buildScooter({color}) : buildParkedCar({type,color});
     v.group.position.set(x,0.02,z); v.group.rotation.y=ry; scene.add(v.group);
     const body=world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x,0.8,z)
@@ -153,22 +156,29 @@ function spawnParked(){
   }
 }
 function spawnNPCs(){
-  const lanes=[19.5,-19.5,149.5,-149.5];
-  for(let i=0;i<14;i++){
+  const lines=sidewalkLines(0,10,260);
+  for(let i=0;i<14&&lines.length;i++){
     const c=buildCharacter(NPC_STYLES[i%NPC_STYLES.length]);
-    const lane=lanes[i%lanes.length];
-    c.group.position.set(-240+i*36,0,lane);
+    const line=lines[(i*5)%lines.length];
+    const s=(i*37)%Math.max(1,line.len);
     scene.add(c.group);
-    npcs.push({c,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,lane,
-      crossT:8+Math.random()*20,crossing:0});
+    const n={c,line,s,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,flee:0};
+    placeNPC(n); npcs.push(n);
   }
+}
+function placeNPC(n){
+  const p=pointAt(n.line.road.pts,n.line.cum,n.s);
+  const x=p.x-p.dz*n.line.off, z=p.z+p.dx*n.line.off;
+  n.c.group.position.set(x,0.15,z);
+  n.c.group.rotation.y=Math.atan2(p.dx*n.dir,p.dz*n.dir);
 }
 function buildDebug(){
   debugGroup=new THREE.Group(); debugGroup.visible=false;
   const line=(pts,color)=>{ const g=new THREE.BufferGeometry().setFromPoints(pts);
     return new THREE.Line(g,new THREE.LineBasicMaterial({color})); };
-  for(const r of MAIN_ROADS)
-    debugGroup.add(line([new THREE.Vector3(r.x1,0.4,r.z1),new THREE.Vector3(r.x2,0.4,r.z2)],0xffdd22));
+  const net=getNetwork();
+  if(net) for(const r of net.roads) if(r.drivable)
+    debugGroup.add(line(r.pts.map(p=>new THREE.Vector3(p[0],(r.bridge?(r.h?r.h[0]:6):0)+0.4,p[1])),r.main?0xffdd22:0x888888));
   for(let cx=-768;cx<=768;cx+=256){
     debugGroup.add(line([new THREE.Vector3(cx,0.3,-768),new THREE.Vector3(cx,0.3,768)],0x33ccff));
     debugGroup.add(line([new THREE.Vector3(-768,0.3,cx),new THREE.Vector3(768,0.3,cx)],0x33ccff));
@@ -248,8 +258,10 @@ function updateHUD(){
   $('weapon').textContent='武器：'+state.weapons[state.weapon]+'（1/2/3 切換）';
 }
 function nearestRoad(x,z){
-  const {dist,road}=distToMainRoad(x,z);
-  return {road,dist};
+  const net=getNetwork();
+  if(!net) return {road:null,dist:1e9};
+  const n=net.nearest(x,z,r=>r.name&&r.drivable&&!r.bridge,400);
+  return {road:n.road,dist:n.dist};
 }
 function updateLandmarks(x,z){
   const lat=ORIGIN.lat - z/110574, lon=ORIGIN.lon + x/(111320*Math.cos(ORIGIN.lat*Math.PI/180));
@@ -258,23 +270,50 @@ function updateLandmarks(x,z){
     return landmarkLine(name,km);
   }).join('<br>');
   const nr=nearestRoad(x,z);
-  $('location').textContent = nr.dist<=nr.road.w/2
-    ? '台北市大安區 '+nr.road.name
-    : '台北市大安區（非道路）・最近 '+nr.road.name+' '+Math.round(nr.dist)+' m';
+  $('location').textContent = !nr.road ? '台北市大安區'
+    : nr.dist<=nr.road.w/2 ? '台北市大安區 '+nr.road.name
+    : '台北市大安區・最近 '+nr.road.name+' '+Math.round(nr.dist)+' m';
+}
+// Minimap: the whole OSM street network is drawn once into an offscreen
+// canvas (MM_PX px per metre); each frame only blits it rotated.
+const MM_PX=0.75;
+let minimapCanvas=null, minimapOrigin=null;
+function buildMinimap(){
+  const net=getNetwork(); if(!net) return;
+  const b=net.bounds, pad=60;
+  const minX=b.minX-pad, minZ=b.minZ-pad;
+  const W=Math.ceil((b.maxX-minX+pad)*MM_PX), H=Math.ceil((b.maxZ-minZ+pad)*MM_PX);
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  const g=cv.getContext('2d');
+  g.fillStyle='#3a3d40'; g.fillRect(0,0,W,H);
+  g.lineCap='round'; g.lineJoin='round';
+  const order=r=>r.bridge?3:r.main?2:r.drivable?1:0;
+  const roads=[...net.roads].sort((a,b)=>order(a)-order(b));
+  const stroke=(r,width,color)=>{
+    g.strokeStyle=color; g.lineWidth=width; g.beginPath();
+    r.pts.forEach((p,i)=>{ const X=(p[0]-minX)*MM_PX, Y=(p[1]-minZ)*MM_PX; i?g.lineTo(X,Y):g.moveTo(X,Y); });
+    g.stroke();
+  };
+  for(const r of roads){
+    if(!r.drivable){ stroke(r,Math.max(1,1.6*MM_PX),'#5c6064'); continue; }
+    const w=Math.max(1.5,(r.w+2*r.sw)*MM_PX);
+    stroke(r,w+1.5,'#22262a');
+    stroke(r,w,r.bridge?'#8d8a7a':r.main?'#e2e0d8':'#a9adb0');
+  }
+  minimapCanvas=cv; minimapOrigin={minX,minZ};
 }
 function drawMinimap(x,z,yaw){
   const cv=$('minimap'), g=cv.getContext('2d'), S=cv.width, scale=S/900;
   g.clearRect(0,0,S,S);
   g.save(); g.translate(S/2,S/2); g.rotate(yaw);
-  g.fillStyle='#2c3a2c'; g.fillRect(-S,-S,S*2,S*2);
-  g.strokeStyle='#c8c8c8'; g.lineCap='round';
-  for(const r of MAIN_ROADS){
-    g.lineWidth=Math.max(3,r.w*scale);
-    g.beginPath(); g.moveTo((r.x1-x)*scale,(r.z1-z)*scale);
-    g.lineTo((r.x2-x)*scale,(r.z2-z)*scale); g.stroke();
+  g.fillStyle='#2b2e31'; g.fillRect(-S,-S,S*2,S*2);
+  if(minimapCanvas){
+    const k=scale/MM_PX;
+    g.drawImage(minimapCanvas,(minimapOrigin.minX-x)*scale,(minimapOrigin.minZ-z)*scale,
+      minimapCanvas.width*k,minimapCanvas.height*k);
   }
   g.fillStyle='#ffd83d';
-  g.beginPath(); g.arc((0-x)*scale,(26-z)*scale,6,0,7); g.fill();
+  g.beginPath(); g.arc((0-x)*scale,(1.5-z)*scale,6,0,7); g.fill();
   g.restore();
   g.fillStyle='#fff'; g.strokeStyle='#000';
   g.beginPath(); g.moveTo(S/2,S/2-13); g.lineTo(S/2-8,S/2+10); g.lineTo(S/2+8,S/2+10);
@@ -327,6 +366,8 @@ function updateOccluderFade(target){
 }
 async function init(){
   await RAPIER.init();
+  try{ await loadNetwork(); }catch(e){ console.warn('street network unavailable:',e); }
+  buildMinimap();
   const base=buildBase(scene);
   lampHeads=base.lampHeads; trafficLights=base.trafficLights; lampGlow=base.lampGlow;
   world=new RAPIER.World({x:0,y:-9.81,z:0});
@@ -337,11 +378,13 @@ async function init(){
   streamer=new CityStreamer(scene,{onColliders:setChunkColliders});
   try{ await streamer.loadIndex(); }
   catch(e){ console.warn('OSM chunk index unavailable:',e); }
-  await streamer.update(0,12);
+  // spawn on the north sidewalk of 忠孝東路三段, east of the NTUT gate
+  const SPAWN={x:7,z:7};
+  await streamer.update(SPAWN.x,SPAWN.z);
   hero=buildCharacter(HERO_STYLE);
-  hero.group.position.set(0,0,12); scene.add(hero.group);
+  hero.group.position.set(SPAWN.x,0.15,SPAWN.z); scene.add(hero.group);
   state.startPos=hero.group.position.clone();
-  playerBody=world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0,0.95,12));
+  playerBody=world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(SPAWN.x,1.1,SPAWN.z));
   playerCollider=world.createCollider(RAPIER.ColliderDesc.capsule(0.55,0.34).setFriction(0.6),playerBody);
   charController=world.createCharacterController(0.02);
   charController.setSlideEnabled(true);
@@ -352,7 +395,7 @@ async function init(){
   carVisual=buildCar({type:'sedan',color:0x8a1f2d});
   scene.add(carVisual.group);
   carBody=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-    .setTranslation(7,1.0,-9).setRotation({x:0,y:Math.sin(Math.PI/4),z:0,w:Math.cos(Math.PI/4)})
+    .setTranslation(14,1.0,11.8).setRotation({x:0,y:Math.sin(-1.733/2),z:0,w:Math.cos(-1.733/2)})
     .setLinearDamping(0.08).setAngularDamping(0.55).setCanSleep(false));
   world.createCollider(RAPIER.ColliderDesc.cuboid(0.88,0.42,2.25).setDensity(180).setFriction(0.55),carBody);
   carController=world.createVehicleController(carBody);
@@ -371,7 +414,7 @@ async function init(){
   scooterVisual=buildScooter({color:0xc23a2a,sport:true});
   scene.add(scooterVisual.group);
   scooterBody=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-    .setTranslation(-4.5,0.75,13.5).setLinearDamping(0.12).setAngularDamping(0.7)
+    .setTranslation(11,0.9,7.4).setLinearDamping(0.12).setAngularDamping(0.7)
     .setCanSleep(false).lockRotations(false,true,false));
   world.createCollider(RAPIER.ColliderDesc.cuboid(0.3,0.42,0.95).setDensity(90).setFriction(0.55),scooterBody);
   scooterController=world.createVehicleController(scooterBody);
@@ -384,11 +427,14 @@ async function init(){
     scooterController.setWheelMaxSuspensionTravel(i,0.24);
     scooterController.setWheelFrictionSlip(i,2.8);
   }
-  spawnParked(); spawnNPCs(); buildDebug(); setupPost();
+  const spots=curbSpots(SPAWN.x,SPAWN.z,220,16).filter(p=>Math.hypot(p.x-14,p.z-11.8)>9);
+  const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=16) break; }
+  spawnParked(pick.slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
   for(const v of parked) registerOccluder(v.group);
   for(const n of npcs) registerOccluder(n.c.group);
-  traffic=new Traffic(scene,14);
-  window.__assetsReady=loadKenneyCars(scene).then(n=>{ state.kenneyCars=n; });
+  traffic=new Traffic(scene,14,SPAWN);
+  trafficLights=traffic.lights;
+  window.__assetsReady=loadKenneyCars(scene,pick.slice(8,16)).then(n=>{ state.kenneyCars=n; });
   $('postfx').addEventListener('change',e=>state.postfx=e.target.checked);
   $('timeSlider').addEventListener('input',e=>state.hour=parseFloat(e.target.value));
   $('closeSettings').addEventListener('click',()=>$('settings').style.display='none');
@@ -416,12 +462,13 @@ async function init(){
 // Used by tools/screenshots.mjs: places camera + player car at a fixed spot,
 // waits for every chunk/asset to finish loading, renders exactly ONE frame
 // and never starts the game loop, then sets window.__shotReady.
+// Positions come from OSM (network.json): car = a lane of the real road.
 const SHOTS={
-  'ntut-gate':          {cam:[12,6,32],      look:[0,3,0],        car:[6,22,-Math.PI/2]},
-  'zhongxiao-xinsheng': {cam:[-200,9,12],    look:[-250,1,-17],   car:[-215,-4,Math.PI/2]},
-  'xinsheng-viaduct':   {cam:[-482,2.4,-428],look:[-455,8,-490],  car:[-470,-440,Math.PI]},
-  'huashan':            {cam:[-535,7,-185],  look:[-595,3,-225],  car:[-545,-178,Math.PI*0.6]},
-  'bade':               {cam:[-118,6,-268],  look:[-20,2,-352],   car:[-95,-293,Math.PI*0.78]},
+  'ntut-gate':          {cam:[26,5,22],      look:[0,3,1.5],      car:[14,12.8,-1.724]},
+  'zhongxiao-xinsheng': {cam:[-200,9,12],    look:[-250,1,-17],   car:[-225.4,-5.5,1.397]},
+  'xinsheng-viaduct':   {cam:[-485,2.2,-250],look:[-515,9,-330],  car:[-490.5,-277.4,2.875]},
+  'huashan':            {cam:[-548,7,-158],  look:[-620,3,-240],  car:[-568.9,-161.5,-1.318]},
+  'bade':               {cam:[-130,6,-290],  look:[-20,2,-360],   car:[-100,-319,2.053]},
 };
 const waitMs=ms=>new Promise(r=>setTimeout(r,ms));
 async function renderShot(name){
@@ -568,20 +615,16 @@ function loop(now){
   if(streamer&&streamT>0.45){ streamT=0; streamer.update(focus.x,focus.z); }
   // NPC pedestrians (sidewalks, occasional crossing, flee from fast car)
   for(const n of npcs){
-    n.crossT-=dt;
-    if(n.crossT<0){ n.crossing=n.crossing?0:(n.lane>0?-1:1); n.crossT=10+Math.random()*18; }
-    let vx=n.dir*n.speed, vz=0;
-    if(n.crossing){ vz=n.crossing*n.speed*0.9; vx*=0.25;
-      if(Math.abs(n.c.group.position.z)>Math.abs(n.lane)+2) n.crossing=0; }
-    else n.c.group.position.z+=(n.lane-n.c.group.position.z)*Math.min(1,dt*1.5);
+    let sp=n.speed;
     const dx=n.c.group.position.x-carVisual.group.position.x;
     const dz=n.c.group.position.z-carVisual.group.position.z;
-    if(state.inVehicle&&speed>7&&dx*dx+dz*dz<64){ vx+=Math.sign(dx||1)*3.2; vz+=Math.sign(dz||1)*2.4; }
-    n.c.group.position.x+=vx*dt; n.c.group.position.z+=vz*dt;
-    if(n.c.group.position.x>280) n.dir=-1;
-    if(n.c.group.position.x<-280) n.dir=1;
-    n.c.group.rotation.y=Math.atan2(vx,vz||0.0001);
-    n.c.animate(dt,Math.hypot(vx,vz),true);
+    if(state.inVehicle&&speed>7&&dx*dx+dz*dz<64){ n.flee=1.2; }
+    if(n.flee>0){ n.flee-=dt; sp*=2.6; }
+    n.s+=n.dir*sp*dt;
+    if(n.s>n.line.len-2){ n.s=n.line.len-2; n.dir=-1; }
+    if(n.s<2){ n.s=2; n.dir=1; }
+    placeNPC(n);
+    n.c.animate(dt,sp,true);
   }
   if(traffic){ traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
   // spring-arm camera with Rapier raycast

@@ -10,7 +10,8 @@
  *   - building 輪廓（building:levels / height / building:height / name）
  *   - highway 道路（lanes / bridge / tunnel / layer / name）
  *   - waterway、natural=water 水域
- *   - leisure=park、landuse=grass 等綠地
+ *   - 地面：全部 landuse、leisure（公園/綠地/運動場⋯）、amenity=parking、
+ *     學校/醫院範圍、area:highway、place=square（給遊戲鋪草地或鋪面用）
  *   - POI：shop=convenience、amenity=school/university、
  *          railway=subway_entrance/station、public_transport
  *
@@ -60,10 +61,15 @@ const QUERY = `
   relation["waterway"](${BBOX_STR});
   way["natural"="water"](${BBOX_STR});
   relation["natural"="water"](${BBOX_STR});
-  way["leisure"="park"](${BBOX_STR});
-  relation["leisure"="park"](${BBOX_STR});
-  way["landuse"~"^(grass|meadow|recreation_ground|village_green)$"](${BBOX_STR});
-  relation["landuse"~"^(grass|meadow|recreation_ground|village_green)$"](${BBOX_STR});
+  way["leisure"](${BBOX_STR});
+  relation["leisure"](${BBOX_STR});
+  way["landuse"](${BBOX_STR});
+  relation["landuse"](${BBOX_STR});
+  way["amenity"~"^(parking|school|university|college|kindergarten|hospital|place_of_worship)$"](${BBOX_STR});
+  relation["amenity"~"^(parking|school|university|college|kindergarten|hospital)$"](${BBOX_STR});
+  way["area:highway"](${BBOX_STR});
+  way["place"="square"](${BBOX_STR});
+  relation["place"="square"](${BBOX_STR});
   node["shop"="convenience"](${BBOX_STR});
   way["shop"="convenience"](${BBOX_STR});
   node["amenity"~"^(school|university)$"](${BBOX_STR});

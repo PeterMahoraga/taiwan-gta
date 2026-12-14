@@ -12,6 +12,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { encodeChunk, decodeChunk } from '../src/chunkbin.js';
 import { classifyBuilding, distToMainRoad } from '../src/city.js';
 import { Traffic } from '../src/traffic.js';
+import { StreetNetwork, setNetwork } from '../src/streets.js';
 import { VehicleDamage } from '../src/damage.js';
 import { buildCar, vehicleInventory, VEHICLE_TYPES } from '../src/vehicle.js';
 import { buildCharacter, NPC_STYLES, HERO_STYLE, ANIM_STATES } from '../src/character.js';
@@ -19,6 +20,9 @@ import { fmtKm, landmarkLine, wantedStyle, tutorialShouldFade, PROTAGONIST_LINES
 import { waterDepthAt, pointInPolygon } from '../src/water.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// OSM street network (main roads, traffic graph) as the game loads it
+const network = new StreetNetwork(JSON.parse(readFileSync(join(root, 'public/data/network.json'), 'utf8')));
+setNetwork(network);
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
@@ -104,8 +108,8 @@ check('real chunk files decode', chunkFilesOk === index.chunks.length && allBuil
     if (waterDepthAt(x, z, 0, waterBodies) > 0) landWet++;
   }
   check('water: 500 land points depth 0 (no flood)', landWet === 0, `${landWet} wet`);
-  check('water: NTUT spawn depth 0', waterDepthAt(0, 12, 0, waterBodies) === 0 &&
-    waterDepthAt(7, -9, 0, waterBodies) === 0);
+  check('water: NTUT spawn depth 0', waterDepthAt(7, 7, 0, waterBodies) === 0 &&
+    waterDepthAt(14, 12.8, 0, waterBodies) === 0);
   const poly = waterBodies.find(b => b.polygon && b.polygon.length >= 3);
   if (poly) {
     const cx = poly.polygon.reduce((a, p) => a + p[0], 0) / poly.polygon.length;
@@ -252,17 +256,23 @@ await RAPIER.init();
 
 // 12. draw-call estimate model at spawn (high quality radii 430/760/1250)
 {
-  let near = 0, mid = 0, far = 0;
+  let near = 0, mid = 0, far = 0, props = 0;
   for (const c of index.chunks) {
     const cx = (c.bounds.minX + c.bounds.maxX) / 2, cz = (c.bounds.minZ + c.bounds.maxZ) / 2;
-    const d = Math.hypot(cx - 0, cz - 12);
-    if (d < 430) near++; else if (d < 760) mid++; else if (d < 1250) far++;
+    const d = Math.hypot(cx - 7, cz - 7);
+    if (d < 430) { near++; if (d < 320) props++; } else if (d < 760) mid++; else if (d < 1250) far++;
   }
-  // per chunk meshes: near facade(2 groups)+detail+arcade+sign+road+green+water<=8,
-  // mid facade+road+green+water<=5, far impostor 1. Plus base/props/traffic/NPC/vehicles ~120.
-  const estimate = near * 8 + mid * 5 + far * 1 + 120;
+  // per chunk meshes (src/city.js buildChunk):
+  //  near: facade+roof(2 groups) + detail + arcade + sign + OSM ground
+  //        (asphalt, paving, grass, raised sidewalk = 4) + water = 10,
+  //        +4 street-prop calls (poles/trunks/bins, leaves, lamp heads, glow)
+  //        for chunks within the props radius;
+  //  mid:  facade+roof(2) + one vertex-colour ground mesh + water = 4;
+  //  far:  impostor boxes = 1.
+  // Plus base plane/gate/bridges/traffic/signals/NPC/vehicles ~120.
+  const estimate = near * 10 + props * 4 + mid * 4 + far * 1 + 120;
   check('draw-call estimate model <400 (spawn, high)', estimate < 400,
-    `near ${near} mid ${mid} far ${far} -> ~${estimate} (model; F3 on Windows confirms)`);
+    `near ${near} (props ${props}) mid ${mid} far ${far} -> ~${estimate} (model; F3 on Windows confirms)`);
 }
 
 // 13. camera spring-arm / occluder fade source model

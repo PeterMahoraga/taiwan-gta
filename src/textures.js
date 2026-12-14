@@ -127,6 +127,15 @@ export function roadTexture(){ return canvasTex(256,256,(g,w,h)=>{
   g.fillStyle='rgba(255,255,255,0.85)'; g.fillRect(6,0,5,h); g.fillRect(w-11,0,5,h);
   g.fillStyle='rgba(255,210,80,0.9)'; for(let y=8;y<h;y+=64) g.fillRect(w/2-3,y,6,34);
 });}
+// Plain city concrete (base ground wherever OSM has no surface data).
+export function concreteTexture(){ return canvasTex(256,256,(g,w,h)=>{
+  g.fillStyle='#8f8c86'; g.fillRect(0,0,w,h);
+  for(let i=0;i<2600;i++){ const v=110+rnd()*50|0;
+    g.fillStyle=`rgba(${v},${v-2},${v-6},0.35)`; g.fillRect(rnd()*w,rnd()*h,1+rnd()*2,1+rnd()*2); }
+  grime(g,w,h,60,0.08);
+  g.strokeStyle='rgba(60,58,54,0.45)'; g.lineWidth=2;
+  g.beginPath(); g.moveTo(0,1); g.lineTo(w,1); g.moveTo(1,0); g.lineTo(1,h); g.stroke();
+}); }
 export function sidewalkTexture(){ return canvasTex(256,256,(g,w,h)=>{
   srand(66); g.fillStyle='#a8a49b'; g.fillRect(0,0,w,h); grime(g,w,h,300,0.16);
   g.strokeStyle='rgba(0,0,0,0.3)'; for(let i=0;i<=4;i++){ g.beginPath();g.moveTo(i*64,0);g.lineTo(i*64,h);g.stroke();
