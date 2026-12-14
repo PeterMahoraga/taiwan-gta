@@ -1,101 +1,79 @@
-# 里程碑狀態（誠實版）
+# 狀態（只寫畫面上實際看到的）
 
-更新：2026-12-13（第二輪補齊）
+更新：2026-12-14
 
-## M1 — 完成
-- Vite + Three.js，`npm run dev` 本機伺服器（不要用 file://）
-- Rapier WASM：角色 KinematicCharacterController（坡度 45°、台階 0.4 m）、
-  DynamicRayCastVehicleController 四輪射線懸吊
-  （headless 測試 `tools/test-physics.mjs`：四輪接地、5 秒油門 24 m/s、角色被牆擋住 PASS）
-- SA 式 timecycle（24 小時每 2 小時一組插值）、距離霧、黃昏偏橘、夜晚偏藍
-- HUD：金錢、通緝星、武器切換、地標距離、教學橫幅、小地圖、位置欄、F3 除錯
-- 舊玩法移植：金錢、通緝、武器、地標距離、WORLD_SCALE=1/20、HUD
+## 畫面上實際看到的
 
-## M2 — 北科大周邊約 1 km × 1 km（本輪補齊）
-- OSM 真實資料：建築 3,080、道路 2,308、POI 327，72 個 256 m chunk
-- **二進位 chunk（TGC1，`src/chunkbin.js`）**：取代 JSON，chunk 總量 1.9 MB → 0.65 MB；
-  名稱另存 `public/data/names.json`
-- **串流 LOD**：依玩家位置載入/卸載 chunk（不再只載最近 900 棟）；
-  近（<430 m）完整細節＋碰撞體、中（<760 m）立面＋屋頂、
-  遠（<1250 m）合併 impostor 方塊；半徑隨畫質設定縮放
-- **建築模型庫 20 種 × 4 貼圖變化**：單一 texture atlas（2048×2560）＋夜窗 emissive atlas，
-  全部建築共用一個材質；依 OSM 類型/樓層/臨街面選型。
-  實測分類覆蓋：20/20 種都被選用（最少停車塔 4 棟、捷運設施 5 棟），
-  4 種變化 745/770/752/813 棟均衡
-- **台灣騎樓**：臨街（距幹道 <46 m）低樓層騎樓型建築自動生成柱＋二樓樓板＋樑
-  （同一合併結構），候選 974 棟（近 LOD 實際生成）；鐵窗/冷氣/雨遮在貼圖＋
-  3D 冷氣室外機與雨遮、水塔、女兒牆、頂樓加蓋、直立招牌（12 種招牌 atlas）
-- 貼圖髒污/水漬/冷氣滴水痕由程序化 canvas 產生（256px tile）
-- OSM 疊圖誤差量測：`tools/verify-osm.mjs` + `docs/OSM-VERIFICATION.md`；
-  管線誤差 cm 級，投影尺度誤差 1 km 處 x 0.60 m / z 1.80 m；
-  忠孝新生站與公開座標差約 10 m（站體尺度內）。**未做 Google 衛星圖疊圖**
-  （環境無瀏覽器操作、圖磚授權），正式方法寫在報告末節
+**沒有。這一輪未截圖。**
 
-## M3 — 車輛損壞 / NPC / 紅綠燈（本輪實作）
-- 車輛損壞 `src/damage.js`：碰撞速度差觸發頂點凹陷（實測 dv=7 m/s 凹陷 0.155 m）、
-  保險桿/車門掉落成碎片（重力彈跳靜止）、車況 <55% 冒煙、<22% 起火並持續扣血、
-  引擎動力衰減、設定選單付費修車、HUD 顯示車況
-- NPC 行人 14 人：人行道行走、偶爾穿越馬路、快車接近時閃避
-- 車流 14 輛（含公車/計程車）：幹道右側通行、跟車、禮讓玩家、
-  **紅綠燈連動**（EW/NS 兩組燈號相位 16s 綠/3s 黃，車流紅燈停等；
-  90 秒模擬驗證紅燈停等與相位切換）
+執行環境無法啟動有 WebGL 的瀏覽器：Playwright 的 Chromium 下載被擋，
+可用的遠端瀏覽器也沒有 WebGL。所以下面所有修改都還沒有人在畫面上看過。
+舊版本檔列的 M1–M4「完成」同樣只有數字模擬，從沒取得遊戲截圖，已全部作廢。
 
-## M4 — 夜晚 / 後製 / 效能（本輪實作）
-- 夜晚：窗戶亮燈（emissive atlas）、招牌發光、路燈光暈（Points 一次繪製）、
-  玩家車頭燈 SpotLight
-- 後製：Bloom + 自訂色彩分級 ShaderPass（飽和/暖色/暗角，依時段調整），設定可關
-- **Draco 壓縮**：226 個 Kenney GLB 12.9 MB → 4.1 MB
-  （`tools/compress-models.mjs`，解碼器在 `public/draco/`，DRACOLoader 已接）
-- KTX2：**未做**——程序化 CanvasTexture 無法離線編碼，環境無 toktx/basisu；
-  CC0 JPG 貼圖維持 JPG（記錄於 docs/ASSETS.md）
-- 畫質低/中/高真的影響：串流半徑（800/1050/1250 m 遠景）、細節密度、
-  陰影開關與解析度、車流繪製數量、後製強制關閉（低）、pixelRatio
-- draw calls 設計估算（高畫質出生點）：建築 chunk 每塊 2–6 個 mesh（atlas 共用材質）、
-  道具 InstancedMesh 約 14、車流 14×3、停放車合併幾何 4/輛、Kenney 車 8 輛、
-  地標/主角/玩家車約 70 → 合計約 250–350，目標 <400。
-  **實際數值未在 Windows 實機量測**，請用 F3 面板確認
+5 張驗收截圖請照本檔最後一節在 Windows 上自己截。截圖存到 `screenshots/` 之後，
+本節才可以改寫成「看到了什麼」。
 
-## 驗證（本輪實際執行）
-- `npm run build` 成功（JS 2.74 MB / gzip 948 kB，Rapier WASM 內嵌警告已知）
-- `node tools/test-physics.mjs` PASS（四輪接地、24.01 m/s、角色擋牆）
-- dev server HTTP：`/`、`/src/main.js`、chunk index、`.bin` chunk、names.json、
-  Draco wasm、Kenney GLB 全部 200
-- 分類/車流/損壞邏輯以 Node 模擬驗證（數值見上）
-- **遊戲截圖未取得**：本環境 headless 瀏覽器被政策擋下，未繞過；
-  只有 OSM 資料驗證圖。Windows 截圖步驟見 README
+## 這一輪改了什麼（只經程式與數字檢查，畫面未驗證）
 
-## 缺失清單（未取得，不以方塊冒充）
-- Quaternius CC0 三包：2026-12-13 22:50 重試，Google Drive 配額仍超限
-- 內政部 20 m DTM：官方免費免申請（data.gov.tw 資料集 178729），
-  TGOS 直連被 WAF 擋 403；里程碑區平地，取得方式見 docs/ASSETS.md
-- Mixamo 骨架動畫：需 Adobe 登入，未取得；程序化 keyframe 動畫替代
-- KTX2 貼圖壓縮未做（原因見上）
-- M5 台北市全區未開始
+| 問題 | 修法 | 怎麼檢查的 |
+|---|---|---|
+| 1. 建築隱形 | `mergeGeometries(list,true)` 每棟一個 group，materialIndex 一路長到上千，牆和屋頂都找不到材質。改用 `src/geomerge.js` 的 `mergeByMaterial(geos,2)`，只留屋頂 0、牆面 1 兩組 | `npm run test-merge`：合併 10 棟後 materialIndex ∈ {0,1}，PASS |
+| 2. 假的 MAIN_ROADS | 刪掉寫死的假主幹道。`tools/build-streets.mjs` 從 OSM 產生 `public/data/network.json`（2,143 條路、1,082 個節點、60 段高架），`StreetNetwork` 用 64 m 空間格網查最近的 primary/secondary/tertiary。小地圖、位置欄、騎樓臨街判斷、車流全部改用它 | `npm test` 30 PASS；`npm run smoke` 72 個 chunk 全部建得起來 |
+| 3. 草地底板 | 移除整片草地。底板改成水泥鋪面；OSM park/garden/grass 才是草地，campus/plaza/parking/住宅/商業區是鋪面或磚。車道用 clipper 聯集（路口是多邊形），人行道外擴並抬高 15 cm（含碰撞體） | smoke 測試；俯視圖（matplotlib）檢查面朝上、位置對 |
+| 4. 程序貼圖 | 路面、鋪面、人行道、草地改用 Poly Haven CC0 PBR（diff/nor_gl/rough）；HDRI 白天 urban_street_01、黃昏 venice_sunset（RGBELoader + PMREMGenerator）；保留時間循環與霧；太陽陰影範圍跟著玩家；建築牆腳頂點色 AO | `npm run build` 成功；執行期未驗證 |
+| 5. 方塊車 | 玩家車改用 Kenney Car Kit `sedan.glb`：輪子位置取自 `wheel-*` 節點，四輪轉動、前輪轉向；載入失敗才退回方塊車並在 console 警告 | Node 物理測試用同一組碰撞體與懸吊參數：四輪接地，油門 5 秒到 24.1 m/s |
+| 6. FBX/OBJ | 刪除四個 Kenney 包的 `FBX format/`、`OBJ format/`（遊戲只載 GLB，GLB 內嵌貼圖） | build 成功，`src/` 無引用 |
+| 道路細節 | 依 OSM 寬度與單行道畫車道線、雙黃線、路緣白線、斑馬線、停止線、機車待轉區；避開路口內部；polygonOffset 防閃爍 | 俯視圖檢查忠孝新生路口；全區 62,416 個標線三角形 |
+| 街道家具 | 全部 InstancedMesh：Kenney 彎臂路燈（CC0 GLB）、行道樹、垃圾桶、消防栓、變電箱、紅綠郵筒、公車站牌、機車停車列 | smoke：77.7 km 有人行道的街道上，平均每 100 m 有樹 9.2、路燈 4.1、垃圾桶 2.5、站牌 0.85、機車 14.4（是平均，不保證每一段 100 m 都有站牌） |
 
-## 第三輪：自我實玩等效檢查與打磨（2026-12-13）
-- **npm test 驗收套件**（tools/acceptance.mjs）：30 項逐項 PASS/FAIL，含 build、
-  Rapier 物理（角色/汽車/機車）、TGC1 二進位 round-trip 與 72 chunk 解碼、
-  建築 20/20 分類×4 變化、車流紅燈 90 秒模擬（紅燈停等 8472 frames）、
-  損壞凹陷 0.155 m/掉件/修復、OSM 投影誤差模型（1 km 處 x 0.07 m / z 5.58 m）、
-  draw call 估算模型（出生點高畫質 ~346 <400）、HUD 規則、水域不淹城
-  （500 陸地點水深 0）、角色動畫、車輛盤點。**30 PASS / 0 FAIL**。
-- **角色動畫**：13 種程序化 keyframe 狀態（待機/走/跑/衝刺/跳/落地/游泳/
-  上下車/騎機車/瞄準/射擊/中彈/倒地）＋220 ms 混合過渡；主角 2662 三角形，
-  8 種 NPC 外型（帽/眼鏡/背包/身高/體型差異）2638–2916 三角形。
-  Mixamo 仍缺失（需 Adobe 登入），誠實標示於 character.js 與缺失清單。
-- **車輛盤點**（docs/VEHICLES.md，實測產生）：8 種 2016–3656 三角形，
-  透明車窗、獨立車輪/方向盤、車門、反射車漆一致性由 npm test 驗證。
-  新增細節：胎紋、煞車碟、輪拱、側裙、門把、雨刷、格柵、排氣管；
-  機車散熱鰭片、車架、鏈條等。
-- **機車可騎乘**：出生點紅色運動機車，Rapier 雙輪射線懸吊（headless 驗證
-  雙輪接地、5 秒 6.5 m/s），依轉向×速度傾斜，主角 ride 坐姿。
-- **鏡頭**：spring arm Rapier raycast、遮擋物（停放車/NPC）淡化 30% 透明、
-  開車依速度拉遠＋延遲 lerp、F3 顯示鏡頭違規計數。
-- **水域**：OSM 水域多邊形/中心線渲染＋src/water.js 深度查詢（無全域水平面），
-  F3 顯示水深與地表類型；自動檢查陸地不淹。
-- **HUD 規則抽出** src/hud.js（地標同行格式、通緝星 20% 透明、教學 15 秒/50 m
-  淡出、主角兩行），main 與驗收共用同一份邏輯。
-- README 新增 Windows 疑難排解（Node 版本、npm install、port 占用、
-  PowerShell 執行原則）與截圖/F3 回報格式。
-- 未驗證：遊戲截圖、Windows 實機 FPS/draw calls（需 Peter 實機回報後再調校，
-  M5 台北全區未開始）。缺失素材同前：Quaternius、內政部 DTM、Mixamo、KTX2。
+## 沒做到的
+
+- **照片立面**：未做。這裡連 polyhaven.com、ambientcg.com、kenney.nl 都被擋（HTTP 403），
+  下載不到新的 CC0 立面照片。建築仍是程序產生的 atlas，而且一張貼圖拉滿整棟高度，
+  **沒有**做到每 3.2 m 一層重複、窗戶對齊、一樓店面專用貼圖。
+- **重抓 OSM**：`tools/fetch-osm.mjs` 已加上 landuse、leisure、amenity=parking、area:highway，
+  但 Overpass 也被擋，仍用舊的 `osm-raw.json`，地面分類只限於舊資料裡已有的標籤。
+- **Kenney Roads 道具**：只用了彎臂路燈。紅綠燈仍是程序模型。
+- **截圖**：見上。
+- **推上 GitHub**：這裡的 GitHub 連線沒有寫入權限，commit 都在本機。
+
+## 數字檢查（2026-12-14 實際執行）
+
+- `npm run build`：成功
+- `npm run test-merge`：PASS
+- `SKIP_BUILD=1 npm test`：30 PASS / 0 FAIL
+- `npm run smoke`：all PASS。近 LOD 平均每 chunk 15.4 個 draw call，中 LOD 3.1
+- 出生點高畫質 draw call **估算**約 386（模型推算，不是實測；請用 F3 面板看實際值）
+
+## 未在瀏覽器驗證、可能出問題的地方
+
+- Kenney 車與路燈的 GLB 用 Draco 壓縮，解碼只在瀏覽器裡跑。失敗時會退回程序模型，console 會有警告。
+- 兩張 2k HDRI 共約 13 MB，載入完成前是沒有環境光的畫面。
+- 標線靠 polygonOffset 疊在路面上，部分 GPU 可能閃爍。
+- 非幹道的機車停車列放在路邊車道上，沒有碰撞體。
+
+## 5 張驗收截圖：在 Windows 上自己截
+
+在專案資料夾開 PowerShell：
+
+```powershell
+npm ci
+npm i --no-save playwright
+npx playwright install chromium
+npm run build
+npm run preview
+```
+
+preview 開著，另開一個 PowerShell 視窗：
+
+```powershell
+npm run screenshots
+```
+
+會用 Chromium（`--use-angle=swiftshader --enable-unsafe-swiftshader`）開 preview 頁面，
+依序截北科大校門口、忠孝新生路口、新生高架下、華山文創園區、八德路，
+每張都先停止遊戲主迴圈、只渲染那一格，存到 `screenshots/`。
+重新 build 之後要重開 preview 再截。也可以手動在網址後面加 `?shot=ntut-gate` 等名稱看單一機位。
+
+驗收時請看：建築牆面看得到、沒有浮空；道路與人行道清楚、市區地面不是草地；
+玩家車是模型不是方塊；小地圖是真的街道形狀。

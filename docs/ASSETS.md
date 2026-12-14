@@ -2,8 +2,9 @@
 
 取得日期：2026-12-13。原則：只用授權清楚的免費素材（CC0），全部從官方站點以 curl 下載；
 **未使用任何 GTA 系列擷取素材**，未下載來源不明或授權不明的檔案。
-模型包解壓後只保留 GLB／FBX 與貼圖（PNG）及各包內附 `License.txt`，已移除 OBJ/MTL/預覽圖。
-`public/models/` + `public/textures/` 合計約 53 MB（上限 200 MB 內）。
+模型包只保留 GLB（Draco 壓縮、內嵌貼圖）與各包內附 `License.txt`。
+2026-12-14 刪除了全部 `FBX format/` 與 `OBJ format/` 資料夾（遊戲只載 GLB）；
+`public/models/` 現在約 4.8 MB。
 
 ## 成功下載
 
@@ -16,13 +17,14 @@
 
 | 名稱 | 官方 URL | 授權 | 檔案路徑 | 大小 |
 |---|---|---|---|---|
-| Car Kit（45 assets，含車輛與零件） | https://kenney.nl/assets/car-kit | CC0 | `public/models/kenney-car-kit/`（GLB 50、FBX 50、PNG 貼圖） | zip 4,814,237 B；解壓後 9,839,561 B |
-| City Kit (Commercial)（50 assets，商業建築） | https://kenney.nl/assets/city-kit-commercial | CC0 | `public/models/kenney-city-kit-commercial/`（GLB 41、FBX 41、PNG 貼圖） | zip 4,096,974 B；解壓後 5,896,963 B |
-| City Kit (Roads)（90 assets，道路／橋／路燈／號誌等） | https://kenney.nl/assets/city-kit-roads | CC0 | `public/models/kenney-city-kit-roads/`（GLB 95、FBX 95、PNG 貼圖） | zip 2,852,289 B；解壓後 4,459,361 B |
-| City Kit (Suburban)（40 assets，住宅建築） | https://kenney.nl/assets/city-kit-suburban | CC0 | `public/models/kenney-city-kit-suburban/`（GLB 40、FBX 40、PNG 貼圖） | zip 3,038,740 B；解壓後 4,572,704 B |
+| Car Kit（45 assets，含車輛與零件） | https://kenney.nl/assets/car-kit | CC0 | `public/models/kenney-car-kit/`（GLB 50） | zip 4,814,237 B；解壓後 9,839,561 B |
+| City Kit (Commercial)（50 assets，商業建築） | https://kenney.nl/assets/city-kit-commercial | CC0 | `public/models/kenney-city-kit-commercial/`（GLB 41） | zip 4,096,974 B；解壓後 5,896,963 B |
+| City Kit (Roads)（90 assets，道路／橋／路燈／號誌等） | https://kenney.nl/assets/city-kit-roads | CC0 | `public/models/kenney-city-kit-roads/`（GLB 95） | zip 2,852,289 B；解壓後 4,459,361 B |
+| City Kit (Suburban)（40 assets，住宅建築） | https://kenney.nl/assets/city-kit-suburban | CC0 | `public/models/kenney-city-kit-suburban/`（GLB 40） | zip 3,038,740 B；解壓後 4,572,704 B |
 
-模型位於各包 `Models/GLB format/` 與 `Models/FBX format/`，共用色票貼圖在
-`Models/GLB format/Textures/colormap.png`（FBX 版同理）。網頁載入建議用 GLB。
+模型位於各包 `Models/GLB format/`，貼圖已內嵌在 GLB 裡
+（`Models/GLB format/Textures/colormap.png` 是原包附的同一張色票）。
+表中「解壓後」大小是當初含 FBX/OBJ 的數字，現已刪除那兩種格式。
 
 ### Poly Haven（polyhaven.com，CC0）
 
@@ -49,7 +51,28 @@
 |---|---|---|---|---|
 | Asphalt 010（1K JPG 路面 PBR） | https://ambientcg.com/view?id=Asphalt010 | CC0 | `public/textures/ambientcg/Asphalt010/`（6 張 jpg） | zip 8,410,675 B；解壓後 6,907,768 B |
 
+## 遊戲實際使用中的素材（2026-12-14）
+
+| 素材 | 用在哪裡 | 程式 |
+|---|---|---|
+| Kenney Car Kit `sedan.glb` | 玩家可駕駛的車（輪子取自 `wheel-*` 節點） | `src/playercar.js` |
+| Kenney Car Kit 其他 7 台（taxi、police、suv…） | 路邊停放車 | `src/assets.js` |
+| Kenney City Kit (Roads) `light-curved.glb` | 街道彎臂路燈（InstancedMesh） | `src/city.js` |
+| Poly Haven asphalt_02、concrete_pavement、grass_ground | 車道、鋪面與人行道、草地的 PBR 貼圖 | `src/pbr.js`、`src/city.js` |
+| Poly Haven urban_street_01、venice_sunset HDRI | 白天與黃昏環境光 | `src/main.js` |
+
+brick_wall_001 已在 `src/pbr.js` 登記但目前沒有材質使用；ambientCG Asphalt010 目前未使用。
+
 ## 缺少清單（下載失敗／未取得，未繞過任何限制）
+
+### 2026-12-14：照片立面與新素材全部下載不到
+
+這次要補 12 種以上 CC0 建築立面照片（含一樓店面）與更多 Kenney/Poly Haven 素材，
+但本執行環境對 polyhaven.com、dl.polyhaven.org、ambientcg.com、kenney.nl
+與 Overpass API 的連線全部被代理回 HTTP 403。未繞過，所以**沒有新增任何素材**，
+建築立面仍是程序產生的貼圖。要補的話，請在自己的電腦從 ambientCG
+（https://ambientcg.com ，全站 CC0）挑 facade 類素材下載，再告訴我放在哪個資料夾。
+
 
 ### Quaternius（quaternius.com，CC0）— Google Drive 配額超限
 
@@ -85,7 +108,6 @@ Mixamo 角色與動畫下載需要 Adobe 帳號登入，依任務規則不登入
 
 ## 備註
 
-- 本清單只涵蓋 `public/models/`、`public/textures/` 與本檔案，未修改 `src/`、`package.json`、`README`、`tools/`。
 - CC0 不要求標註來源，但保留各包 `License.txt` 與本清單以便追溯。
 
 ## 重試記錄（2026-12-13 22:50，官方來源、不登入、不繞過配額/限制）
