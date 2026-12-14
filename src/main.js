@@ -28,7 +28,8 @@ const LANDMARKS = [
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 
-const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance' });
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance',
+  preserveDrawingBuffer: params.has('shot') });
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
@@ -387,7 +388,7 @@ async function init(){
   for(const v of parked) registerOccluder(v.group);
   for(const n of npcs) registerOccluder(n.c.group);
   traffic=new Traffic(scene,14);
-  loadKenneyCars(scene).then(n=>{ state.kenneyCars=n; });
+  window.__assetsReady=loadKenneyCars(scene).then(n=>{ state.kenneyCars=n; });
   $('postfx').addEventListener('change',e=>state.postfx=e.target.checked);
   $('timeSlider').addEventListener('input',e=>state.hour=parseFloat(e.target.value));
   $('closeSettings').addEventListener('click',()=>$('settings').style.display='none');
@@ -402,11 +403,61 @@ async function init(){
   });
   updateHUD(); applyTimecycle();
   $('loading').style.display='none';
+  const shotName=params.get('shot');
+  if(shotName){ await renderShot(shotName); return; }
   window.__game={state,hero,carBody,carController,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
   requestAnimationFrame(loop);
+}
+
+// ---- screenshot mode (?shot=<preset>) -------------------------------------
+// Used by tools/screenshots.mjs: places camera + player car at a fixed spot,
+// waits for every chunk/asset to finish loading, renders exactly ONE frame
+// and never starts the game loop, then sets window.__shotReady.
+const SHOTS={
+  'ntut-gate':          {cam:[12,6,32],      look:[0,3,0],        car:[6,22,-Math.PI/2]},
+  'zhongxiao-xinsheng': {cam:[-200,9,12],    look:[-250,1,-17],   car:[-215,-4,Math.PI/2]},
+  'xinsheng-viaduct':   {cam:[-482,2.4,-428],look:[-455,8,-490],  car:[-470,-440,Math.PI]},
+  'huashan':            {cam:[-535,7,-185],  look:[-595,3,-225],  car:[-545,-178,Math.PI*0.6]},
+  'bade':               {cam:[-118,6,-268],  look:[-20,2,-352],   car:[-95,-293,Math.PI*0.78]},
+};
+const waitMs=ms=>new Promise(r=>setTimeout(r,ms));
+async function renderShot(name){
+  const p=SHOTS[name];
+  if(!p){ console.error('unknown shot',name,Object.keys(SHOTS)); window.__shotError='unknown shot'; return; }
+  state.hour=parseFloat(params.get('time') ?? '12'); state.timeSpeed=0;
+  $('tutorial').style.opacity=0;
+  const [cx,cy,cz]=p.cam, [lx,ly,lz]=p.look, [vx,vz,vry]=p.car;
+  // player + car beside the camera target, so the minimap/location follow it
+  carBody.setTranslation({x:vx,y:0.9,z:vz},true);
+  carBody.setRotation({x:0,y:Math.sin(vry/2),z:0,w:Math.cos(vry/2)},true);
+  playerBody.setTranslation({x:vx+2.5,y:0.95,z:vz+2.5},true);
+  hero.group.position.set(vx+2.5,0,vz+2.5);
+  // stream until nothing is loading (all chunks around the camera ready)
+  let quiet=0;
+  for(let i=0;i<600&&quiet<4;i++){
+    await streamer.update(cx,cz);
+    await waitMs(150);
+    quiet=streamer.loading.size===0?quiet+1:0;
+  }
+  if(window.__assetsReady) await window.__assetsReady.catch(()=>{});
+  // let the car settle on its suspension (physics only, no rendering)
+  for(let i=0;i<90;i++){ carController.updateVehicle(1/60); world.step(); }
+  const ct=carBody.translation(), cr=carBody.rotation();
+  carVisual.group.position.set(ct.x,ct.y-0.42,ct.z);
+  carVisual.group.quaternion.set(cr.x,cr.y,cr.z,cr.w);
+  camera.position.set(cx,cy,cz); camera.lookAt(lx,ly,lz);
+  hero.group.position.set(vx+2.5,0,vz+2.5);
+  applyTimecycle();
+  updateLandmarks(ct.x,ct.z);
+  const yaw=Math.atan2(cx-lx,cz-lz);
+  drawMinimap(ct.x,ct.z,yaw);
+  await waitMs(300); // texture uploads / GLB decode
+  if(state.postfx&&composer) composer.render(); else renderer.render(scene,camera);
+  window.__shotReady=true;
+  console.log('shot ready',name,'draw calls',renderer.info.render.calls);
 }
 
 let last=performance.now(), vy=0, grounded=true, fpsAcc=0,fpsN=0,fpsT=0;

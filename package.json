@@ -21,7 +21,8 @@
     "verify-osm": "node tools/verify-osm.mjs",
     "compress-models": "node tools/compress-models.mjs",
     "test-physics": "node tools/test-physics.mjs",
-    "test": "node tools/acceptance.mjs"
+    "test": "node tools/acceptance.mjs",
+    "screenshots": "node tools/screenshots.mjs"
   },
   "type": "module",
   "version": "0.1.0",
