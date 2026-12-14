@@ -4,6 +4,7 @@ import { buildingAtlas, atlasTileUV, ARCHETYPES, roofTexture, roadTexture,
          sidewalkTexture, grassTexture, signTexture, signAtlas, shopTexture,
          treeTexture, glowTexture, facadeTexture } from './textures.js';
 import { decodeChunk } from './chunkbin.js';
+import { mergeByMaterial } from './geomerge.js';
 // Self-made procedural city streamed from OSM binary chunks (TGC1).
 // Buildings: OSM footprint extruded, archetype (20) x variant (4) chosen by
 // OSM type / levels / area / street frontage, all sharing ONE atlas material.
@@ -49,7 +50,7 @@ function ribbon(points,width,y=0.03){
   g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   g.setIndex(idx); g.computeVertexNormals(); return g;
 }
-function extrudeFootprint(poly,height,tile){
+export function extrudeFootprint(poly,height,tile){
   const shape=new THREE.Shape();
   poly.forEach((p,i)=>{ if(i===0) shape.moveTo(p[0],-p[1]); else shape.lineTo(p[0],-p[1]); });
   const uvGen={
@@ -278,7 +279,9 @@ export class CityStreamer{
       }
     }
     if(bGeos.length){
-      const merged=mergeGeometries(bGeos.map(g=>g.index?g.toNonIndexed():g),true);
+      // ExtrudeGeometry groups: 0 = caps (roof/floor), 1 = side walls.
+      // mergeByMaterial keeps those groups (materialIndex stays 0 or 1).
+      const merged=mergeByMaterial(bGeos,2);
       const mesh=new THREE.Mesh(merged,[this.roofMat,this.facadeMat]);
       mesh.castShadow=lod===0; mesh.receiveShadow=true; group.add(mesh);
     }

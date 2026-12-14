@@ -22,6 +22,7 @@
     "compress-models": "node tools/compress-models.mjs",
     "test-physics": "node tools/test-physics.mjs",
     "test": "node tools/acceptance.mjs",
+    "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs"
   },
   "type": "module",
