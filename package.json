@@ -25,6 +25,7 @@
     "test-drive": "node tools/test-drive.mjs",
     "test-car": "node tools/test-car.mjs",
     "test-ground": "node tools/test-ground.mjs",
+    "test-map": "node tools/test-map.mjs",
     "test": "node tools/acceptance.mjs",
     "test-merge": "node tools/test-merge.mjs",
     "screenshots": "node tools/screenshots.mjs",

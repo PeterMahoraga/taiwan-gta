@@ -298,6 +298,14 @@ await RAPIER.init();
   check('car physics test (0-100, 100-0, handbrake, rest, rollover)', ok,
     `${pick(/0-100 km\/h: [\d.]+ s/)}; ${pick(/stops in [\d.]+ m/)}`);
 }
+// 16. full map (M), waypoint and GPS route (tools/test-map.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-map.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('M map + waypoint + GPS route', ok, `${pick(/GPS route [\d]+ m along roads/)}`);
+}
 // 15. ground follows the player, chase camera stays above it (tools/test-ground.mjs)
 {
   let out = '', ok = true;

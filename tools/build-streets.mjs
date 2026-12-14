@@ -21,13 +21,14 @@
  *
  * 用法：node tools/build-streets.mjs
  */
+import { osmRawPath } from './osm-path.mjs';
 import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ClipperLib from 'clipper-lib';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const RAW_PATH = join(ROOT, 'public', 'data', 'osm-raw.json');
+const RAW_PATH = osmRawPath();
 const OUT_NET = join(ROOT, 'public', 'data', 'network.json');
 const SURF_DIR = join(ROOT, 'public', 'data', 'surfaces');
 
@@ -170,6 +171,31 @@ async function main() {
       drivable: DRIVABLE.has(hw), pts });
   }
 
+  // 1b. 鐵路（捷運、台鐵）：只給全圖（M）畫線。地下段標 u=1。
+  const RAIL = new Set(['subway', 'rail', 'light_rail', 'monorail']);
+  const rails = [];
+  for (const el of els) {
+    const t = el.tags ?? {};
+    if (el.type !== 'way' || !RAIL.has(t.railway) || !Array.isArray(el.geometry)) continue;
+    if (t.service && ['yard', 'siding', 'spur'].includes(t.service)) continue;
+    const under = (t.tunnel && t.tunnel !== 'no') || (parseIntOrNull(t.layer) ?? 0) < 0 || t.location === 'underground';
+    rails.push({ t: t.railway, name: t.name ?? null, u: under ? 1 : 0,
+      p: el.geometry.flatMap((g) => project(g.lat, g.lon)).map(r1) });
+  }
+
+  // 1c. 全圖（M）用的水域、綠地：只取封閉 way，座標取整公尺
+  const mapWater = [], mapRivers = [], mapGreen = [];
+  const closed = (g) => g.length >= 4 && g[0].lat === g.at(-1).lat && g[0].lon === g.at(-1).lon;
+  const flat = (g) => g.flatMap((q) => project(q.lat, q.lon)).map(Math.round);
+  for (const el of els) {
+    const t = el.tags ?? {};
+    if (el.type !== 'way' || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
+    if (t.natural === 'water' && closed(el.geometry)) mapWater.push(flat(el.geometry));
+    else if (t.waterway && ['river', 'canal', 'stream', 'drain'].includes(t.waterway)) mapRivers.push(flat(el.geometry));
+    else if ((t.leisure === 'park' || ['grass', 'forest', 'meadow', 'recreation_ground'].includes(t.landuse) || t.natural === 'wood') && closed(el.geometry))
+      mapGreen.push(flat(el.geometry));
+  }
+
   // 2. 路口：共用節點（同一座標）且屬於 ≥2 條車道路，或同一條路中段被另一條路接上
   const key = (p) => `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)}`;
   const nodeMap = new Map();
@@ -284,7 +310,10 @@ async function main() {
     }),
     nodes: nodes.map((n) => ({ x: r1(n.x), z: r1(n.z), a: n.a })),
   };
+  if (rails.length) net.rails = rails;
+  net.map = { water: mapWater, rivers: mapRivers, green: mapGreen };
   await writeFile(OUT_NET, JSON.stringify(net));
+  console.log(`[build-streets] 鐵路 ${rails.length} 段`);
   console.log(`[build-streets] 道路 ${roads.length}（車道路 ${roads.filter((r) => r.drivable).length}、高架 ${roads.filter((r) => r.bridge).length}）、路口 ${nodes.length}`);
   console.log(`[build-streets] 鋪面 chunk ${chunkFiles.length}；多邊形數`, totals);
 }

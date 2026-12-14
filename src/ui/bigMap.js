@@ -1,0 +1,159 @@
+// Full-screen map (M key), spec section 15: "按 M 開全台灣地圖，可設導航點".
+// Draws the OSM street network, rail lines (underground dashed), water and
+// parks from data/network.json, the landmarks of the whole island at their
+// real coordinates, the player and the waypoint. Wheel zooms (down to the
+// whole island), drag pans, click sets the waypoint, click on it clears it.
+// The game is paused while the map is open (main.js).
+//
+// Only the area in data/chunks has streets; the rest of the island shows
+// landmarks only, and the map says so.
+const COLORS = {
+  sea: '#1d3a4f', land: '#2e3236', dataArea: '#34383c', green: '#36503a', water: '#3f7ea6',
+  road: '#9ea3a7', main: '#e8e4d8', bridge: '#b9ab84', walk: '#4c5156', subway: '#e0503c', rail: '#d8d8d8',
+  route: '#c84cff', you: '#ffffff', waypoint: '#c84cff', text: '#f2f2f2',
+};
+
+export class BigMap {
+  constructor({ getNetwork, landmarks, project }) {
+    this.getNetwork = getNetwork; this.landmarks = landmarks; this.project = project;
+    this.open = false; this.scale = 0.45; this.cx = 0; this.cz = 0;
+    this.waypoint = null; this.route = null;
+    const cv = document.createElement('canvas');
+    cv.id = 'bigmap';
+    Object.assign(cv.style, { position: 'fixed', inset: '0', width: '100vw', height: '100vh', display: 'none',
+      zIndex: '50', cursor: 'crosshair', background: COLORS.sea });
+    document.body.appendChild(cv);
+    this.cv = cv;
+    let down = null;
+    cv.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, cx: this.cx, cz: this.cz, moved: false }; cv.setPointerCapture(e.pointerId); });
+    cv.addEventListener('pointermove', e => {
+      if (!down) return;
+      const dx = e.clientX - down.x, dy = e.clientY - down.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) down.moved = true;
+      this.cx = down.cx - dx / this.scale; this.cz = down.cz - dy / this.scale;
+    });
+    cv.addEventListener('pointerup', e => {
+      if (down && !down.moved) this.clickAt(e.clientX, e.clientY);
+      down = null;
+    });
+    cv.addEventListener('wheel', e => {
+      e.preventDefault();
+      const [wx, wz] = this.toWorld(e.clientX, e.clientY);
+      this.scale = Math.min(6, Math.max(0.0015, this.scale * Math.exp(-e.deltaY * 0.0015)));
+      // keep the point under the cursor in place
+      const [sx, sy] = this.toScreen(wx, wz);
+      this.cx += (sx - e.clientX) / this.scale; this.cz += (sy - e.clientY) / this.scale;
+    }, { passive: false });
+  }
+  toScreen(x, z) { return [(x - this.cx) * this.scale + this.W / 2, (z - this.cz) * this.scale + this.H / 2]; }
+  toWorld(sx, sy) { return [(sx - this.W / 2) / this.scale + this.cx, (sy - this.H / 2) / this.scale + this.cz]; }
+  toggle(px, pz) {
+    this.open = !this.open;
+    this.cv.style.display = this.open ? 'block' : 'none';
+    if (this.open) { this.cx = px; this.cz = pz; }
+    return this.open;
+  }
+  clickAt(sx, sy) {
+    if (this.waypoint) {
+      const [wx, wy] = this.toScreen(this.waypoint.x, this.waypoint.z);
+      if (Math.hypot(wx - sx, wy - sy) < 14) { this.waypoint = null; this.route = null; return; }
+    }
+    const [x, z] = this.toWorld(sx, sy);
+    this.waypoint = { x, z }; this.route = null; this.routeAt = null;
+  }
+  draw(player, yaw) {
+    const cv = this.cv, dpr = Math.min(devicePixelRatio || 1, 2);
+    const W = cv.clientWidth, H = cv.clientHeight;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    this.W = W; this.H = H;
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = COLORS.sea; g.fillRect(0, 0, W, H);
+    const net = this.getNetwork(), s = this.scale;
+    const [x0, z0] = this.toWorld(0, 0), [x1, z1] = this.toWorld(W, H);
+    const poly = (flat, close) => {
+      g.beginPath();
+      for (let i = 0; i < flat.length; i += 2) { const [X, Y] = this.toScreen(flat[i], flat[i + 1]); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }
+      if (close) g.closePath();
+    };
+    if (net) {
+      const b = net.bounds;
+      const [ax, ay] = this.toScreen(b.minX, b.minZ), [bx, by] = this.toScreen(b.maxX, b.maxZ);
+      g.fillStyle = COLORS.dataArea; g.fillRect(ax, ay, bx - ax, by - ay);
+      const m = net.data.map || {};
+      g.fillStyle = COLORS.green; for (const p of m.green || []) { poly(p, true); g.fill(); }
+      g.fillStyle = COLORS.water; for (const p of m.water || []) { poly(p, true); g.fill(); }
+      g.strokeStyle = COLORS.water; g.lineWidth = Math.max(1.5, 6 * s); for (const p of m.rivers || []) { poly(p, false); g.stroke(); }
+      g.lineCap = 'round'; g.lineJoin = 'round';
+      const visible = r => {
+        if (!r.bb) { let a = 1e9, c = -1e9, d = 1e9, e = -1e9; for (const [x, z] of r.pts) { a = Math.min(a, x); c = Math.max(c, x); d = Math.min(d, z); e = Math.max(e, z); } r.bb = [a, c, d, e]; }
+        return r.bb[1] >= x0 && r.bb[0] <= x1 && r.bb[3] >= z0 && r.bb[2] <= z1;
+      };
+      const line = r => { g.beginPath(); r.pts.forEach(([x, z], i) => { const [X, Y] = this.toScreen(x, z); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke(); };
+      if (s > 0.25) { g.strokeStyle = COLORS.walk; g.lineWidth = Math.max(1, 1.5 * s); for (const r of net.roads) if (!r.drivable && visible(r)) line(r); }
+      for (const pass of [0, 1, 2]) for (const r of net.roads) {
+        if (!r.drivable || (pass === 0) !== (!r.main && !r.bridge) || (pass === 2) !== r.bridge || !visible(r)) continue;
+        g.strokeStyle = r.bridge ? COLORS.bridge : r.main ? COLORS.main : COLORS.road;
+        g.lineWidth = Math.max(r.main ? 1.6 : 0.8, r.w * s); line(r);
+      }
+      for (const r of net.data.rails || []) {
+        g.strokeStyle = r.t === 'subway' ? COLORS.subway : COLORS.rail; g.lineWidth = Math.max(1.5, 3 * s);
+        g.setLineDash(r.u ? [6, 5] : []); poly(r.p, false); g.stroke();
+      }
+      g.setLineDash([]);
+      if (s > 0.7) {
+        g.font = '12px sans-serif'; g.fillStyle = COLORS.text; g.textAlign = 'center';
+        const done = new Set();
+        for (const r of net.roads) {
+          if (!r.main || !r.name || done.has(r.name) || r.pts.length < 2 || !visible(r)) continue;
+          const p = r.pts[Math.floor(r.pts.length / 2)], [X, Y] = this.toScreen(p[0], p[1]);
+          if (X < 0 || Y < 0 || X > W || Y > H) continue;
+          done.add(r.name); g.fillText(r.name, X, Y - 4);
+        }
+      }
+      if (s < 0.25) {
+        g.font = '12px sans-serif'; g.fillStyle = '#c9c9c9'; g.textAlign = 'center';
+        g.fillText('目前只有這一塊有街道資料', (ax + bx) / 2, by + 16);
+      }
+    }
+    // route
+    if (this.route) {
+      g.strokeStyle = COLORS.route; g.lineWidth = Math.max(3, 4 * s); g.globalAlpha = 0.9;
+      g.beginPath(); this.route.path.forEach(([x, z], i) => { const [X, Y] = this.toScreen(x, z); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke();
+      g.globalAlpha = 1;
+    }
+    // landmarks (real coordinates, whole island)
+    g.font = 'bold 13px sans-serif'; g.textAlign = 'left';
+    for (const [name, lat, lon] of this.landmarks) {
+      const [x, z] = this.project(lat, lon), [X, Y] = this.toScreen(x, z);
+      if (X < -40 || Y < -20 || X > W + 40 || Y > H + 20) continue;
+      g.fillStyle = '#ffd83d'; g.beginPath(); g.arc(X, Y, 5, 0, 7); g.fill();
+      g.fillStyle = COLORS.text; g.fillText(name, X + 8, Y + 4);
+    }
+    // waypoint
+    if (this.waypoint) {
+      const [X, Y] = this.toScreen(this.waypoint.x, this.waypoint.z);
+      g.fillStyle = COLORS.waypoint; g.strokeStyle = '#fff'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(X, Y); g.lineTo(X - 9, Y - 20); g.lineTo(X + 9, Y - 20); g.closePath(); g.fill(); g.stroke();
+    }
+    // player arrow
+    const [PX, PY] = this.toScreen(player.x, player.z);
+    g.save(); g.translate(PX, PY); g.rotate(-yaw);
+    g.fillStyle = COLORS.you; g.strokeStyle = '#000'; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(0, 12); g.lineTo(-8, -9); g.lineTo(0, -4); g.lineTo(8, -9); g.closePath(); g.fill(); g.stroke();
+    g.restore();
+    // legend, scale bar
+    g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 330, 118);
+    g.fillStyle = COLORS.text;
+    g.fillText('地圖（M 或 Esc 關閉，遊戲暫停中）', 22, 34);
+    g.fillText('滾輪縮放、拖曳移動、點一下設導航點', 22, 56);
+    g.fillText('再點導航點取消；紫線是 GPS 路線', 22, 78);
+    const dist = this.waypoint ? (this.route ? this.route.metres : Math.hypot(this.waypoint.x - player.x, this.waypoint.z - player.z)) : null;
+    g.fillText(dist === null ? '還沒設導航點' : `導航點距離 ${dist >= 1000 ? (dist / 1000).toFixed(1) + ' km' : Math.round(dist) + ' m'}${this.route ? '（沿道路）' : '（直線）'}`, 22, 100);
+    g.fillText('© OpenStreetMap contributors', 22, 122);
+    const nice = [1, 2, 5]; let len = 1;
+    for (let e = 0; e < 7; e++) for (const n of nice) { const L = n * 10 ** e; if (L * s <= 160) len = L; }
+    g.fillStyle = '#fff'; g.fillRect(W - 30 - len * s, H - 30, len * s, 4);
+    g.textAlign = 'right'; g.fillText(len >= 1000 ? len / 1000 + ' km' : len + ' m', W - 30, H - 38);
+  }
+}

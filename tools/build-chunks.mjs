@@ -25,13 +25,14 @@
  * 資料授權：© OpenStreetMap contributors，ODbL 1.0
  * 用法：node tools/build-chunks.mjs
  */
+import { osmRawPath } from './osm-path.mjs';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeChunk } from '../src/chunkbin.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const RAW_PATH = join(ROOT, 'public', 'data', 'osm-raw.json');
+const RAW_PATH = osmRawPath();
 const CHUNK_DIR = join(ROOT, 'public', 'data', 'chunks');
 
 const LAT0 = 25.04216;

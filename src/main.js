@@ -20,6 +20,8 @@ import { HANDLING } from './config/handling.js';
 import { createCar } from './vehicle/carPhysics.js';
 import { ChaseCamera } from './camera/chaseCamera.js';
 import { createFollowGround, FallGuard } from './physics/worldGround.js';
+import { BigMap } from './ui/bigMap.js';
+import { RoadGraph } from './gps.js';
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -126,6 +128,8 @@ let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
 let ground=null, baseGround=null; const fallGuard=new FallGuard();
+let bigMap=null, roadGraph=null, routeT=0;
+const projectLL=(lat,lon)=>[(lon-ORIGIN.lon)*111320*Math.cos(ORIGIN.lat*Math.PI/180),-(lat-ORIGIN.lat)*110574];
 const chunkColliders=new Map(); // key -> [{body,collider}]
 
 function applyTimecycle(){
@@ -219,6 +223,13 @@ function buildDebug(){
 const keys=new Set();
 addEventListener('keydown',e=>{
   if(['Space','ArrowUp','ArrowDown'].includes(e.code)) e.preventDefault();
+  // M: full map (game paused while it is open); Esc also closes it
+  if(bigMap&&(e.code==='KeyM'||(e.code==='Escape'&&bigMap.open))){
+    const p=state.inVehicle?(state.vehicleKind==='scooter'?scooterVisual:carVisual).group.position:hero.group.position;
+    if(bigMap.toggle(p.x,p.z)){ keys.clear(); if(document.pointerLockElement) document.exitPointerLock(); }
+    return;
+  }
+  if(bigMap&&bigMap.open) return;
   keys.add(e.code);
   if(e.code==='F3'){ e.preventDefault(); state.debug=!state.debug;
     if(debugGroup) debugGroup.visible=state.debug;
@@ -324,10 +335,19 @@ function updateLandmarks(x,z){
     const km=Math.hypot((lo-lon)*111.32*Math.cos(ORIGIN.lat*Math.PI/180),(la-lat)*110.574);
     return landmarkLine(name,km);
   }).join('<br>');
-  const nr=nearestRoad(x,z);
-  $('location').textContent = !nr.road ? '台北市大安區'
-    : nr.dist<=nr.road.w/2 ? '台北市大安區 '+nr.road.name
-    : '台北市大安區・最近 '+nr.road.name+' '+Math.round(nr.dist)+' m';
+  // no district data in the map files, so only the road name (the old text
+  // always said 台北市大安區, even at 台北車站)
+  const nr=nearestRoad(x,z), net=getNetwork(), b=net&&net.bounds;
+  const outside=b&&(x<b.minX-50||x>b.maxX+50||z<b.minZ-50||z>b.maxZ+50);
+  let txt = outside ? '地圖資料範圍外（只有平地，沒有街道和建築）'
+    : !nr.road||!nr.road.name ? '台北市'
+    : nr.dist<=nr.road.w/2 ? nr.road.name
+    : '最近 '+nr.road.name+' '+Math.round(nr.dist)+' m';
+  if(bigMap&&bigMap.waypoint){
+    const d=bigMap.route?bigMap.route.metres:Math.hypot(bigMap.waypoint.x-x,bigMap.waypoint.z-z);
+    txt+='・導航點 '+(d>=1000?(d/1000).toFixed(1)+' km':Math.round(d)+' m');
+  }
+  $('location').textContent=txt;
 }
 // Minimap: the whole OSM street network is drawn once into an offscreen
 // canvas (MM_PX px per metre); each frame only blits it rotated.
@@ -369,6 +389,18 @@ function drawMinimap(x,z,yaw){
   }
   g.fillStyle='#ffd83d';
   g.beginPath(); g.arc((0-x)*scale,(1.5-z)*scale,6,0,7); g.fill();
+  if(bigMap&&bigMap.route){
+    g.strokeStyle='#c84cff'; g.lineWidth=6; g.lineJoin='round'; g.lineCap='round'; g.beginPath();
+    bigMap.route.path.forEach(([px,pz],i)=>{ const X=(px-x)*scale, Y=(pz-z)*scale; i?g.lineTo(X,Y):g.moveTo(X,Y); });
+    g.stroke();
+  }
+  if(bigMap&&bigMap.waypoint){
+    // waypoint marker, pinned to the rim when it is off the minimap
+    let X=(bigMap.waypoint.x-x)*scale, Y=(bigMap.waypoint.z-z)*scale; const R=S/2-14, L=Math.hypot(X,Y);
+    if(L>R){ X*=R/L; Y*=R/L; }
+    g.fillStyle='#c84cff'; g.strokeStyle='#fff'; g.lineWidth=3;
+    g.beginPath(); g.arc(X,Y,11,0,7); g.fill(); g.stroke();
+  }
   g.restore();
   g.fillStyle='#fff'; g.strokeStyle='#000';
   g.beginPath(); g.moveTo(S/2,S/2-13); g.lineTo(S/2-8,S/2+10); g.lineTo(S/2+8,S/2+10);
@@ -424,6 +456,8 @@ async function init(){
   const hdriReady=loadHDRIs();
   try{ await loadNetwork(); }catch(e){ console.warn('street network unavailable:',e); }
   buildMinimap();
+  if(getNetwork()){ roadGraph=new RoadGraph(getNetwork()); }
+  bigMap=new BigMap({getNetwork,landmarks:LANDMARKS,project:projectLL});
   const base=buildBase(scene);
   lampHeads=base.lampHeads; trafficLights=base.trafficLights; lampGlow=base.lampGlow;
   world=new RAPIER.World({x:0,y:-9.81,z:0});
@@ -580,6 +614,15 @@ function loop(now){
   state.hour=(state.hour+dt*state.timeSpeed)%24;
   const activeVisual=state.vehicleKind==='scooter'?scooterVisual:carVisual;
   const focus=state.inVehicle?activeVisual.group.position:hero.group.position;
+  const headFwd=new THREE.Vector3(0,0,1).applyQuaternion(state.inVehicle?activeVisual.group.quaternion:hero.group.quaternion);
+  const heading=Math.atan2(headFwd.x,headFwd.z);
+  // waypoint + GPS route (src/gps.js), refreshed once a second
+  if(bigMap&&bigMap.waypoint){
+    const wp=bigMap.waypoint;
+    if(Math.hypot(wp.x-focus.x,wp.z-focus.z)<15){ bigMap.waypoint=null; bigMap.route=null; state.wpToast=2.5; }
+    else if(roadGraph&&(!bigMap.route||(routeT+=dt)>1)){ routeT=0; bigMap.route=roadGraph.route(focus.x,focus.z,wp.x,wp.z); }
+  }
+  if(bigMap&&bigMap.open){ bigMap.draw(focus,heading); return; }  // paused while the map is open
   let speed=0;
   if(!state.inVehicle){
     const sprint=keys.has('ShiftLeft')||keys.has('ShiftRight');
@@ -748,6 +791,7 @@ function loop(now){
       : '<br><span style="font-size:14px">'+(carPhys.gear<0?'R':carPhys.gear+' 檔')+'・車況 '+Math.round(carDamage.health)+'%'+
         (carDamage.burning?' 起火！':carDamage.smoking?' 冒煙':'')+'</span>')
     : '';
+  if(state.wpToast>0){ state.wpToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">到達導航點</span>'; }
   if(state.fellToast>0){ state.fellToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">掉出地圖，已放回最近的路面</span>'; }
   if(state.camToast>0){ state.camToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">鏡頭：'+chase.modeName+'（C 切換）</span>'; }
   if(state.debug){
