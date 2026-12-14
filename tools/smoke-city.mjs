@@ -49,6 +49,19 @@ for (const lod of [0, 1]) {
   }
   console.log(`lod ${lod}: ${n} chunks, avg draw calls ${(calls / n).toFixed(1)}, max tris/chunk avg ${Math.round(tris / n)}, props ${inst}, colliders ${colliders}`);
 }
+{ // street furniture density per 100 m of street that has a sidewalk
+  let len = 0;
+  for (const r of net.roads) if (r.sw > 0 && !r.bridge) for (let i = 1; i < r.pts.length; i++)
+    len += Math.hypot(r.pts[i][0] - r.pts[i-1][0], r.pts[i][1] - r.pts[i-1][1]);
+  const k = st.propKinds || {};
+  const per = v => (100 * (v || 0) / len).toFixed(2);
+  console.log(`street furniture per 100 m (${(len/1000).toFixed(1)} km of sidewalked street):`,
+    Object.keys(k).map(n => `${n} ${per(k[n])}`).join(', '));
+  console.log('road-marking triangles', st.markTris || 0);
+  for (const n of ['trees', 'lamps', 'bins', 'boxes', 'busPoles', 'scooters'])
+    if (!(k[n] > 0)) { fail++; console.log('FAIL no', n); }
+  if (!(st.markTris > 0)) { fail++; console.log('FAIL no road markings'); }
+}
 const tr = new Traffic(scene, 14, { x: 7, z: 7 });
 console.log('traffic: edges', tr.graph.edges.length, 'signal heads', tr.lights.count);
 const spots = curbSpots(7, 7, 220, 16), lines = sidewalkLines(0, 10, 260);

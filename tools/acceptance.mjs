@@ -264,13 +264,15 @@ await RAPIER.init();
   }
   // per chunk meshes (src/city.js buildChunk):
   //  near: facade+roof(2 groups) + detail + arcade + sign + OSM ground
-  //        (asphalt, paving, grass, raised sidewalk = 4) + water = 10,
-  //        +4 street-prop calls (poles/trunks/bins, leaves, lamp heads, glow)
+  //        (asphalt, paving, grass, raised sidewalk = 4) + road markings
+  //        + water = 11,
+  //        +6 street-prop calls (poles/trunks/bins, leaves, lamp heads, glow,
+  //        boxes = transformers/mailboxes/bus-stop panels, scooter rows)
   //        for chunks within the props radius;
   //  mid:  facade+roof(2) + one vertex-colour ground mesh + water = 4;
   //  far:  impostor boxes = 1.
   // Plus base plane/gate/bridges/traffic/signals/NPC/vehicles ~120.
-  const estimate = near * 10 + props * 4 + mid * 4 + far * 1 + 120;
+  const estimate = near * 11 + props * 6 + mid * 4 + far * 1 + 120;
   check('draw-call estimate model <400 (spawn, high)', estimate < 400,
     `near ${near} (props ${props}) mid ${mid} far ${far} -> ~${estimate} (model; F3 on Windows confirms)`);
 }

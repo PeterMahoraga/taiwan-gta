@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { sampleTimecycle } from './timecycle.js';
 import { buildBase, CityStreamer } from './city.js';
 import { loadNetwork, getNetwork, pointAt, curbSpots, sidewalkLines } from './streets.js';
@@ -14,6 +15,7 @@ import { buildCar, buildScooter, buildParkedCar } from './vehicle.js';
 import { VehicleDamage } from './damage.js';
 import { Traffic, applyTrafficLights } from './traffic.js';
 import { loadKenneyCars } from './assets.js';
+import { loadDrivableCar } from './playercar.js';
 
 // Legacy gameplay ported from di-pei-ban-gta.html: money, wanted stars,
 // weapon switching, landmark distances, WORLD_SCALE, HUD, F3 debug.
@@ -53,12 +55,33 @@ scene.add(sky);
 const sun = new THREE.DirectionalLight(0xffffff, 2.8);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left=-170; sun.shadow.camera.right=170;
-sun.shadow.camera.top=170; sun.shadow.camera.bottom=-170;
+// shadow box follows the player (applyTimecycle moves sun + target with focus)
+sun.shadow.camera.left=-110; sun.shadow.camera.right=110;
+sun.shadow.camera.top=110; sun.shadow.camera.bottom=-110;
+sun.shadow.normalBias=0.04;
 sun.shadow.camera.far=800; sun.shadow.bias=-0.0004;
 scene.add(sun); scene.add(sun.target);
 const hemi = new THREE.HemisphereLight(0xbdd8ee, 0x6a7a5a, 0.95); scene.add(hemi);
 const ambient = new THREE.AmbientLight(0xb4c8d4, 0.35); scene.add(ambient);
+// image-based light: Poly Haven CC0 HDRIs (day urban_street_01, dusk
+// venice_sunset), prefiltered with PMREM; the sky dome stays the background.
+const envMaps = { day:null, dusk:null };
+function loadHDRIs(){
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const load = (file, key) => new RGBELoader().loadAsync('textures/polyhaven/hdri/' + file)
+    .then(t => { envMaps[key] = pmrem.fromEquirectangular(t).texture; t.dispose(); state.envKey = null; })
+    .catch(e => console.warn('HDRI failed', file, e));
+  return Promise.all([load('urban_street_01_2k.hdr','day'), load('venice_sunset_2k.hdr','dusk')]);
+}
+function applyEnvironment(h){
+  const dusk = (h>16.3&&h<19.2)||(h>5.2&&h<7);
+  const night = h<5.6||h>18.9;
+  const key = dusk ? 'dusk' : 'day';
+  const env = envMaps[key] || envMaps.day || envMaps.dusk;
+  if(state.envKey !== key && env){ scene.environment = env; state.envKey = key; }
+  scene.environmentIntensity = night ? 0.12 : dusk ? 0.55 : 0.75;
+  hemi.intensity *= env ? 0.55 : 1; ambient.intensity = env ? 0.18 : ambient.intensity;
+}
 // player car headlights (night)
 const headlight = new THREE.SpotLight(0xffe8b8, 0, 55, 0.46, 0.55, 1.1);
 scene.add(headlight); scene.add(headlight.target);
@@ -109,7 +132,8 @@ function applyTimecycle(){
   sun.position.set(focus.x+sx, sy, focus.z+180);
   sun.target.position.copy(focus);
   sun.color.copy(tc.sun); sun.intensity=tc.sunIntensity;
-  hemi.intensity=tc.hemiIntensity; ambient.color.copy(tc.ambient);
+  hemi.intensity=tc.hemiIntensity; ambient.color.copy(tc.ambient); ambient.intensity=0.35;
+  applyEnvironment(state.hour);
   const night = (state.hour<5.6||state.hour>18.4);
   if(night!==state.night){
     state.night=night;
@@ -366,6 +390,7 @@ function updateOccluderFade(target){
 }
 async function init(){
   await RAPIER.init();
+  const hdriReady=loadHDRIs();
   try{ await loadNetwork(); }catch(e){ console.warn('street network unavailable:',e); }
   buildMinimap();
   const base=buildBase(scene);
@@ -392,16 +417,36 @@ async function init(){
   charController.setMinSlopeSlideAngle(50*Math.PI/180);
   charController.enableAutostep(0.4,0.25,true);
   charController.enableSnapToGround(0.45);
-  carVisual=buildCar({type:'sedan',color:0x8a1f2d});
+  // player car: Kenney Car Kit GLB (CC0). The procedural box car is only
+  // a fallback if the model cannot load.
+  let car=null;
+  try{ car=await loadDrivableCar('sedan.glb'); }
+  catch(e){ console.warn('Kenney drivable car failed to load, using procedural fallback car:',e); }
+  let collider, wheelDefs, wheelR, susp;
+  if(car){
+    carVisual=car;
+    const c=car.chassis, yc=(c.y0+c.y1)/2;
+    carVisual.yOffset=yc;
+    collider=RAPIER.ColliderDesc.cuboid(c.hx,(c.y1-c.y0)/2,c.hz);
+    wheelR=car.wheelRadius; susp=0.3;
+    // +0.07: static suspension sag under 1200 kg, so the drawn tyres touch y=0
+    wheelDefs=car.wheelPos.map(p=>[p.x,p.y-yc+susp+0.07,p.z]);
+  }else{
+    carVisual=buildCar({type:'sedan',color:0x8a1f2d});
+    carVisual.yOffset=0.42;
+    collider=RAPIER.ColliderDesc.cuboid(0.88,0.42,2.25);
+    wheelR=0.34; susp=0.42;
+    wheelDefs=[[-0.82,0.05,1.45],[0.82,0.05,1.45],[-0.82,0.05,-1.45],[0.82,0.05,-1.45]];
+  }
+  carVisual.wheelRadius=wheelR;
   scene.add(carVisual.group);
   carBody=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-    .setTranslation(14,1.0,11.8).setRotation({x:0,y:Math.sin(-1.733/2),z:0,w:Math.cos(-1.733/2)})
+    .setTranslation(14,1.0,12.8).setRotation({x:0,y:Math.sin(-1.724/2),z:0,w:Math.cos(-1.724/2)})
     .setLinearDamping(0.08).setAngularDamping(0.55).setCanSleep(false));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(0.88,0.42,2.25).setDensity(180).setFriction(0.55),carBody);
+  world.createCollider(collider.setMass(1200).setFriction(0.55),carBody);
   carController=world.createVehicleController(carBody);
-  const wheelPos=[[-0.82,0.05,1.45],[0.82,0.05,1.45],[-0.82,0.05,-1.45],[0.82,0.05,-1.45]];
-  for(const p of wheelPos){
-    carController.addWheel({x:p[0],y:p[1],z:p[2]},{x:0,y:-1,z:0},{x:1,y:0,z:0},0.42,0.34);
+  for(const p of wheelDefs){
+    carController.addWheel({x:p[0],y:p[1],z:p[2]},{x:0,y:-1,z:0},{x:1,y:0,z:0},susp,wheelR);
     const i=carController.numWheels()-1;
     carController.setWheelSuspensionStiffness(i,32);
     carController.setWheelSuspensionCompression(i,2.4);
@@ -434,6 +479,7 @@ async function init(){
   for(const n of npcs) registerOccluder(n.c.group);
   traffic=new Traffic(scene,14,SPAWN);
   trafficLights=traffic.lights;
+  window.__hdriReady=hdriReady;
   window.__assetsReady=loadKenneyCars(scene,pick.slice(8,16)).then(n=>{ state.kenneyCars=n; });
   $('postfx').addEventListener('change',e=>state.postfx=e.target.checked);
   $('timeSlider').addEventListener('input',e=>state.hour=parseFloat(e.target.value));
@@ -490,10 +536,11 @@ async function renderShot(name){
     quiet=streamer.loading.size===0?quiet+1:0;
   }
   if(window.__assetsReady) await window.__assetsReady.catch(()=>{});
+  if(window.__hdriReady) await window.__hdriReady;
   // let the car settle on its suspension (physics only, no rendering)
   for(let i=0;i<90;i++){ carController.updateVehicle(1/60); world.step(); }
   const ct=carBody.translation(), cr=carBody.rotation();
-  carVisual.group.position.set(ct.x,ct.y-0.42,ct.z);
+  carVisual.group.position.set(ct.x,ct.y-carVisual.yOffset,ct.z);
   carVisual.group.quaternion.set(cr.x,cr.y,cr.z,cr.w);
   camera.position.set(cx,cy,cz); camera.lookAt(lx,ly,lz);
   hero.group.position.set(vx+2.5,0,vz+2.5);
@@ -585,9 +632,9 @@ function loop(now){
   }
   if(carDamage) carDamage.update(dt);
   const ct=carBody.translation(), cr=carBody.rotation();
-  carVisual.group.position.set(ct.x,ct.y-0.42,ct.z);
+  carVisual.group.position.set(ct.x,ct.y-carVisual.yOffset,ct.z);
   carVisual.group.quaternion.set(cr.x,cr.y,cr.z,cr.w);
-  wheelSpin+=carController.currentVehicleSpeed()*dt/0.34;
+  wheelSpin+=carController.currentVehicleSpeed()*dt/carVisual.wheelRadius;
   carVisual.wheels.forEach((w,i)=>{ w.rotation.y=i<2?steer:0; w.rotation.x=wheelSpin; });
   carVisual.steering.rotation.z=-steer*2.2;
   if(scooterBody){

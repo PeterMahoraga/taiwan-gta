@@ -5,7 +5,9 @@ import { buildingAtlas, atlasTileUV, ARCHETYPES, roofTexture, roadTexture,
          treeTexture, glowTexture, facadeTexture, concreteTexture } from './textures.js';
 import { decodeChunk } from './chunkbin.js';
 import { mergeByMaterial } from './geomerge.js';
-import { getNetwork, loadSurfaces, flatSurface, raisedSurface, cumLengths, pointAt } from './streets.js';
+import { pbrOptions } from './pbr.js';
+import { kenneyLoader } from './playercar.js';
+import { getNetwork, loadSurfaces, flatSurface, raisedSurface, cumLengths, pointAt, buildMarkings } from './streets.js';
 // Self-made procedural city streamed from OSM binary chunks (TGC1).
 // Buildings: OSM footprint extruded, archetype (20) x variant (4) chosen by
 // OSM type / levels / area / street frontage, all sharing ONE atlas material.
@@ -54,6 +56,16 @@ export function extrudeFootprint(poly,height,tile){
   g.rotateX(-Math.PI/2);
   return g;
 }
+// Vertex-colour ambient occlusion: walls darken toward the ground (0.55 at
+// street level, full brightness from 4 m up). Roofs stay 1.
+export function addWallAO(g){
+  const pos=g.attributes.position, c=new Float32Array(pos.count*3);
+  for(let i=0;i<pos.count;i++){
+    const t=Math.min(1,Math.max(0,pos.getY(i)/4)), v=0.55+0.45*t*(2-t);
+    c[i*3]=c[i*3+1]=c[i*3+2]=v;
+  }
+  g.setAttribute('color',new THREE.BufferAttribute(c,3)); return g;
+}
 const boxGeo=(w,h,d,x,y,z,ry=0)=>{ const g=new THREE.BoxGeometry(w,h,d);
   g.applyMatrix4(new THREE.Matrix4().makeRotationY(ry).setPosition(x,y,z)); return g; };
 const cylGeo=(r,h,x,y,z,seg=10)=>{ const g=new THREE.CylinderGeometry(r,r,h,seg);
@@ -92,7 +104,8 @@ export class CityStreamer{
     this.waterBodies=[]; // OSM water polygons/polylines from loaded chunks
     const atlas=buildingAtlas();
     this.facadeMat=new THREE.MeshStandardMaterial({map:atlas.map,
-      emissiveMap:atlas.emissiveMap,emissive:0xffffff,emissiveIntensity:0,roughness:0.92});
+      emissiveMap:atlas.emissiveMap,emissive:0xffffff,emissiveIntensity:0,roughness:0.92,
+      vertexColors:true});
     this.roofMat=new THREE.MeshStandardMaterial({map:roofTexture(),roughness:0.97});
     this.detailMat=new THREE.MeshStandardMaterial({color:0x9aa0a4,roughness:0.65,metalness:0.35});
     this.arcadeMat=new THREE.MeshStandardMaterial({color:0xcabfa8,roughness:0.9});
@@ -103,22 +116,26 @@ export class CityStreamer{
     // also use polygonOffset against the city base plane.
     const off=(k)=>({polygonOffset:true,polygonOffsetFactor:-k,polygonOffsetUnits:-k*2});
     this.surfMats={
-      asphalt:new THREE.MeshStandardMaterial({map:roadTexture(),vertexColors:true,roughness:0.95,...off(4)}),
-      paving:new THREE.MeshStandardMaterial({map:sidewalkTexture(),vertexColors:true,roughness:0.95,...off(2)}),
-      grass:new THREE.MeshStandardMaterial({map:grassTexture(),roughness:1,...off(3)}),
-      sidewalk:new THREE.MeshStandardMaterial({map:sidewalkTexture(),roughness:0.93}),
+      // CC0 Poly Haven photo textures (procedural maps only as fallback)
+      asphalt:new THREE.MeshStandardMaterial(pbrOptions('asphalt',roadTexture(),{vertexColors:true,roughness:0.95,...off(4)})),
+      paving:new THREE.MeshStandardMaterial(pbrOptions('concrete',sidewalkTexture(),{vertexColors:true,roughness:0.95,...off(2)})),
+      grass:new THREE.MeshStandardMaterial(pbrOptions('grass',grassTexture(),{roughness:1,...off(3)})),
+      sidewalk:new THREE.MeshStandardMaterial(pbrOptions('concrete',sidewalkTexture(),{color:0xe4ddd0,roughness:0.93})),
     };
     // kind -> [material, y, uv metres per repeat, tint]
     this.surfKinds={
-      paving:  ['paving',-0.09,3,0xc9c4ba],
-      campus:  ['paving',-0.08,3,0xc7ae92],
-      plaza:   ['paving',-0.07,2.5,0xe6dccb],
-      parking: ['asphalt',-0.06,6,0xb4b4b4],
-      grass:   ['grass',-0.05,4,0xffffff],
-      path:    ['paving',-0.03,2,0xd9cbb2],
-      carriage:['asphalt',0,10,0xffffff],
+      paving:  ['paving',-0.09,2.5,0xd6d1c7],
+      campus:  ['paving',-0.08,2.5,0xd9b896],
+      plaza:   ['paving',-0.07,2.5,0xeee3d2],
+      parking: ['asphalt',-0.06,4,0xc8c8c8],
+      grass:   ['grass',-0.05,3,0xffffff],
+      path:    ['paving',-0.03,2,0xe3d2b4],
+      carriage:['asphalt',0,4,0xffffff],
     };
-    this.uvSidewalk=2.4;
+    this.uvSidewalk=2;
+    // lane lines, zebra crossings, stop lines, 機車待轉區 (vertex colour)
+    this.markMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.6,
+      polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4});
     this.surfFarMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.95,...off(3)});
     // street furniture (instanced per chunk), shared materials
     this.propMats={
@@ -136,7 +153,23 @@ export class CityStreamer{
   async loadIndex(){
     this.index=await (await fetch('data/chunks/index.json')).json();
     try{ this.names=await (await fetch('data/names.json')).json(); }catch(e){ this.names={}; }
+    await this.loadKenneyProps();
     return this.index;
+  }
+  // Kenney City Kit (Roads), CC0: curved street light, instanced per chunk.
+  // Falls back to the procedural pole + head when the GLB can't load.
+  async loadKenneyProps(){
+    if(typeof window==='undefined') return;
+    try{
+      const gltf=await kenneyLoader().loadAsync('models/kenney-city-kit-roads/Models/GLB format/light-curved.glb');
+      let mesh=null; gltf.scene.updateMatrixWorld(true);
+      gltf.scene.traverse(o=>{ if(o.isMesh&&!mesh) mesh=o; });
+      if(!mesh) throw new Error('no mesh');
+      const geo=mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
+      geo.scale(11.5,11.5,11.5);       // 0.675 units -> 7.8 m pole, 2.3 m arm toward -z
+      geo.rotateY(Math.PI);            // arm toward +z, like the procedural lamp
+      this.kenneyLight={geo,mat:mesh.material};
+    }catch(e){ console.warn('Kenney street light unavailable, using procedural lamps',e); }
   }
   setQuality(q){
     if(q==='low'){ this.radii={near:300,mid:520,far:800,props:200}; this.detailScale=0.45; }
@@ -204,13 +237,28 @@ export class CityStreamer{
     const m=new THREE.Mesh(geos.length===1?geos[0]:mergeGeometries(geos,false),this.surfFarMat);
     m.receiveShadow=true; group.add(m);
   }
+  buildMarkings(meta,group){
+    const net=getNetwork(); if(!net) return;
+    const {pos,col}=buildMarkings(net,meta.bounds);
+    if(!pos.length) return;
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    const c=new Float32Array(col.length), tmp=new THREE.Color();
+    for(let i=0;i<col.length;i+=3){ tmp.setRGB(col[i],col[i+1],col[i+2]).convertSRGBToLinear();
+      c[i]=tmp.r; c[i+1]=tmp.g; c[i+2]=tmp.b; }
+    g.setAttribute('color',new THREE.BufferAttribute(c,3));
+    g.computeVertexNormals();
+    const m=new THREE.Mesh(g,this.markMat); m.receiveShadow=true; group.add(m);
+    this.markTris=(this.markTris||0)+pos.length/9;
+  }
   // Trees, lamps, bins, hydrants along OSM roads that have sidewalks.
   // A segment belongs to the chunk holding its midpoint (no duplicates).
   buildStreetProps(meta,group,lod){
     const net=getNetwork(); if(!net) return;
     const b=meta.bounds;
-    const trees=[],lamps=[],bins=[],hydrants=[];
+    const trees=[],lamps=[],bins=[],hydrants=[],boxes=[],busPoles=[],scooters=[];
     const dens=this.detailScale*(lod===0?1:0.5);
+    const rnd=(a,b)=>hash(a*7919+b*104729);
     for(const r of net.roads){
       if(r.sw<=0||r.bridge) continue;
       const cum=r.cum||(r.cum=cumLengths(r.pts));
@@ -221,20 +269,50 @@ export class CityStreamer{
       if(!inside) continue;
       const off=r.w/2+Math.min(1.1,r.sw*0.35);
       const step=(r.main?11:15)/Math.max(0.3,dens);
+      const free=(x,z)=>!net.roadAt(x,z);
       for(let s=step*0.5;s<L-2;s+=step){
         const p=pointAt(r.pts,cum,s);
         if(p.x<b.minX||p.x>=b.maxX||p.z<b.minZ||p.z>=b.maxZ) continue;
-        // skip near junctions: another road's carriageway close by
-        const nx=-p.dz, nz=p.dx;
+        const nx=-p.dz, nz=p.dx, ry=Math.atan2(p.dx,p.dz);
+        const k=Math.round(s/step);
         for(const side of [-1,1]){
           const x=p.x+nx*off*side, z=p.z+nz*off*side;
-          if(net.roadAt(x,z)) continue;
-          const k=Math.round(s/step);
-          const ry=Math.atan2(p.dx,p.dz);
-          if(r.main&&k%3===0) lamps.push([x,0.15,z,ry]);
+          if(!free(x,z)) continue;   // skip near junctions
+          const q=2*k+(side>0?1:0);  // slot index along both kerbs
+          if(k%3===0) lamps.push([x,0.15,z,Math.atan2(-nx*side,-nz*side)]); // arm over the road
           else trees.push([x,0.15,z,ry]);
-          if(k%7===3) bins.push([x+p.dx*2,0.15,z+p.dz*2,ry]);
-          if(k%11===5) hydrants.push([x-p.dx*2,0.15,z-p.dz*2,ry]);
+          const at=(d,o=off)=>[p.x+p.dx*d+nx*o*side,0.15,p.z+p.dz*d+nz*o*side];
+          // furniture every ~100 m of street (13 slots < 100 m at 15 m steps)
+          if(q%6===3){ const [bx,,bz]=at(2); if(free(bx,bz)) bins.push([bx,0.15,bz,ry]); }
+          if(q%11===5){ const [hx,,hz]=at(-2); if(free(hx,hz)) hydrants.push([hx,0.15,hz,ry]); }
+          const inner=r.w/2+Math.max(0.6,r.sw-0.7); // building side of the sidewalk
+          if(r.sw>=1.6){
+            if(q%13===3){ const [tx,,tz]=at(3,inner); if(free(tx,tz))   // 變電箱 (pad-mounted transformer)
+              boxes.push([tx,0.15+0.65,tz,ry,1.1,1.3,0.62,0x7d8c84]); }
+            if(q%13===8){ const [mx,,mz]=at(-3,inner); if(free(mx,mz)){ // 郵筒: red + green pair
+              boxes.push([mx-p.dx*0.3,0.15+0.55,mz-p.dz*0.3,ry,0.48,1.1,0.48,0xc8282a]);
+              boxes.push([mx+p.dx*0.3,0.15+0.55,mz+p.dz*0.3,ry,0.48,1.1,0.48,0x1f7a3c]); } }
+          }
+          if(q%13===11){ const [sx,,sz]=at(4.5); if(free(sx,sz)){         // 公車站牌
+            busPoles.push([sx,0.15,sz]);
+            boxes.push([sx+nx*0.05*side,2.75,sz+nz*0.05*side,ry+Math.PI/2,0.95,0.62,0.06,0x2a5ca8]); } }
+        }
+        // 機車停車列 in the gap between two trees, every other gap
+        if(k%2===1) for(const side of [-1,1]){
+          if((k+(side>0?1:0))%4>1) continue;
+          let o,y;
+          if(r.main){ if(r.sw<3) continue; o=r.w/2+r.sw-0.9; y=0.15; }   // sidewalk, building side
+          else{ if(r.w<6) continue; o=r.w/2-0.9; y=0; }                 // roadside bay
+          const n=Math.max(3,Math.floor((step-5)/0.78));
+          for(let i=0;i<n;i++){
+            const d=-(n-1)*0.39+i*0.78-step*0.5;
+            const sx=p.x+p.dx*d+nx*o*side, sz=p.z+p.dz*d+nz*o*side;
+            if(!free(sx,sz)&&y>0) continue;
+            if(sx<b.minX||sx>=b.maxX||sz<b.minZ||sz>=b.maxZ) continue;
+            const h=rnd(Math.round(sx*10),Math.round(sz*10));
+            if(h<0.15) continue; // gaps in the row
+            scooters.push([sx,y,sz,ry+(side>0?Math.PI/2:-Math.PI/2)+(h-0.5)*0.35,h]);
+          }
         }
       }
     }
@@ -244,9 +322,11 @@ export class CityStreamer{
     const G=this.propGeos||(this.propGeos=makePropGeos());
     const cyl=[]; // [x,y,z,radius,height,color]
     for(const t of trees) cyl.push([t[0],t[1],t[2],0.2,3.2,0x5a4632]);
-    for(const l of lamps) cyl.push([l[0],l[1],l[2],0.11,7.8,0x4a5058]);
+    const KL=this.kenneyLight;
+    if(!KL) for(const l of lamps) cyl.push([l[0],l[1],l[2],0.11,7.8,0x4a5058]);
     for(const b2 of bins) cyl.push([b2[0],b2[1],b2[2],0.32,0.85,0x2e6a4a]);
     for(const h of hydrants) cyl.push([h[0],h[1],h[2],0.18,0.62,0xc23a2a]);
+    for(const p of busPoles) cyl.push([p[0],p[1],p[2],0.05,3.1,0xb9bec4]);
     if(cyl.length){
       const im=new THREE.InstancedMesh(G.cyl,this.propMats.pole,cyl.length);
       const c=new THREE.Color();
@@ -263,14 +343,36 @@ export class CityStreamer{
       im.castShadow=shadow; im.receiveShadow=true; group.add(im); return im;
     };
     inst(G.leaves,this.propMats.leaf,trees);
-    inst(G.lampHead,this.propMats.lampHead,lamps,false);
+    // boxes (transformers, mailboxes, bus-stop panels): one unit-box InstancedMesh
+    if(boxes.length){
+      const im=new THREE.InstancedMesh(G.box,this.propMats.pole,boxes.length), c=new THREE.Color();
+      boxes.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3],0);
+        dummy.scale.set(p[4],p[5],p[6]); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
+        im.setColorAt(i,c.set(p[7])); });
+      im.castShadow=true; im.receiveShadow=true; group.add(im);
+    }
+    if(scooters.length){
+      const SC=[0xd8d8d8,0x1d1d1f,0xb8202a,0x2d4f8c,0xe8d9b0,0x6f7a80,0xf2f2ee];
+      const im=new THREE.InstancedMesh(G.scooter,this.propMats.pole,scooters.length), c=new THREE.Color();
+      scooters.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3],0);
+        dummy.scale.set(1,1,1); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
+        im.setColorAt(i,c.set(SC[Math.floor(p[4]*SC.length)%SC.length])); });
+      im.castShadow=true; im.receiveShadow=true; group.add(im);
+    }
+    if(KL) inst(KL.geo,KL.mat,lamps,true);
+    else inst(G.lampHead,this.propMats.lampHead,lamps,false);
     if(lamps.length){
+      const reach=KL?2.2:1.4, hy=KL?7.5:7.7;
       const pg=new THREE.BufferGeometry();
       pg.setAttribute('position',new THREE.Float32BufferAttribute(
-        lamps.flatMap(p=>[p[0]+Math.sin(p[3])*1.4,7.7,p[2]+Math.cos(p[3])*1.4]),3));
+        lamps.flatMap(p=>[p[0]+Math.sin(p[3])*reach,hy,p[2]+Math.cos(p[3])*reach]),3));
       group.add(new THREE.Points(pg,this.propMats.glow));
     }
-    this.propCount=(this.propCount||0)+trees.length+lamps.length+bins.length+hydrants.length;
+    this.propCount=(this.propCount||0)+trees.length+lamps.length+bins.length+hydrants.length
+      +boxes.length+busPoles.length+scooters.length;
+    this.propKinds=this.propKinds||{};
+    for(const [k,v] of Object.entries({trees,lamps,bins,hydrants,boxes,busPoles,scooters}))
+      this.propKinds[k]=(this.propKinds[k]||0)+v.length;
   }
   chunkKey(cx,cz){ return cx+','+cz; }
   async update(px,pz){
@@ -356,7 +458,7 @@ export class CityStreamer{
       const {archetype,variant}=classifyBuilding(b,levels,area,frontage);
       const tile=atlasTileUV(archetype,variant);
       let geo; try{ geo=extrudeFootprint(b.polygon,height,tile); }catch(e){ continue; }
-      bGeos.push(geo);
+      bGeos.push(addWallAO(geo));
       if(lod===0){
         colliders.push({x:bb.cx,z:bb.cz,hx:bb.w/2,hz:bb.d/2,h:height});
         const arch=ARCHETYPES[archetype], h1=hash(b.id*13+5);
@@ -443,6 +545,7 @@ export class CityStreamer{
     let surf=null;
     try{ surf=await loadSurfaces(getNetwork(),meta.cx,meta.cz); }catch(e){ console.warn('surface load failed',meta.file,e); }
     if(surf) this.buildSurfaces(surf,group,colliders,lod);
+    if(lod===0) this.buildMarkings(meta,group);
     if(lod===0&&props) this.buildStreetProps(meta,group,lod);
     // water: OSM polygons/polylines only (no global plane, city cannot flood)
     const waterGeos=[];
@@ -484,7 +587,17 @@ function makePropGeos(){
   const arm=new THREE.BoxGeometry(0.08,0.08,1.5); arm.translate(0,7.75,0.7);
   const head=new THREE.BoxGeometry(0.34,0.14,0.7); head.translate(0,7.65,1.4);
   const lampHead=mergeGeometries([arm,head],false);
-  return {cyl,leaves,lampHead};
+  const box=new THREE.BoxGeometry(1,1,1);
+  // low-poly scooter (機車), facing +z, ~1.8 m long; tinted per instance
+  const wheel=r=>{ const g=new THREE.CylinderGeometry(0.24,0.24,0.1,10); g.rotateZ(Math.PI/2); g.translate(0,0.24,r); return g; };
+  const sc=[wheel(0.62),wheel(-0.6),
+    boxGeo(0.34,0.32,1.1,0,0.5,-0.15),      // floor + body
+    boxGeo(0.36,0.14,0.62,0,0.86,-0.3),     // seat
+    boxGeo(0.4,0.62,0.16,0,0.72,0.42),      // front shield
+    boxGeo(0.62,0.05,0.05,0,1.08,0.48),     // handlebar
+    boxGeo(0.3,0.16,0.4,0,0.62,-0.72)];     // tail
+  const scooter=mergeGeometries(sc.map(g=>g.index?g.toNonIndexed():g).map(g=>{ g.deleteAttribute('uv'); return g; }),false);
+  return {cyl,leaves,lampHead,box,scooter};
 }
 
 // Static base (always loaded, few draw calls): city base plane, NTUT gate,
@@ -497,8 +610,11 @@ export function buildBase(scene){
   const b=net?net.bounds:{minX:-900,maxX:1130,minZ:-1040,maxZ:630};
   const cx=(b.minX+b.maxX)/2, cz=(b.minZ+b.maxZ)/2;
   const size=Math.max(b.maxX-b.minX,b.maxZ-b.minZ)+1200;
-  const baseMat=new THREE.MeshStandardMaterial({map:concreteTexture(),roughness:0.97,color:0xb9b6ae});
-  if(baseMat.map) baseMat.map.repeat.set(size/6,size/6);
+  // one material, own texture copies so the repeat does not leak into the
+  // per-chunk paving (which uses world UVs)
+  const baseMat=new THREE.MeshStandardMaterial(pbrOptions('concrete',concreteTexture(),{color:0xa9a59d,roughness:0.97}));
+  for(const k of ['map','normalMap','roughnessMap']) if(baseMat[k]){
+    baseMat[k]=baseMat[k].clone(); baseMat[k].repeat.set(size/3,size/3); baseMat[k].needsUpdate=true; }
   const ground=new THREE.Mesh(new THREE.PlaneGeometry(size,size),baseMat);
   ground.rotation.x=-Math.PI/2; ground.position.set(cx,-0.12,cz);
   ground.receiveShadow=true; scene.add(ground);
@@ -577,7 +693,7 @@ function buildBridges(scene,net){
       pg.translate(p.x,(y-1.2)/2,p.z); pierGeos.push(pg.toNonIndexed());
     }
   }
-  const deckMat=new THREE.MeshStandardMaterial({map:roadTexture(),color:0x9a9a9a,roughness:0.95,side:THREE.DoubleSide});
+  const deckMat=new THREE.MeshStandardMaterial(pbrOptions('asphalt',roadTexture(),{color:0xb0b0b0,roughness:0.95,side:THREE.DoubleSide}));
   const conc=new THREE.MeshStandardMaterial({color:0x9c9890,roughness:0.92,side:THREE.DoubleSide});
   const add=(geos,mat)=>{ if(!geos.length) return;
     const m=new THREE.Mesh(mergeGeometries(geos,false),mat); m.castShadow=true; m.receiveShadow=true; scene.add(m); };

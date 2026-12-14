@@ -7,7 +7,7 @@ export class VehicleDamage{
   constructor(scene,visual){
     this.scene=scene; this.visual=visual;
     this.health=100; this.debris=[]; this.detached=new Set();
-    this.body=visual.body||visual.group.getObjectByName('body');
+    this.body=visual.body===undefined?visual.group.getObjectByName('body'):visual.body;
     if(this.body){
       // segmented copy so dents have vertices to move
       const old=this.body.geometry;
