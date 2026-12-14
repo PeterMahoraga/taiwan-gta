@@ -5,6 +5,7 @@ import { buildingAtlas, atlasTileUV, ARCHETYPES, roofTexture, roadTexture,
          treeTexture, glowTexture, facadeTexture, concreteTexture } from './textures.js';
 import { decodeChunk } from './chunkbin.js';
 import { mergeByMaterial } from './geomerge.js';
+import { cleanPolygon, edgeURanges, storeys, setTileRect, makeFacadeMaterial } from './facade.js';
 import { pbrOptions } from './pbr.js';
 import { kenneyLoader } from './playercar.js';
 import { getNetwork, loadSurfaces, flatSurface, raisedSurface, cumLengths, pointAt, buildMarkings } from './streets.js';
@@ -42,18 +43,37 @@ function ribbon(points,width,y=0.03){
   g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   g.setIndex(idx); g.computeVertexNormals(); return g;
 }
+// Building / slab extrusion. With `tile` the side walls get facade UVs in
+// (bays, storeys) plus a tileRect attribute for the facade shader (see
+// src/facade.js); without it every face gets planar world UVs (water).
 export function extrudeFootprint(poly,height,tile){
+  const pts=cleanPolygon(poly);
+  if(!pts) throw new Error('degenerate footprint');
   const shape=new THREE.Shape();
-  poly.forEach((p,i)=>{ if(i===0) shape.moveTo(p[0],-p[1]); else shape.lineTo(p[0],-p[1]); });
+  pts.forEach((p,i)=>{ if(i===0) shape.moveTo(p[0],-p[1]); else shape.lineTo(p[0],-p[1]); });
+  const n=pts.length, key=(x,y)=>Math.round(x*100)+','+Math.round(y*100);
+  const idx=new Map(); pts.forEach((p,i)=>idx.set(key(p[0],-p[1]),i));
+  const ranges=tile?edgeURanges(pts):null, floors=storeys(height);
   const uvGen={
     generateTopUV:(g,v,a,b,c)=>[a,b,c].map(i=>new THREE.Vector2(v[i*3]/16,v[i*3+1]/16)),
-    generateSideWallUV:(g,v,a,b,c,d)=>[a,b,c,d].map(i=>{
-      const u=((v[i*3]+v[i*3+1])/15)%1, vv=Math.min(1,Math.max(0,v[i*3+2]/height));
-      return new THREE.Vector2(tile.u0+u*(tile.u1-tile.u0), tile.v0+vv*(tile.v1-tile.v0));
-    }),
+    generateSideWallUV:(g,v,a,b,c,d)=>{
+      if(!ranges) return [a,b,c,d].map(i=>new THREE.Vector2((v[i*3]+v[i*3+1])/16,v[i*3+2]/16));
+      // a,d lie on one contour point, b,c on the neighbouring one
+      const ia=idx.get(key(v[a*3],v[a*3+1])), ib=idx.get(key(v[b*3],v[b*3+1]));
+      let ua=0, ub=1;
+      if(ia!==undefined&&ib!==undefined){
+        // edge e runs from point e to point e+1
+        const fwd=(ia+1)%n===ib, e=fwd?ia:ib, r=ranges[e];
+        if(fwd){ ua=r[0]; ub=r[1]; } else { ua=r[1]; ub=r[0]; }
+      }
+      const fl=i=>Math.max(0,v[i*3+2])/height*floors;
+      return [new THREE.Vector2(ua,fl(a)),new THREE.Vector2(ub,fl(b)),
+              new THREE.Vector2(ub,fl(c)),new THREE.Vector2(ua,fl(d))];
+    },
   };
   const g=new THREE.ExtrudeGeometry(shape,{depth:height,bevelEnabled:false,UVGenerator:uvGen});
   g.rotateX(-Math.PI/2);
+  if(tile) setTileRect(g,tile);
   return g;
 }
 // Vertex-colour ambient occlusion: walls darken toward the ground (0.55 at
@@ -103,7 +123,7 @@ export class CityStreamer{
     this.stats={buildings:0,chunksLoaded:0,near:0,mid:0,far:0,arcades:0,archetypes:20};
     this.waterBodies=[]; // OSM water polygons/polylines from loaded chunks
     const atlas=buildingAtlas();
-    this.facadeMat=new THREE.MeshStandardMaterial({map:atlas.map,
+    this.facadeMat=makeFacadeMaterial({map:atlas.map,
       emissiveMap:atlas.emissiveMap,emissive:0xffffff,emissiveIntensity:0,roughness:0.92,
       vertexColors:true});
     this.roofMat=new THREE.MeshStandardMaterial({map:roofTexture(),roughness:0.97});
@@ -450,7 +470,10 @@ export class CityStreamer{
     }
     const bGeos=[],canopyGeos=[],detailGeos=[],arcadeGeos=[],signGeos=[],roadGeos=[];
     for(const b of buildings){
-      const bb=bbox(b.polygon); if(!bb||bb.w<2||bb.d<2) continue;
+      // cleaned outline (no repeated / collinear points): walls and roof
+      // details are built from the same points
+      const poly=cleanPolygon(b.polygon); if(!poly) continue;
+      const bb=bbox(poly); if(!bb||bb.w<2||bb.d<2) continue;
       const levels=b.levels||Math.max(2,Math.round((b.height||15)/3.2));
       const height=buildingHeight(b);
       const area=bb.w*bb.d;
@@ -461,78 +484,75 @@ export class CityStreamer{
       // It is open underneath, so no ground collider: cars drive under it.
       if(b.building==='roof'){
         const top=Math.min(9,Math.max(3.6,b.height||4.2));
-        let slab; try{ slab=extrudeFootprint(b.polygon,0.3,tile); }catch(e){ continue; }
+        let slab; try{ slab=extrudeFootprint(poly,0.3,tile); }catch(e){ continue; }
         slab.translate(0,top-0.3,0); canopyGeos.push(addWallAO(slab));
         if(lod===0){
-          const P=b.polygon; let cx=0,cz=0; for(const q of P){ cx+=q[0]; cz+=q[1]; } cx/=P.length; cz/=P.length;
+          const P=poly; let cx=0,cz=0; for(const q of P){ cx+=q[0]; cz+=q[1]; } cx/=P.length; cz/=P.length;
           const step=Math.max(1,Math.floor(P.length/6));
           for(let i=0;i<P.length;i+=step){ const [px,pz]=P[i], L=Math.hypot(cx-px,cz-pz)||1, k=Math.min(0.4,L*0.3)/L;
             if(pointInPoly(px+(cx-px)*k,pz+(cz-pz)*k,P)) detailGeos.push(cylGeo(0.14,top-0.3,px+(cx-px)*k,(top-0.3)/2,pz+(cz-pz)*k,6)); }
         }
         continue;
       }
-      let geo; try{ geo=extrudeFootprint(b.polygon,height,tile); }catch(e){ continue; }
+      let geo; try{ geo=extrudeFootprint(poly,height,tile); }catch(e){ continue; }
       bGeos.push(addWallAO(geo));
       if(lod===0){
         const arch=ARCHETYPES[archetype], h1=hash(b.id*13+5);
-        // parapet (女兒牆) along bbox top edge
+        const fp=footprint(poly);
+        // parapet (女兒牆) along the real footprint edges, not the bbox
         if(bb.w<95&&bb.d<95){
           const pw=0.28,ph=0.85;
-          detailGeos.push(boxGeo(bb.w,ph,pw,bb.cx,height+ph/2,bb.cz-bb.d/2+pw/2));
-          detailGeos.push(boxGeo(bb.w,ph,pw,bb.cx,height+ph/2,bb.cz+bb.d/2-pw/2));
-          detailGeos.push(boxGeo(pw,ph,bb.d,bb.cx-bb.w/2+pw/2,height+ph/2,bb.cz));
-          detailGeos.push(boxGeo(pw,ph,bb.d,bb.cx+bb.w/2-pw/2,height+ph/2,bb.cz));
-          // roof water tank (水塔)
-          if(h1<0.78) detailGeos.push(cylGeo(1.05,1.7,
-            bb.cx+(h1-0.39)*bb.w*0.7,height+0.9,bb.cz+(hash(b.id*3)-0.5)*bb.d*0.55));
-          // rooftop iron shed (頂樓加蓋)
-          if(arch.roofshed||h1>0.62)
-            detailGeos.push(boxGeo(bb.w*0.46,2.3,bb.d*0.42,bb.cx,height+1.15,bb.cz));
-          // AC outdoor units + rain canopies (雨遮) on street facade
+          for(const e of fp.edges) if(e.len>0.6)
+            detailGeos.push(edgeBox(e,pw,ph,height+ph/2,-pw/2,e.len));
+          // roof water tank (水塔) and rooftop iron shed (頂樓加蓋): only where
+          // they fit inside the footprint, so nothing hangs in the air
+          if(h1<0.78){
+            const t=fitBox(fp,2.3,2.3,hash(b.id*3));
+            if(t) detailGeos.push(cylGeo(Math.min(1.05,t.w/2),1.7,t.x,height+0.9,t.z));
+          }
+          if(arch.roofshed||h1>0.62){
+            const sh=fitBox(fp,Math.min(9,bb.w*0.46),Math.min(9,bb.d*0.42),b.id*7+1);
+            if(sh) detailGeos.push(boxGeo(sh.w,2.3,sh.d,sh.x,height+1.15,sh.z,sh.ry));
+          }
+        }
+        // street-facing facade: the footprint edge whose outward normal points
+        // at the nearest road (falls back to the longest edge)
+        const nr=distToMainRoad(bb.cx,bb.cz);
+        const street=road?streetEdge(fp,nr.px,nr.pz):null;
+        const acWall=street||(fp.edges.length?fp.edges.reduce((a,c)=>c.len>a.len?c:a):null);
+        // AC outdoor units + rain canopies (雨遮) on that facade, flush on the wall
+        if(acWall&&acWall.len>3){
           const nAC=Math.round(arch.ac*6*this.detailScale);
           for(let i=0;i<nAC;i++){
             const fy=3.4+hash(b.id+i*31)*(height-4.5);
             if(fy<3.2||fy>height-1) continue;
-            const fx=bb.cx+(hash(b.id+i*17)-0.5)*bb.w*0.8;
-            detailGeos.push(boxGeo(0.85,0.62,0.3,fx,fy,bb.cz-bb.d/2-0.16));
-            if(i%2===0) detailGeos.push(boxGeo(1.5,0.07,0.62,fx,fy+0.85,bb.cz-bb.d/2-0.32));
+            const t=0.12+hash(b.id+i*17)*0.76;
+            detailGeos.push(edgeBox(acWall,0.3,0.62,fy,0.16,0.85,t));
+            if(i%2===0) detailGeos.push(edgeBox(acWall,0.62,0.07,fy+0.85,0.32,1.5,t));
           }
         }
-        // 騎樓 arcade: street-facing low-rise, columns + 2F slab one structure
-        if(arch.arcade&&frontage<46&&levels<=8&&bb.w>7&&bb.d>7&&road){
-          const nr=distToMainRoad(bb.cx,bb.cz);
-          const horiz=Math.abs(nr.dirX)>=Math.abs(nr.dirZ);
-          const side=horiz?Math.sign(bb.cz-nr.pz)||1:Math.sign(bb.cx-nr.px)||1;
-          const depth=3.4, slabY=3.65;
-          const front=horiz?bb.cz-side*(bb.d/2):bb.cx-side*(bb.w/2);
-          const span=horiz?bb.w:bb.d;
-          const nCol=Math.max(2,Math.round(span/4.2));
+        // 騎樓 arcade: colonnade + beam on the street facade (inside the
+        // sidewalk edge), for street-facing low-rise buildings
+        if(arch.arcade&&frontage<46&&levels<=8&&street&&street.len>7){
+          const slabY=3.65, nCol=Math.max(2,Math.round(street.len/4.2));
           for(let i=0;i<=nCol;i++){
-            const t=-span/2+span*i/nCol;
-            const cxp=horiz?bb.cx+t:front-side*depth;
-            const czp=horiz?front-side*depth:bb.cz+t;
-            arcadeGeos.push(cylGeo(0.3,slabY,cxp,slabY/2,czp,9));
+            const t=0.04+0.92*i/nCol;
+            const x=street.ax+street.dx*street.len*t+street.nx*0.32;
+            const z=street.az+street.dz*street.len*t+street.nz*0.32;
+            arcadeGeos.push(cylGeo(0.3,slabY,x,slabY/2,z,9));
           }
-          // slab + beam connecting columns to building body
-          if(horiz){
-            arcadeGeos.push(boxGeo(span+0.4,0.42,depth+0.5,bb.cx,slabY+0.2,front-side*depth/2));
-            arcadeGeos.push(boxGeo(span+0.4,0.7,0.4,bb.cx,slabY-0.15,front-side*(depth-0.1)));
-          }else{
-            arcadeGeos.push(boxGeo(depth+0.5,0.42,span+0.4,front-side*depth/2,slabY+0.2,bb.cz));
-            arcadeGeos.push(boxGeo(0.4,0.7,span+0.4,front-side*(depth-0.1),slabY-0.15,bb.cz));
-          }
+          arcadeGeos.push(edgeBox(street,0.45,0.7,slabY-0.15,0.32,street.len*0.96));
           arcadeCount++;
-          // vertical sign (直立招牌) on arcade corner
+          // vertical sign (直立招牌) sticking out from the facade corner
           if(hash(b.id*29)<arch.sign){
-            const sx=horiz?bb.cx+span/2-0.6:front-side*(depth+0.5);
-            const sz=horiz?front-side*(depth+0.5):bb.cz+span/2-0.6;
+            const t=0.94, x=street.ax+street.dx*street.len*t+street.nx*0.85;
+            const z=street.az+street.dz*street.len*t+street.nz*0.85;
             const sg=new THREE.BoxGeometry(1.0,4.4,0.16);
-            // remap +z/-z face UVs to one sign tile
             const uv=sg.attributes.uv, tileIdx=Math.floor(hash(b.id*41)*12);
-            for(let vi=0;vi<uv.count;vi++)
-              uv.setX(vi,(tileIdx+uv.getX(vi))/12);
-            sg.applyMatrix4(new THREE.Matrix4()
-              .makeRotationY(horiz?0:Math.PI/2).setPosition(sx,4.4,sz));
+            for(let vi=0;vi<uv.count;vi++) uv.setX(vi,(tileIdx+uv.getX(vi))/12);
+            // sign plane perpendicular to the facade
+            sg.applyMatrix4(new THREE.Matrix4().makeRotationY(Math.atan2(street.dx,street.dz))
+              .setPosition(x,4.4,z));
             signGeos.push(sg);
           }
         }
@@ -575,7 +595,7 @@ export class CityStreamer{
     const waterGeos=[];
     for(const w of data.water){
       if(w.polygon&&w.polygon.length>=3){
-        try{ waterGeos.push(extrudeFootprint(w.polygon,0.05,atlasTileUV(2,0))); }catch(e){}
+        try{ waterGeos.push(extrudeFootprint(w.polygon,0.05,null)); }catch(e){}
         if(lod===0&&this.waterBodies.length<400) this.waterBodies.push({polygon:w.polygon,surfaceY:0.05});
       }else if(w.polyline&&w.polyline.length>=2){
         waterGeos.push(ribbon(w.polyline,5,0.045));
@@ -591,11 +611,83 @@ export class CityStreamer{
     return {group,lod,props,colliders,buildingCount:buildings.length,arcadeCount};
   }
 }
+// Footprint edges with outward normals (works for either winding).
+function footprint(poly){
+  let A=0; for(let i=0;i<poly.length;i++){ const p=poly[i],q=poly[(i+1)%poly.length]; A+=p[0]*q[1]-q[0]*p[1]; }
+  const sgn=A>0?1:-1, edges=[];
+  for(let i=0;i<poly.length;i++){
+    const p=poly[i],q=poly[(i+1)%poly.length], ex=q[0]-p[0], ez=q[1]-p[1], len=Math.hypot(ex,ez);
+    if(len<1e-3) continue;
+    const dx=ex/len, dz=ez/len;
+    // for counter-clockwise (A>0 in x,z) the outside is to the right: (dz,-dx)
+    edges.push({ax:p[0],az:p[1],dx,dz,len,nx:dz*sgn,nz:-dx*sgn});
+  }
+  return {poly,edges};
+}
 function pointInPoly(x,z,P){
   let c=false;
   for(let i=0,j=P.length-1;i<P.length;j=i++){ const [xi,zi]=P[i],[xj,zj]=P[j];
     if((zi>z)!==(zj>z)&&x<(xj-xi)*(z-zi)/(zj-zi)+xi) c=!c; }
   return c;
+}
+// Thin box lying along a footprint edge. `out` = offset along the outward
+// normal of the box centre line, `along` = box length, `t` = position (0..1).
+function edgeBox(e,depth,h,y,out,along,t=0.5){
+  const x=e.ax+e.dx*e.len*t+e.nx*out, z=e.az+e.dz*e.len*t+e.nz*out;
+  return boxGeo(depth,h,along,x,y,z,Math.atan2(e.dx,e.dz));
+}
+// A w x d box (aligned with the longest edge) that fits inside the footprint;
+// tries a few spots, shrinks once. Returns null if nothing fits.
+function fitBox(fp,w,d,seed){
+  const P=fp.poly; if(!fp.edges.length) return null;
+  const e=fp.edges.reduce((a,b)=>b.len>a.len?b:a);
+  const ry=Math.atan2(e.dx,e.dz);
+  let cx=0,cz=0; for(const p of P){ cx+=p[0]; cz+=p[1]; } cx/=P.length; cz/=P.length;
+  const bb=bbox(P), cand=[[cx,cz],[bb.cx,bb.cz]];
+  for(let k=0;k<6;k++){ const a=hash(seed*1e4+k*7), c=hash(seed*1e4+k*13+1);
+    cand.push([bb.minX+bb.w*(0.2+0.6*a), bb.minZ+bb.d*(0.2+0.6*c)]); }
+  for(const s of [1,0.6]) for(const [x,z] of cand){
+    const hw=w*s/2+0.4, hd=d*s/2+0.4, ok=[[-1,-1],[1,-1],[1,1],[-1,1],[0,0]].every(([u,v])=>{
+      // local x across the edge (normal), local z along the edge
+      const px=x+e.nx*u*hw+e.dx*v*hd, pz=z+e.nz*u*hw+e.dz*v*hd;
+      return pointInPoly(px,pz,P);
+    })
+    // a concave corner can still cut between the box corners: no footprint
+    // point may lie inside the (margin-grown) box
+    &&P.every(([qx,qz],i)=>{ const rx=qx-x, rz=qz-z;
+      // footprint point outside the box, and footprint edge not crossing it
+      const [sx,sz]=P[(i+1)%P.length];
+      return (Math.abs(rx*e.nx+rz*e.nz)>=hw||Math.abs(rx*e.dx+rz*e.dz)>=hd)
+        &&!segHitsBox(qx-x,qz-z,sx-x,sz-z,e,hw,hd); });
+    if(ok) return {x,z,w:w*s,d:d*s,ry};
+  }
+  return null;
+}
+// Does segment (a->b), given relative to the box centre, cross the box with
+// half sizes hw (along normal n) x hd (along edge d)? Slab clipping.
+function segHitsBox(ax,az,bx,bz,e,hw,hd){
+  const a1=ax*e.nx+az*e.nz, a2=ax*e.dx+az*e.dz, b1=bx*e.nx+bz*e.nz, b2=bx*e.dx+bz*e.dz;
+  let t0=0,t1=1;
+  for(const [p,q,h] of [[a1,b1,hw],[a2,b2,hd]]){
+    const d=q-p;
+    if(Math.abs(d)<1e-9){ if(Math.abs(p)>=h) return false; continue; }
+    let u=(-h-p)/d, v=(h-p)/d; if(u>v) [u,v]=[v,u];
+    t0=Math.max(t0,u); t1=Math.min(t1,v); if(t0>=t1) return false;
+  }
+  return true;
+}
+// Footprint edge facing (x,z): outward normal toward the point, longest wins.
+function streetEdge(fp,x,z){
+  let best=null,score=-1e9;
+  for(const e of fp.edges){
+    const mx=e.ax+e.dx*e.len/2, mz=e.az+e.dz*e.len/2;
+    const tx=x-mx, tz=z-mz, L=Math.hypot(tx,tz)||1;
+    const facing=(tx*e.nx+tz*e.nz)/L;
+    if(facing<0.5) continue;
+    const sc=e.len*facing-L*0.2;
+    if(sc>score){ score=sc; best=e; }
+  }
+  return best;
 }
 function bbox(poly){
   let minX=1e9,maxX=-1e9,minZ=1e9,maxZ=-1e9;
@@ -731,3 +823,4 @@ function buildBridges(scene,net){
   add(deckGeos,deckMat); add(wallGeos,conc); add(pierGeos,conc);
   return count;
 }
+export const _detailGeom={footprint,fitBox,streetEdge,pointInPoly,bbox,buildingHeight};

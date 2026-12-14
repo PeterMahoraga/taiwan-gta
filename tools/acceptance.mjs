@@ -316,5 +316,23 @@ await RAPIER.init();
     `${pick(/drove x [\d]+ → [\d]+ m/)}; ${pick(/lowest camera [\d.]+ m/)}`);
 }
 
+// 17. building appearance: facade texture scale, watertight, roof details (tools/test-buildings.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-buildings.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('S6 buildings: facade per storey/bay, no holes, details inside footprint', ok,
+    `bay ${pick(/[\d.]+–[\d.]+ m, median/)}; ${pick(/new 0\/\d+ placed/)}`);
+}
+// 18. junctions and paving (tools/test-surfaces.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-surfaces.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const pick = re => (out.match(re) || [])[0] || '?';
+  check('junctions covered by asphalt, paving triangulates whole', ok, pick(/\d+ samples within 12 m of \d+ junctions, \d+ on no asphalt/));
+}
+
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
