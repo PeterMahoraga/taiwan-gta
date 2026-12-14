@@ -10,6 +10,7 @@
 //
 // MRT (setMetro): the tracks the game's trains run on, in each line's
 // colour, the stations and, zoomed in, the numbered exits.
+import { drawAirport } from './airportMap.js';
 const COLORS = {
   sea: '#1d3a4f', land: '#2e3236', dataArea: '#34383c', green: '#36503a', water: '#3f7ea6',
   road: '#9ea3a7', main: '#e8e4d8', bridge: '#b9ab84', walk: '#4c5156', subway: '#e0503c', rail: '#d8d8d8',
@@ -50,6 +51,8 @@ export class BigMap {
   }
   // info: { lines: {code: {name, color}}, tracks: [{line, pts}], stations: [{name, c, lines}], exits: [{ref, c}] }
   setMetro(info) { this.metro = info; }
+  // airport: info = Airport.mapInfo(); live() -> { airliners, aircraft } for the markers
+  setAirport(info, live) { this.airport = info; this.airportLive = live; }
   drawMetro(g, s) {
     const M = this.metro; if (!M) return;
     const hex = c => '#' + c.toString(16).padStart(6, '0');
@@ -156,6 +159,7 @@ export class BigMap {
       }
     }
     this.drawMetro(g, s);
+    if (this.airport) drawAirport(g, this.airport, (x, z) => this.toScreen(x, z), s, this.airportLive ? this.airportLive() : {});
     // route
     if (this.route) {
       g.strokeStyle = COLORS.route; g.lineWidth = Math.max(3, 4 * s); g.globalAlpha = 0.9;
@@ -183,7 +187,7 @@ export class BigMap {
     g.beginPath(); g.moveTo(0, 12); g.lineTo(-8, -9); g.lineTo(0, -4); g.lineTo(8, -9); g.closePath(); g.fill(); g.stroke();
     g.restore();
     // legend, scale bar
-    const legendH = this.metro ? 162 : 118;
+    const legendH = (this.metro ? 162 : 118) + (this.airport ? 22 : 0);
     g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 330, legendH);
     g.fillStyle = COLORS.text;
     g.fillText('地圖（M 或 Esc 關閉，遊戲暫停中）', 22, 34);
@@ -203,6 +207,7 @@ export class BigMap {
       g.fillText('捷運：彩色線可搭乘，在月台按 E 上車', 22, ly + 22);
       ly += 44;
     }
+    if (this.airport) { g.fillText('藍圈 H 直升機、綠圈 ✈ 戰鬥機：走近按 E 駕駛', 22, ly); ly += 22; }
     g.fillStyle = COLORS.text; g.fillText('© OpenStreetMap contributors', 22, ly);
     const nice = [1, 2, 5]; let len = 1;
     for (let e = 0; e < 7; e++) for (const n of nice) { const L = n * 10 ** e; if (L * s <= 160) len = L; }

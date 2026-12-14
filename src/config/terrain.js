@@ -37,3 +37,14 @@ export const TERRAIN = {
     canopy: { from: [520, 800], minH: [8, 20], uvScale: 48, strength: 0.75 },
   },
 };
+
+// Ground past the OSM street data (src/city.js buildBase): concrete fades into
+// field plots from `start` m outside the data bounds over `blend` m.
+// fallow and path are linear RGB (shader literals); color goes through THREE.Color.
+export const OUTSKIRTS = {
+  start: 250, blend: 400,
+  color: 0x587632,
+  plot: [60, 35],                 // m, field plot size (x, z)
+  fallow: '0.16,0.11,0.06',
+  path: '0.19,0.15,0.10', pathW: '0.7',
+};

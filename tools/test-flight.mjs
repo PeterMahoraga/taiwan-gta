@@ -1,0 +1,127 @@
+// Helicopter and fighter jet flight test (node + Rapier, no browser).
+// src/flight.js against a flat ground with a runway-length strip and one
+// 60 m tower. Simple autopilots press the same inputs a player would (W/S,
+// A/D, Space/Shift, G). Checks take-off, hover, forward flight, turning,
+// landing without breaking, the jet's stall, and that hitting the ground or
+// the tower wrecks the aircraft. It does NOT show what the screen looks like.
+import RAPIER from '@dimforge/rapier3d-compat';
+import { Aircraft } from '../src/flight.js';
+import { HELI, JET } from '../src/config/aviation.js';
+
+await RAPIER.init();
+let fail = 0;
+const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) fail++; };
+const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+world.createCollider(RAPIER.ColliderDesc.cuboid(6000, 0.5, 6000).setTranslation(0, -0.5, 0));
+world.createCollider(RAPIER.ColliderDesc.cuboid(15, 30, 15).setTranslation(0, 30, 800));   // tower
+world.step();
+const env = {
+  ray(x, y, z, len){ const h = world.castRay(new RAPIER.Ray({ x, y, z }, { x: 0, y: -1, z: 0 }), len, true); return h ? h.timeOfImpact : null; },
+  hit(sph){ for (const [x, y, z, r] of sph) if (world.intersectionWithShape({ x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, new RAPIER.Ball(r))) return true; return false; },
+};
+const DT = 1 / 60;
+const run = (a, secs, inp) => { for (let i = 0; i < secs / DT; i++) { a.step(DT, typeof inp === 'function' ? inp(a) : inp, env); if (a.crashed) break; } return a; };
+const deg = r => r * 180 / Math.PI;
+
+// ---- helicopter ------------------------------------------------------------
+{
+  const h = new Aircraft('heli', 0, 1.4, 0, 0); h.engine = true;
+  run(h, 10, {});
+  check(!h.crashed && h.p.y < 2 && h.contacts >= 3 && h.speed < 0.3, `heli: rotor spins up on the ground and it stays put (${h.p.y.toFixed(2)} m, ${h.speed.toFixed(2)} m/s)`);
+  run(h, 8, { up: 1 });
+  check(!h.crashed && h.p.y > 25, `heli: Space climbs (8 s -> ${h.p.y.toFixed(1)} m)`);
+  const y0 = h.p.y; run(h, 6, {});
+  check(Math.abs(h.v.y) < 1.2 && Math.abs(h.p.y - y0) < 8, `heli: no key -> nearly hovers (vertical ${h.v.y.toFixed(2)} m/s)`);
+  run(h, 15, { fwd: 1 });
+  const vf = Math.hypot(h.v.x, h.v.z);
+  check(!h.crashed && vf > 35 && h.p.y > 5, `heli: W flies forward (${(vf * 3.6).toFixed(0)} km/h at ${h.p.y.toFixed(0)} m)`);
+  const hd0 = h.heading; run(h, 2, { fwd: 1, turn: 1 });
+  let dh = deg(h.heading - hd0); dh = ((dh + 540) % 360) - 180;
+  check(dh < -50 && dh > -150 && !h.crashed, `heli: D turns right (${dh.toFixed(0)} deg in 2 s)`);
+  // holding S from cruise: it brakes, then backs up, but never fast
+  { const b = new Aircraft('heli', 0, 120, 0, 0); b.engine = true; b.rpm = 1; b.air = 1; b.v.set(0, 0, 45);
+    let back = 0; for (let i = 0; i < 40 / DT; i++) { b.step(DT, { fwd: -1 }, env); back = Math.max(back, -b.v.dot(THREEV(b))); }
+    check(!b.crashed && back < HELI.backMax + 1.5, `heli: holding S from 162 km/h brakes, then backs up no faster than ${(back * 3.6).toFixed(0)} km/h`); }
+  // stop, descend, land
+  run(h, 20, a => ({ fwd: clamp(-a.v.dot(THREEV(a)) / 12, -1, 1) }));
+  const slow = Math.hypot(h.v.x, h.v.z);
+  check(slow < 3, `heli: S brakes to a stop in the air (${slow.toFixed(1)} m/s)`);
+  let touchVs = null;
+  run(h, 120, a => { if (touchVs === null && a.contacts) touchVs = a.v.y; return { up: a.agl > 15 ? -1 : -0.3, fwd: clamp(-a.v.dot(THREEV(a)) / 12, -1, 1) }; });
+  check(!h.crashed && h.contacts >= 3, `heli: Shift lets it down and it lands on the skids (crashed: ${h.crashed} ${h.crashReason}, ${touchVs?.toFixed(2)} m/s at touch)`);
+  run(h, 3, {});
+  check(h.parked, `heli: standing still on the ground after landing (${h.speed.toFixed(2)} m/s)`);
+}
+function clamp(x, a, b){ return Math.max(a, Math.min(b, x)); }
+function THREEV(a){ const { Z } = a.axes(); return Z; }
+{
+  // into the tower
+  const h = new Aircraft('heli', 0, 40, 650, 0); h.engine = true; h.rpm = 1; h.v.set(0, 0, 30);
+  run(h, 10, { fwd: 1 });
+  check(h.crashed, `heli: flying into the tower wrecks it (${h.crashReason})`);
+  // dropped hard
+  const d = new Aircraft('heli', 200, 40, 0, 0); d.engine = false; d.rpm = 1;
+  run(d, 15, {});
+  check(d.crashed, `heli: engine off at 40 m, it drops and breaks on the ground (${d.crashReason})`);
+}
+
+// ---- jet -------------------------------------------------------------------
+// full throttle, level at 1500 m for 60 s, then a 30 s dive: a game top speed, not Mach 1.4
+{ const t = new Aircraft('jet', 0, 1500, 0, 0); t.engine = true; t.throttle = 1; t.gear = 0; t.gearDown = false; t.v.set(0, 0, 150);
+  run(t, 60, a => ({ thr: 1, pitch: clamp((a.v.y + (a.p.y - 1500) * 0.05) * 0.3, -1, 1) }));
+  const lv = t.speed;
+  run(t, 25, a => ({ thr: 1, pitch: clamp((a.v.y + 60) * -0.05 * -1, -1, 1) }));
+  check(!t.crashed && lv > 180 && lv < 235, `jet: level top speed ${(lv * 3.6).toFixed(0)} km/h (no supersonic flight over a 2 km city); diving ${(t.speed * 3.6).toFixed(0)} km/h`); }
+{
+  const j = new Aircraft('jet', 0, 1.95, -2000, 0); j.engine = true;
+  run(j, 4, {});
+  check(!j.crashed && j.contacts === 3 && j.speed < 0.5, `jet: stands on its 3 wheels with the throttle closed (${j.p.y.toFixed(2)} m)`);
+  // take-off roll: full throttle, pull at rotate speed
+  let lift = null;
+  run(j, 40, a => {
+    if (!lift && a.contacts === 0 && a.p.y > 4) lift = a.p.z + 2000;
+    if (a.contacts) return { thr: 1, pitch: a.speed > JET.vRotate ? -0.6 : 0 };
+    return { thr: 1, pitch: clamp((a.v.y - 25) * 0.08, -1, 1), gear: false };
+  });
+  check(!j.crashed && lift !== null && lift < 2000, `jet: full throttle and S at ${(JET.vRotate * 3.6).toFixed(0)} km/h lifts off within the runway (${lift?.toFixed(0)} m)`);
+  check(j.p.y > 150, `jet: climbs (${j.p.y.toFixed(0)} m after the roll)`);
+  run(j, DT, { gear: true }); run(j, 4, a => ({ pitch: clamp(a.v.y * 0.08, -1, 1), thr: 0 }));
+  check(j.gear < 0.05, 'jet: G raises the gear');
+  // level-ish flight, then a right turn
+  const hd0 = j.heading;
+  run(j, 6, a => ({ roll: deg(Math.asin(clamp(a.axes().X.y, -1, 1))) < 60 ? 1 : 0, thr: 0.5, pitch: -0.7 }));
+  let dh = deg(j.heading - hd0); dh = ((dh + 540) % 360) - 180;
+  check(!j.crashed && dh < -30, `jet: D rolls, S pulls round to the right (${dh.toFixed(0)} deg in 6 s)`);
+  // level out and slow down, then pull: stall
+  run(j, 6, a => ({ roll: clamp(-a.axes().X.y * 3, -1, 1), pitch: clamp(a.v.y / 20, -1, 1), thr: -1 }));
+  let maxA = 0, stalled = false;
+  run(j, 25, a => { maxA = Math.max(maxA, deg(a.alpha)); stalled ||= a.stalled; return { pitch: -1, roll: clamp(-a.axes().X.y * 3, -1, 1), thr: -1 }; });
+  check(stalled && maxA > JET.stall, `jet: slow with the stick held back it stalls (angle of attack up to ${maxA.toFixed(0)} deg, stall at ${JET.stall})`);
+}
+{
+  // landing: approach at 40 m, 80 m/s, gear down; hold a gentle sink, flare, brake
+  const j = new Aircraft('jet', 0, 40, -3000, 0); j.engine = true; j.throttle = 0.3; j.v.set(0, -3, 82); j.gearDown = true; j.gear = 1;
+  let touch = null, vsTouch = 0;
+  run(j, 90, a => {
+    if (touch === null && a.contacts > 0) { touch = a.p.z; vsTouch = a.v.y; }
+    const sink = a.agl > 12 ? -3.2 : -1.0;
+    return { pitch: a.contacts ? 0 : clamp((a.v.y - sink) * 0.25, -1, 1), thr: a.contacts ? -1 : (a.speed < 76 ? 1 : -1), roll: clamp(-a.axes().X.y * 3, -1, 1), brake: a.contacts > 0 };
+  });
+  check(!j.crashed && touch !== null, `jet: lands on its wheels (touch-down at ${vsTouch.toFixed(2)} m/s vertical; ${j.crashReason})`);
+  check(j.speed < 1 && touch !== null && j.p.z - touch < 2600, `jet: brakes to a stop on the runway (${(j.p.z - (touch ?? 0)).toFixed(0)} m after touch-down)`);
+}
+{
+  const j = new Aircraft('jet', 400, 60, 0, 0); j.engine = true; j.throttle = 0.6; j.v.set(0, 0, 100);
+  run(j, 10, { pitch: 1 });
+  check(j.crashed, `jet: diving into the ground wrecks it (${j.crashReason})`);
+  const b = new Aircraft('jet', 600, 30, 0, 0); b.engine = true; b.throttle = 0.25; b.v.set(0, -2, 80); b.gearDown = false; b.gear = 0;
+  run(b, 40, a => ({ pitch: clamp((a.v.y + 1.5) * 0.25, -1, 1) }));
+  check(b.crashed, `jet: landing with the gear up wrecks it (${b.crashReason})`);
+  for (let i = 0; i < 12 / DT; i++) b.step(DT, {}, env);
+  check(b.p.y > 0.6 && b.p.y < 2.5 && b.speed < 1.5, `jet: the gear-up wreck slides to a stop on the ground, not through it (${b.p.y.toFixed(2)} m, ${b.speed.toFixed(2)} m/s)`);
+  const t = new Aircraft('jet', 0, 30, 400, 0); t.engine = true; t.throttle = 0.6; t.v.set(0, 0, 90);
+  run(t, 10, a => ({ pitch: clamp((a.v.y) * 0.2, -1, 1) }));
+  check(t.crashed, `jet: flying into the tower wrecks it (${t.crashReason})`);
+}
+console.log(fail ? `${fail} FAILED` : 'ALL PASS');
+process.exit(fail ? 1 : 0);

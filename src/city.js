@@ -8,6 +8,7 @@ import { mergeByMaterial } from './geomerge.js';
 import { waterMaterial } from './waterSurface.js';
 import { cleanPolygon, edgeURanges, storeys, setTileRect, makeFacadeMaterial } from './facade.js';
 import { pbrOptions } from './pbr.js';
+import { OUTSKIRTS } from './config/terrain.js';
 import { buildElevated, deckClearance } from './elevated.js';
 import { treeGeometry, treeMaterial, leafColor } from './trees.js';
 import { TREES } from './config/trees.js';
@@ -176,6 +177,7 @@ export class CityStreamer{
   }
   async loadIndex(){
     this.index=await (await fetch('data/chunks/index.json')).json();
+    setOutskirtsArea(this.index.areaBoundsMeters);
     try{ this.names=await (await fetch('data/names.json')).json(); }catch(e){ this.names={}; }
     await this.loadKenneyProps();
     return this.index;
@@ -770,6 +772,10 @@ function makePropGeos(){
 // elevated roads from OSM. Streets, sidewalks, landuse ground and street
 // props are per chunk (CityStreamer.buildSurfaces / buildStreetProps).
 // Where no OSM ground data exists the city is concrete, never grass.
+// The street-data area (chunk index areaBoundsMeters); the road network's own
+// bounds reach kilometres further along a few long roads.
+const outskirtsRect={value:new THREE.Vector4()};
+export function setOutskirtsArea(a){ if(a) outskirtsRect.value.set(a.minX,a.minZ,a.maxX,a.maxZ); }
 export function buildBase(scene){
   const colliders=[]; const stats={props:0};
   const net=getNetwork();
@@ -781,6 +787,34 @@ export function buildBase(scene){
   const baseMat=new THREE.MeshStandardMaterial(pbrOptions('concrete',concreteTexture(),{color:0xa9a59d,roughness:0.97}));
   for(const k of ['map','normalMap','roughnessMap']) if(baseMat[k]){
     baseMat[k]=baseMat[k].clone(); baseMat[k].repeat.set(size/3,size/3); baseMat[k].needsUpdate=true; }
+  // Past the street data (OUTSKIRTS.start m outside its bounds) there are no
+  // buildings or streets, so the base turns from concrete into fields: a flown
+  // aircraft used to see one endless plaza across the basin.
+  const O=OUTSKIRTS;
+  outskirtsRect.value.set(b.minX,b.minZ,b.maxX,b.maxZ);
+  baseMat.onBeforeCompile=sh=>{
+    sh.uniforms.uRect=outskirtsRect;
+    sh.uniforms.uFade={value:new THREE.Vector2(O.start,O.blend)};
+    sh.uniforms.uField={value:new THREE.Color(O.color)};
+    sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec2 vWxz;')
+      .replace('#include <worldpos_vertex>','#include <worldpos_vertex>\nvWxz=(modelMatrix*vec4(transformed,1.0)).xz;');
+    sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>
+varying vec2 vWxz; uniform vec4 uRect; uniform vec2 uFade; uniform vec3 uField;
+float oHash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }`)
+      .replace('#include <map_fragment>',`#include <map_fragment>
+{ vec2 d=max(max(uRect.xy-vWxz,vWxz-uRect.zw),0.0);
+  float t=smoothstep(0.0,1.0,(length(d)-uFade.x)/uFade.y);
+  if(t>0.0){
+    vec2 cell=floor(vWxz/vec2(${O.plot[0]}.0,${O.plot[1]}.0));   // field plots, each its own shade
+    float h=oHash(cell), g=oHash(floor(vWxz/9.0));
+    vec3 f=uField*(0.78+0.34*h)*(0.94+0.12*g);
+    if(h>0.86) f=mix(f,vec3(${O.fallow}),0.6);                      // some plots ploughed
+    vec2 e=(0.5-abs(fract(vWxz/vec2(${O.plot[0]}.0,${O.plot[1]}.0))-0.5))*vec2(${O.plot[0]}.0,${O.plot[1]}.0);
+    if(min(e.x,e.y)<${O.pathW}) f=vec3(${O.path});                  // earth paths between plots (m)
+    diffuseColor.rgb=mix(diffuseColor.rgb,f,t);
+  } }`);
+  };
+  baseMat.customProgramCacheKey=()=>'baseOutskirts';
   const ground=new THREE.Mesh(new THREE.PlaneGeometry(size,size),baseMat);
   ground.rotation.x=-Math.PI/2; ground.position.set(cx,-0.12,cz);
   ground.receiveShadow=true; scene.add(ground);

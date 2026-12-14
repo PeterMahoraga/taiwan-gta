@@ -69,7 +69,7 @@ export function heightAt(x, z){
 
 // Forest green, darker higher up, grassland near the 1000 m summits, rock
 // only on cliffs; patchy brightness so the canopy is not one flat colour.
-const C_TOWN = new THREE.Color(0x8e8b83), C_LOW = new THREE.Color(0x3c5a2a), C_MID = new THREE.Color(0x304a22), C_ROCK = new THREE.Color(0x77736a), C_TOP = new THREE.Color(0x7f8a4c);
+const C_TOWN = new THREE.Color(0x587632), C_LOW = new THREE.Color(0x3c5a2a), C_MID = new THREE.Color(0x304a22), C_ROCK = new THREE.Color(0x77736a), C_TOP = new THREE.Color(0x7f8a4c);
 function patch(x, z){ // smooth value noise, about 0..1, period ~ 300 m
   const f = (a, b) => Math.sin(a * 0.021 + Math.sin(b * 0.013) * 2.1) * Math.sin(b * 0.019 + Math.sin(a * 0.017) * 1.7);
   return 0.5 + 0.35 * f(x, z) + 0.15 * f(z * 2.3 + 91, x * 2.3 - 37);
@@ -79,7 +79,8 @@ function colorFor(h, slope, out, x = 0, z = 0){
   if (h > 750) out.lerp(C_TOP, Math.min(1, (h - 750) / 300));
   out.multiplyScalar(0.84 + 0.32 * patch(x, z));
   out.lerp(C_ROCK, Math.min(1, Math.max(0, (slope - 0.75) / 0.45)));
-  // the lowest metres are where town meets the hills: grey-green, like the city ground
+  // the lowest metres (the basin floor past the street data) match the field
+  // colour of the base ground there (config OUTSKIRTS)
   if (h < 14) out.lerp(C_TOWN, 1 - Math.max(0, h - 2) / 12);
   return out;
 }

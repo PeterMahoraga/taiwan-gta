@@ -1,0 +1,230 @@
+import * as THREE from 'three';
+import { Aircraft } from './flight.js';
+import { Airport, buildCityPad } from './airport.js';
+import { Airliners } from './airliners.js';
+import { airlinerModel, heliModel, jetModel } from './aircraftModels.js';
+import { AIRPORT } from './config/aviation.js';
+// Airport, AI airliners and the player's aircraft in the running game:
+// drawing, Rapier bodies, getting in and out, the flying camera, the crash
+// fire and smoke, and the map markers. The flight physics is src/flight.js.
+//
+// Player aircraft: a helicopter on the NTUT campus pad near the start, a
+// helicopter on a Songshan helipad and a fighter on the Songshan north apron.
+
+const OFF = { heli: 1.32, jet: 1.95 };      // physics centre above the skids / wheels (src/flight.js)
+const REACH = { heli: 6.5, jet: 8.5 };      // how close the walker must be to get in (from the centre)
+const STEP = 1 / 60;
+const _v = new THREE.Vector3(), _w = new THREE.Vector3();
+
+export class Aviation {
+  constructor(scene, RAPIER, world){
+    this.scene = scene; this.R = RAPIER; this.world = world;
+    this.airport = new Airport();
+    scene.add(this.airport.build()); this.airport.addColliders(RAPIER, world);
+    buildCityPad(scene);
+    { const pd = AIRPORT.cityPad;   // the pad's top is 0.2 m up
+      world.createCollider(RAPIER.ColliderDesc.cylinder(0.1, 11).setTranslation(pd.x, 0.1, pd.z)); }
+    this.airliners = new Airliners(this.airport, { model: airlinerModel, RAPIER, world });
+    this.airliners.addTo(scene);
+    const sp = this.airport.spawnPoses();
+    this.craft = [];
+    this.add('heli', AIRPORT.cityPad.x, AIRPORT.cityPad.z, Math.PI, 0.2);
+    this.add('heli', sp.heli[1].x, sp.heli[1].z, sp.heli[1].yaw);
+    this.add('jet', sp.jet[0].x, sp.jet[0].z, sp.jet[0].yaw);
+    this.flying = null; this.fires = []; this.booms = [];
+    this.cam = { yaw: 0, off: null };
+    this.mapInfo = this.airport.mapInfo();
+  }
+  add(kind, x, z, yaw, y0 = 0){
+    const R = this.R, w = this.world;
+    const obj = kind === 'heli' ? heliModel() : jetModel();
+    obj.traverse(o => { if(o.isMesh){ o.castShadow = true; o.receiveShadow = true; } });
+    this.scene.add(obj);
+    const body = w.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, OFF[kind] + y0, z));
+    const box = (hx, hy, hz, cx, cy, cz) => w.createCollider(R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(cx, cy, cz), body);
+    if(kind === 'heli'){ box(1.0, 0.95, 2.3, 0, 0.15, 0.4); box(0.3, 0.35, 2.4, 0, 0.6, -4.4); }
+    else { box(1.0, 0.95, 7.4, 0, 0.05, 0.2); box(4.7, 0.15, 2.2, 0, -0.1, -1.4); box(0.12, 1.4, 1.5, 0, 1.9, -5.7); }
+    const c = { kind, obj, body, spawn: { x, y: OFF[kind] + y0, z, yaw }, rested: true, crashT: 0, fire: null };
+    c.a = new Aircraft(kind, x, OFF[kind] + y0, z, yaw);
+    c.env = this.env(body);
+    this.craft.push(c); this.sync(c, 0);
+    return c;
+  }
+  // the world as src/flight.js asks it, leaving out the aircraft's own body
+  env(body){
+    const R = this.R, w = this.world, flags = R.QueryFilterFlags.EXCLUDE_SENSORS;
+    const ray = new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), rot = { x: 0, y: 0, z: 0, w: 1 }, balls = new Map();
+    return {
+      ray(x, y, z, len){ ray.origin = { x, y, z }; const h = w.castRay(ray, len, true, flags, undefined, undefined, body); return h ? h.timeOfImpact : null; },
+      hit(sph){
+        for(const [x, y, z, r] of sph){
+          let b = balls.get(r); if(!b){ b = new R.Ball(r); balls.set(r, b); }
+          if(w.intersectionWithShape({ x, y, z }, rot, b, flags, undefined, undefined, body)) return true;
+        }
+        return false;
+      },
+    };
+  }
+  reset(c){
+    c.a = new Aircraft(c.kind, c.spawn.x, c.spawn.y, c.spawn.z, c.spawn.yaw);
+    c.rested = true; c.crashT = 0; if(c.fire){ c.fire.life = 0; c.fire = null; }
+    c.body.setTranslation({ x: c.spawn.x, y: c.spawn.y, z: c.spawn.z }, true);
+    c.body.setRotation({ x: 0, y: Math.sin(c.spawn.yaw / 2), z: 0, w: Math.cos(c.spawn.yaw / 2) }, true);
+  }
+  // the nearest aircraft the walker can get into, or null
+  nearest(x, y, z){
+    let best = null, bd = 1e9;
+    for(const c of this.craft){
+      if(c.a.crashed) continue;
+      const d = Math.hypot(c.a.p.x - x, c.a.p.z - z);
+      if(d < REACH[c.kind] && Math.abs(c.a.p.y - y) < 4 && d < bd){ bd = d; best = c; }
+    }
+    return best;
+  }
+  enter(c){
+    this.flying = c; c.a.engine = true; c.rested = false;
+    const f = _v.set(0, 0, 1).applyQuaternion(c.a.q); this.cam.yaw = Math.atan2(f.x, f.z); this.cam.off = null;
+  }
+  // may the pilot get out now?
+  canExit(){ const a = this.flying && this.flying.a; return !!a && (a.parked || (a.crashed && a.contacts > 0 && a.speed < 0.8)); }
+  // leave the aircraft: returns where the walker stands {x, y (feet), z}
+  exit(){
+    const c = this.flying; if(!c) return null;
+    this.flying = null; c.a.engine = false;
+    const a = c.a, side = _v.set(c.kind === 'heli' ? 2.6 : 3.4, 0, c.kind === 'heli' ? 0.6 : 1.5).applyQuaternion(a.q);
+    const x = a.p.x + side.x, z = a.p.z + side.z, top = a.p.y + 3;
+    const d = c.env.ray(x, top, z, 80);
+    return { x, y: d === null ? 0 : Math.max(0, top - d), z };
+  }
+
+  // one frame: airliners, the flown aircraft (stepped at 1/60 s), wrecks
+  // coming to rest, respawns far from the player, fire and smoke
+  update(dt, input, focus){
+    const ev = [];
+    this.airliners.update(dt);
+    for(const c of this.craft){
+      const a = c.a, flown = c === this.flying;
+      const far = Math.hypot(a.p.x - focus.x, a.p.z - focus.z);
+      const busy = flown || (!c.rested && far < 500);
+      if(busy){
+        const n = Math.max(1, Math.ceil(dt / STEP - 1e-6)), h = dt / n;
+        for(let i = 0; i < n; i++){
+          const wasCrashed = a.crashed;
+          a.step(h, flown ? (i === 0 ? input : { ...input, gear: false }) : {}, c.env);
+          if(a.crashed && !wasCrashed){ ev.push({ type: 'crash', craft: c, reason: a.crashReason }); this.boom(a.p); c.fire = this.fire(c); }
+        }
+        if(a.crashed) c.crashT += dt;
+        if(!flown && (a.parked || (a.crashed && a.contacts > 0 && a.speed < 0.3))) c.rested = true;
+        c.body.setNextKinematicTranslation({ x: a.p.x, y: a.p.y, z: a.p.z });
+        c.body.setNextKinematicRotation({ x: a.q.x, y: a.q.y, z: a.q.z, w: a.q.w });
+      }
+      // GTA style: a wreck, or an aircraft left far from its spot, comes back
+      // to its spot once the player is well away from both
+      if(!flown){
+        const spawnFar = Math.hypot(c.spawn.x - focus.x, c.spawn.z - focus.z);
+        const moved = Math.hypot(a.p.x - c.spawn.x, a.p.z - c.spawn.z) > 30 || a.crashed;
+        if(moved && far > 450 && spawnFar > 450) this.reset(c);
+        else if(!busy && a.rpm > 0) c.a.rpm = Math.max(0, a.rpm - dt * 0.2);   // rotor running down after landing
+      }
+      this.sync(c, dt);
+    }
+    this.updateFx(dt);
+    return ev;
+  }
+  sync(c, dt){
+    const a = c.a, o = c.obj;
+    o.quaternion.copy(a.q);
+    o.position.copy(a.p).sub(_v.set(0, OFF[c.kind], 0).applyQuaternion(a.q));
+    const u = o.userData;
+    if(c.kind === 'heli'){
+      u.rotor.rotation.y += a.rpm * dt * 38; u.tail.rotation.x += a.rpm * dt * 70;
+      u.blur.material.opacity = THREE.MathUtils.clamp((a.rpm - 0.35) * 0.55, 0, 0.32);
+      u.rotor.visible = a.rpm < 0.85;
+    } else {
+      u.gear.visible = a.gear > 0.5;
+      const ab = THREE.MathUtils.clamp((a.throttle - 0.7) / 0.3, 0, 1) * (a.crashed ? 0 : 1);
+      u.flame.material.opacity = ab * (0.65 + 0.2 * Math.sin(performance.now() * 0.05));
+      u.flame.scale.set(1, 0.5 + ab, 1);
+    }
+  }
+
+  // ---- crash fire and smoke ----------------------------------------------------
+  boom(p){
+    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 1.4, 0.4), transparent: true, opacity: 1, depthWrite: false }));
+    m.position.copy(p); this.scene.add(m); this.booms.push({ m, t: 0 });
+  }
+  fire(c){
+    const g = new THREE.Group(); this.scene.add(g);
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(1.1, 3, 10, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.1, 0.3), transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }));
+    g.add(flame);
+    const smokeMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 1, transparent: true, opacity: 0.5, depthWrite: false });
+    const puffs = [];
+    for(let i = 0; i < 14; i++){ const s = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), smokeMat.clone()); s.userData.t = i / 14 * 4; g.add(s); puffs.push(s); }
+    const f = { c, g, flame, puffs, life: 40 }; this.fires.push(f); return f;
+  }
+  updateFx(dt){
+    for(let i = this.booms.length - 1; i >= 0; i--){
+      const b = this.booms[i]; b.t += dt; const k = b.t / 0.9;
+      b.m.scale.setScalar(1 + 15 * Math.sqrt(Math.min(1, k))); b.m.material.opacity = Math.max(0, 1 - k);
+      if(k >= 1){ this.scene.remove(b.m); b.m.geometry.dispose(); b.m.material.dispose(); this.booms.splice(i, 1); }
+    }
+    for(let i = this.fires.length - 1; i >= 0; i--){
+      const f = this.fires[i]; f.life -= dt;
+      if(f.life <= 0 || f.c.fire !== f){
+        this.scene.remove(f.g); f.g.traverse(o => { if(o.isMesh){ o.geometry.dispose(); o.material.dispose(); } });
+        this.fires.splice(i, 1); continue;
+      }
+      const p = f.c.a.p; f.g.position.set(p.x, p.y - 0.4, p.z);
+      const fl = 0.85 + 0.25 * Math.sin(performance.now() * 0.03 + i);
+      f.flame.scale.set(fl, fl * (f.life > 8 ? 1 : f.life / 8), fl); f.flame.position.y = 1.2;
+      for(const s of f.puffs){
+        s.userData.t = (s.userData.t + dt) % 4; const t = s.userData.t;
+        s.position.set(Math.sin(t * 1.7 + s.id) * t * 0.6, 1.5 + t * 3.2, Math.cos(t * 1.3 + s.id) * t * 0.6);
+        s.scale.setScalar(0.8 + t * 1.1); s.material.opacity = 0.55 * (1 - t / 4) * Math.min(1, f.life / 8);
+      }
+    }
+  }
+
+  // ---- chase camera for the flown aircraft ----------------------------------------
+  // look: { yaw, pitch } offsets from the mouse; cast(o, d, len) -> distance or null
+  camera(camera, dt, look, cast){
+    const c = this.flying, a = c.a;
+    const f = _v.set(0, 0, 1).applyQuaternion(a.q);
+    const hdg = Math.atan2(f.x, f.z);
+    let d = hdg - this.cam.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    this.cam.yaw += d * Math.min(1, dt * (c.kind === 'jet' ? 4 : 2.5));
+    const sp = a.speed, jet = c.kind === 'jet';
+    const dist = jet ? 22 + Math.min(14, sp * 0.06) : 14 + Math.min(8, sp * 0.08);
+    const climb = jet ? Math.asin(THREE.MathUtils.clamp(f.y, -1, 1)) : 0;
+    const el = THREE.MathUtils.clamp(0.2 - climb * 0.75 + look.pitch, -0.5, 1.3);
+    const yaw = this.cam.yaw + Math.PI + look.yaw;
+    const target = new THREE.Vector3(a.p.x, a.p.y + (jet ? 2.2 : 1.6), a.p.z);
+    const want = _w.set(Math.sin(yaw) * Math.cos(el), Math.sin(el), Math.cos(yaw) * Math.cos(el)).multiplyScalar(dist);
+    if(!this.cam.off) this.cam.off = want.clone(); else this.cam.off.lerp(want, Math.min(1, dt * 6));
+    const off = this.cam.off.clone(), len = off.length(), dir = off.clone().divideScalar(len);
+    const hit = cast(target, dir, len);
+    const L = hit !== null && hit < len - 0.4 ? Math.max(2.5, hit - 0.4) : len;
+    camera.position.copy(target).addScaledVector(dir, L);
+    camera.lookAt(target);
+    return target;
+  }
+
+  // ---- HUD and maps -------------------------------------------------------------
+  hud(){
+    const c = this.flying; if(!c) return '';
+    const a = c.a, kmh = Math.round(a.speed * 3.6), alt = Math.round(a.agl >= 399 ? a.p.y : a.agl);
+    const small = s => '<br><span style="font-size:14px">' + s + '</span>';
+    if(a.crashed) return '墜毀！' + small(a.crashReason || '');
+    if(c.kind === 'heli')
+      return kmh + ' km/h' + small('高度 ' + alt + ' m・爬升 ' + a.v.y.toFixed(1) + ' m/s・旋翼 ' + Math.round(a.rpm * 100) + '%')
+        + small('W/S 前進後退　A/D 轉向　空白鍵 上升　Shift 下降' + (a.parked ? '　E 下機' : ''));
+    return kmh + ' km/h' + small('高度 ' + alt + ' m・油門 ' + Math.round(a.throttle * 100) + '%・起落架 ' + (a.gear > 0.99 ? '放下' : a.gear < 0.01 ? '收起' : '收放中'))
+      + (a.stalled ? '<br><span style="font-size:18px;color:#ff5a4a">失速！機頭往下（W）加速</span>' : '')
+      + small('W/S 機頭下/上　A/D 滾轉　空白鍵/Shift 油門　G 起落架' + (a.parked ? '　E 下機' : ''));
+  }
+  // what the maps draw: the airliners and the waiting aircraft
+  live(){
+    return { airliners: this.airliners.markers(),
+      aircraft: this.craft.filter(c => c !== this.flying && !c.a.crashed).map(c => ({ kind: c.kind, x: c.a.p.x, z: c.a.p.z })) };
+  }
+}

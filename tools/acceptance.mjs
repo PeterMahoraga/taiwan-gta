@@ -381,5 +381,23 @@ await RAPIER.init();
   check('trains: doors at the screen doors, edge holds, board, ride to the next station and get off on every track', ok, `${n}/${t} cases`);
 }
 
+// 24. helicopter and fighter flight physics (tools/test-flight.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-flight.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('flight: helicopter hover, climb, forward, turn, land, engine-off drop; fighter take-off, gear, turn, stall, landing, crashes into ground and walls', ok, `${n}/${t} cases`);
+}
+
+// 25. Songshan airport and AI airliners over two game hours (tools/test-airliners.mjs)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-airliners.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('airliners: runway matches RCSS, land / taxi / park / take off on the paving, clear of buildings, terrain and each other', ok, `${n}/${t} cases`);
+}
+
 console.log(`\n${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

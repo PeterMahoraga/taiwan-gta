@@ -39,7 +39,9 @@
     "smoke": "node tools/smoke-city.mjs",
     "build-metro": "node tools/build-metro.mjs",
     "test-metro": "node tools/test-metro.mjs",
-    "test-train": "node tools/test-train.mjs"
+    "test-train": "node tools/test-train.mjs",
+    "test-flight": "node tools/test-flight.mjs",
+    "test-airliners": "node tools/test-airliners.mjs"
   },
   "type": "module",
   "version": "0.1.0",
