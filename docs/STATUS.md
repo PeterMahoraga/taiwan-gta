@@ -667,3 +667,5 @@ A/D 轉向、Space 手煞車、C 換鏡頭、按住 B 回頭看、R 翻正、F3 
 - 未驗證：Windows 實機 FPS/手感/聲音/手機；噴漆廠修正後
   外觀；電扶梯完整搭乘手感。推送卡 GitHub App 授權（403），
   本輪變更尚在本機。
+
+- 2026-12-16：第十五輪已推上 main（ad5af70），首次 Pages 部署在 deploy-pages 步驟失敗（build 成功），此 commit 重新觸發部署。
