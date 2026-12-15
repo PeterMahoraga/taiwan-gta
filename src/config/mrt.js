@@ -39,4 +39,21 @@ export const MRT = {
   fill: 0.35,          // own colour added as light on station and car surfaces (src/mrt.js withFill)
   boardRadius: 32,       // m from a station's street point: E to ride
   station: { platform: 3.5, roof: 4.2, side: 0.6 },
+  // walk-in access (src/mrtAccess.js): street entrance -> escalators ->
+  // concourse -> escalators -> platform (ground light-rail stops: ramps and
+  // an at-grade crossing past the platform end instead)
+  access: {
+    escalatorAngle: 30,        // degrees, the usual escalator incline
+    escalatorSpeed: 0.5,       // m/s along the incline
+    flightRise: 4.5,           // m of rise per escalator flight at most
+    landing: 1.8,              // m flat landing between flights
+    concourseDrop: 5.9,        // m between platform and concourse levels
+    concourseClear: 3.2,       // elevated concourse at least this far over the street
+    entranceBankWidth: 3.9,    // two escalator lanes and a stair, across
+    platformBankWidth: 2.5,    // two escalator lanes against the platform's outer wall
+    rampSlope: 1 / 12,         // ground-station platform ramps
+    colliderWithin: 300,       // m from the camera: station colliders exist
+    colliderDrop: 430,         // ... and are dropped past this
+    stepSpacing: 0.42,         // m between animated escalator steps
+  },
 };

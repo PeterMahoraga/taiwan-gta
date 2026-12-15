@@ -102,6 +102,9 @@ export class BigMap {
   }
   // airport: info = Airport.mapInfo(); live() -> { airliners, aircraft } for the markers
   setAirport(info, live) { this.airport = info; this.airportLive = live; }
+  // economy markers: points() -> [{x,z,kind,label,color,icon}] (spray shops,
+  // mission objective, nearby pickups), drawn live each frame
+  setEconomy(points) { this.economyPoints = points; }
   setIsland(data) { this.island = data; this.relief = relief(data); this.layerKey = ''; data.onMapTile = () => { this.layerKey = ''; }; }
   // island layer cached in its own canvas until the view changes
   drawIsland(g, W, H, dpr) {
@@ -244,6 +247,21 @@ export class BigMap {
       g.fillStyle = '#ffd83d'; g.beginPath(); g.arc(X, Y, 5, 0, 7); g.fill();
       g.fillStyle = COLORS.text; g.fillText(name, X + 8, Y + 4);
     }
+    // economy markers (Pay 'n' Spray, mission target, pickups)
+    if (this.economyPoints) {
+      g.font = 'bold 12px sans-serif'; g.textAlign = 'left';
+      for (const p of this.economyPoints()) {
+        const [X, Y] = this.toScreen(p.x, p.z);
+        if (X < -60 || Y < -30 || X > W + 60 || Y > H + 30) continue;
+        const col = typeof p.color === 'number' ? '#' + p.color.toString(16).padStart(6, '0') : (p.color || '#ffd83d');
+        g.fillStyle = col; g.strokeStyle = '#000'; g.lineWidth = 1.5;
+        g.beginPath(); g.arc(X, Y, p.kind === 'spray' ? 8 : 6, 0, 7); g.fill(); g.stroke();
+        if (p.icon) { g.fillStyle = '#000'; g.textAlign = 'center'; g.fillText(p.icon, X, Y + 4); g.textAlign = 'left'; }
+        if (p.label && (p.kind === 'spray' || p.kind === 'objective')) {
+          g.fillStyle = COLORS.text; g.fillText(p.label, X + 11, Y + 4);
+        }
+      }
+    }
     // waypoint
     if (this.waypoint) {
       const [X, Y] = this.toScreen(this.waypoint.x, this.waypoint.z);
@@ -257,7 +275,7 @@ export class BigMap {
     g.beginPath(); g.moveTo(0, 12); g.lineTo(-8, -9); g.lineTo(0, -4); g.lineTo(8, -9); g.closePath(); g.fill(); g.stroke();
     g.restore();
     // legend, scale bar
-    const legendH = (this.metro ? 162 : 118) + (this.airport ? 22 : 0) + (this.island ? 22 : 0) + (this.mrt ? 22 : 0);
+    const legendH = (this.metro ? 162 : 118) + (this.airport ? 22 : 0) + (this.island ? 22 : 0) + (this.mrt ? 22 : 0) + (this.economyPoints ? 22 : 0);
     g.textAlign = 'left'; g.font = '14px sans-serif'; g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, 12, 440, legendH);
     g.fillStyle = COLORS.text;
     g.fillText('地圖（M 或 Esc 關閉，遊戲暫停中）', 22, 34);
@@ -277,9 +295,10 @@ export class BigMap {
       g.fillText('捷運：彩色線可搭乘，在月台按 E 上車', 22, ly + 22);
       ly += 44;
     }
-    if (this.mrt) { g.fillText(`捷運與輕軌 ${this.mrt.length} 條線：走到車站入口按 E 候車`, 22, ly); ly += 22; }
+    if (this.mrt) { g.fillText(`捷運與輕軌 ${this.mrt.length} 條線：車站入口搭電扶梯進站，月台候車按 E 上車`, 22, ly); ly += 22; }
     if (this.airport) { g.fillText('藍圈 H 直升機、綠圈 ✈ 戰鬥機、停機坪上的民航機：走近按 E 駕駛', 22, ly); ly += 22; }
     if (this.island) { g.fillText('設好導航點後按 F：快速移動過去', 22, ly); ly += 22; }
+    if (this.economyPoints) { g.fillText('噴漆廠消星修車；計程車/救護/消防/警車按 V 任務賺錢', 22, ly); ly += 22; }
     g.fillStyle = COLORS.text; g.fillText('© OpenStreetMap contributors', 22, ly);
     const nice = [1, 2, 5]; let len = 1;
     for (let e = 0; e < 7; e++) for (const n of nice) { const L = n * 10 ** e; if (L * s <= 160) len = L; }

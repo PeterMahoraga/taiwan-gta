@@ -123,6 +123,12 @@ export class Passengers {
       s.body.setMatrixAt(s.i, m); s.top.setMatrixAt(s.i, m); s.top.setColorAt(s.i, TOPS[p.top]); s.i++;
     }
   }
+  // one standing figure at a world matrix (feet at its origin, facing +z of
+  // the matrix): platform crowds and passengers walking through the doors
+  addOne(m, kind, top){
+    const s = this.sets[KINDS + (kind % KINDS)]; if (s.i >= s.n) return;
+    s.body.setMatrixAt(s.i, m); s.top.setMatrixAt(s.i, m); s.top.setColorAt(s.i, TOPS[top % TOPS.length]); s.i++;
+  }
   end(){
     for (const s of this.sets){ for (const m of [s.body, s.top]){ m.count = s.i; m.instanceMatrix.needsUpdate = true; } s.top.instanceColor.needsUpdate = true; }
   }

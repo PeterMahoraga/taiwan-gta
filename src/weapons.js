@@ -35,32 +35,57 @@ export class PlayerWeapons{
     this.guns = [null, pistol(), smg()];
     for (const g of this.guns) if (g) { g.position.set(0, -0.31, 0.0); g.scale.setScalar(1.5); g.visible = false; el.add(g); }
     this.index = 0;
-    this.ammo = WEAPONS.map(w => w.mag || 0);
+    this.ammo = WEAPONS.map(w => w.mag || 0);              // rounds in the magazine
+    this.reserve = WEAPONS.map(w => (w.mag || 0) * 3);     // spare rounds carried (pickups add more)
     this.cool = 0; this.reloadT = 0; this.trigger = false; this.triggerWas = false;
   }
   get w(){ return WEAPONS[this.index]; }
   get gun(){ return this.guns[this.index]; }
-  set(i){ if (i === this.index) return; this.index = i; this.reloadT = 0; this.cool = 0.15; this.show(true); }
+  set(i){ if (i < 0 || i >= WEAPONS.length || i === this.index) return; this.index = i; this.reloadT = 0; this.cool = 0.15; this.show(true); }
   show(on){ this.guns.forEach((g, k) => { if (g) g.visible = on && k === this.index; }); }
-  reload(){ const w = this.w; if (!w.mag || this.reloadT > 0 || this.ammo[this.index] === w.mag) return false; this.reloadT = w.reload; return true; }
+  // weapon pickup: add spare rounds by weapon id ('pistol'/'smg') or index;
+  // returns how many were added (0 for melee / unknown id)
+  addAmmo(idOrIndex, n){
+    const i = typeof idOrIndex === 'number' ? idOrIndex : WEAPONS.findIndex(w => w.id === idOrIndex);
+    if (i < 0 || i >= WEAPONS.length || !WEAPONS[i].mag || !(n > 0)) return 0;
+    this.reserve[i] += Math.round(n); return Math.round(n);
+  }
+  ammoState(){ return WEAPONS.map((w, i) => ({ id: w.id, mag: this.ammo[i], reserve: this.reserve[i] })); }
+  reload(){
+    const w = this.w;
+    if (!w.mag || this.reloadT > 0 || this.ammo[this.index] >= w.mag || this.reserve[this.index] <= 0) return false;
+    this.reloadT = w.reload; return true;
+  }
+  // move rounds reserve -> magazine (called when the reload timer ends);
+  // a short reserve only partly fills the magazine, SA-style
+  finishReload(){
+    const w = this.w, i = this.index;
+    const take = Math.min(w.mag - this.ammo[i], this.reserve[i]);
+    this.ammo[i] += take; this.reserve[i] -= take;
+  }
   muzzleWorld(out = new THREE.Vector3()){ const g = this.gun; return g ? g.userData.muzzle.getWorldPosition(out) : null; }
   // returns how many shots to fire this frame, and whether the trigger clicked on empty
   // latched: a click that went down and up between two frames still counts
   step(dt, latched = false){
     const w = this.w, press = latched || (this.trigger && !this.triggerWas); this.triggerWas = this.trigger;
     this.cool = Math.max(0, this.cool - dt);
-    if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { this.reloadT = 0; this.ammo[this.index] = w.mag; } return { shots: 0 }; }
+    if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { this.reloadT = 0; this.finishReload(); } return { shots: 0 }; }
     const want = w.auto ? (this.trigger || press) : press;
     if (!want || this.cool > 0) return { shots: 0 };
-    if (w.mag && this.ammo[this.index] <= 0) { this.reloadT = w.reload; return { shots: 0, empty: true, reloading: true }; }
+    if (w.mag && this.ammo[this.index] <= 0) {
+      if (this.reserve[this.index] > 0) { this.reloadT = w.reload; return { shots: 0, empty: true, reloading: true }; }
+      this.cool = 0.25;   // dry click, no reload coming: find an ammo pickup
+      return { shots: 0, empty: true, noAmmo: true };
+    }
     this.cool = 1 / w.rate;
-    if (w.mag) { this.ammo[this.index]--; if (this.ammo[this.index] === 0) this.reloadT = w.reload; }
+    if (w.mag) { this.ammo[this.index]--; if (this.ammo[this.index] === 0 && this.reserve[this.index] > 0) this.reloadT = w.reload; }
     return { shots: 1, reloading: this.reloadT > 0 };
   }
   hudText(){
     const w = this.w;
     if (!w.mag) return w.name;
     if (this.reloadT > 0) return w.name + '　換彈中…';
-    return w.name + '　' + this.ammo[this.index] + ' / ' + w.mag;
+    if (this.ammo[this.index] <= 0 && this.reserve[this.index] <= 0) return w.name + '　沒子彈（撿彈藥）';
+    return w.name + '　' + this.ammo[this.index] + ' / ' + this.reserve[this.index];
   }
 }

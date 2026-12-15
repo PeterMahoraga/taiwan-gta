@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // Self-made procedural articulated low-poly character (no external model).
 // Mixamo skeletal animation is a documented gap (needs Adobe login, not
 // obtained); procedural keyframe poses with cross-fade blending are used
@@ -8,9 +9,47 @@ import * as THREE from 'three';
 export const ANIM_STATES=['idle','walk','run','sprint','jump','land','swim',
   'enterVehicle','ride','aim','shoot','hit','fall','climb','aimwalk','punch'];
 const mat=(c,r=0.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
-function limb(w,len,color){
+// shared vertex-colour materials, one per roughness bucket (see mergeRigid)
+const BUCKET_MATS={};
+function bucketMaterial(r){
+  const k=Math.round(r*5);
+  return BUCKET_MATS[k]||(BUCKET_MATS[k]=
+    new THREE.MeshStandardMaterial({vertexColors:true,roughness:k/5}));
+}
+// Merge the opaque meshes under `node` (not crossing into the excluded
+// animated subgroups) into one mesh per roughness bucket, colours baked
+// into vertices. The merged meshes are added to `node` itself.
+function mergeRigid(node,exclude){
+  const skip=new Set(exclude), meshes=[];
+  const walk=o=>{ for(const ch of o.children){ if(skip.has(ch)) continue;
+    if(ch.isMesh&&!ch.material.transparent) meshes.push(ch); else walk(ch); } };
+  walk(node);
+  if(meshes.length<2) return;
+  node.updateMatrixWorld(true);
+  const inv=node.matrixWorld.clone().invert(), by=new Map();
+  for(const m of meshes){
+    const k=Math.round((m.material.roughness??0.85)*5);
+    let g=m.geometry.index?m.geometry.toNonIndexed():m.geometry.clone();
+    for(const a of Object.keys(g.attributes))
+      if(!['position','normal','uv'].includes(a)) g.deleteAttribute(a);
+    const col=m.material.color, n=g.attributes.position.count, c=new Float32Array(n*3);
+    for(let i=0;i<n;i++){ c[i*3]=col.r; c[i*3+1]=col.g; c[i*3+2]=col.b; }
+    g.setAttribute('color',new THREE.BufferAttribute(c,3));
+    g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv,m.matrixWorld));
+    if(!by.has(k)) by.set(k,{geos:[],cast:false});
+    const b=by.get(k); b.geos.push(g); b.cast=b.cast||m.castShadow;
+    m.parent.remove(m); m.geometry.dispose();
+  }
+  for(const [k,b] of by){
+    const mesh=new THREE.Mesh(b.geos.length>1?mergeGeometries(b.geos,false):b.geos[0],
+      bucketMaterial(k/5));
+    mesh.castShadow=b.cast;
+    node.add(mesh);
+  }
+}
+function limb(w,len,color,r=0.85){
   const g=new THREE.Group();
-  const m=new THREE.Mesh(new THREE.CapsuleGeometry(w,len,3,8),mat(color));
+  const m=new THREE.Mesh(new THREE.CapsuleGeometry(w,len,3,8),mat(color,r));
   m.position.y=-len/2; m.castShadow=true; g.add(m); return g;
 }
 export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
@@ -64,7 +103,7 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
     const sh=new THREE.Group(); sh.position.set(0.27*side*build,0.52,0); torso.add(sh);
     sh.add(limb(0.065*build,0.24,shirt));
     const el=new THREE.Group(); el.position.y=-0.32; sh.add(el);
-    el.add(limb(0.055,0.22,skin));
+    el.add(limb(0.055,0.22,skin,0.65));   // same bucket as the hand: they merge
     const hand=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.13,0.04),mat(skin,0.65));
     hand.position.y=-0.34; el.add(hand);
     return {sh,el};
@@ -81,6 +120,17 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
   // the figure faces +z, so its own right side is -x
   const armL=mkArm(1),armR=mkArm(-1),legL=mkLeg(1),legR=mkLeg(-1);
   root.scale.setScalar(height);
+  // Merge the meshes that move as one rigid piece (chest+backpack,
+  // head+hair+hat+glasses, forearm+hand, shin+shoe) into vertex-coloured
+  // buckets by roughness: ~18-22 meshes -> ~11-13 per character, which is
+  // what bounds draw calls with a street full of NPCs. Geometry and colours
+  // are unchanged; transparent parts (helmet visor) stay separate, and the
+  // animated groups themselves are untouched.
+  root.updateMatrixWorld(true);
+  mergeRigid(torso,[neck,armL.sh,armR.sh]);
+  mergeRigid(neck,[]);
+  mergeRigid(armL.el,[]); mergeRigid(armR.el,[]);
+  mergeRigid(legL.knee,[]); mergeRigid(legR.knee,[]);
   let phase=0, state='idle', prevState='idle', blendT=1;
   let oneShot=null, oneShotT=0;
   let climbPhase='reach', climbP=0;   // climb progress from src/climb.js

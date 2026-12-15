@@ -136,8 +136,9 @@ export class CityStreamer{
       emissiveMap:atlas.emissiveMap,emissive:0xffffff,emissiveIntensity:0,roughness:0.92,
       vertexColors:true});
     this.roofMat=new THREE.MeshStandardMaterial({map:roofTexture(),color:0xc4c4c4,roughness:0.97});
-    this.detailMat=new THREE.MeshStandardMaterial({color:0x9aa0a4,roughness:0.65,metalness:0.35});
-    this.arcadeMat=new THREE.MeshStandardMaterial({color:0xcabfa8,roughness:0.9});
+    // roof details (parapets, water tanks, AC units) and arcade colonnades
+    // share one vertex-colour mesh per chunk (colours baked per geometry)
+    this.detailMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.8,metalness:0.15});
     this.impostorMat=new THREE.MeshStandardMaterial({color:0xb8b2a4,roughness:0.95});
     // OSM ground: 4 materials per chunk (draw calls stay low). Kinds that
     // share a texture are merged and told apart by vertex colour. Each kind
@@ -149,7 +150,7 @@ export class CityStreamer{
       asphalt:new THREE.MeshStandardMaterial(pbrOptions('asphalt',roadTexture(),{vertexColors:true,roughness:0.95,...off(4)})),
       paving:new THREE.MeshStandardMaterial(pbrOptions('concrete',sidewalkTexture(),{vertexColors:true,roughness:0.95,...off(2)})),
       grass:new THREE.MeshStandardMaterial(pbrOptions('grass',grassTexture(),{roughness:1,...off(3)})),
-      sidewalk:new THREE.MeshStandardMaterial(pbrOptions('concrete',sidewalkTexture(),{color:0xe4ddd0,roughness:0.93})),
+      // raised sidewalks merge into the paving mesh (tint via vertex colour)
     };
     // kind -> [material, y, uv metres per repeat, tint]
     this.surfKinds={
@@ -205,17 +206,36 @@ export class CityStreamer{
     }catch(e){ console.warn('Kenney street light unavailable, using procedural lamps',e); }
   }
   setQuality(q){
+    this.quality=q;
     if(q==='low'){ this.radii={near:300,mid:520,far:800,props:200}; this.detailScale=0.45; }
     else if(q==='medium'){ this.radii={near:380,mid:680,far:1050,props:260}; this.detailScale=0.75; }
     else { this.radii={near:430,mid:760,far:1250,props:320}; this.detailScale=1; }
     // force LOD re-evaluation next update
     for(const e of this.loaded.values()) e.lod=-1;
+    if(this.fogFar) this.setFogFar(this.fogFar);
   }
   setNight(night){
+    this.night=night;
     this.facadeMat.emissiveIntensity=night?0.85:0;
     this.signMat.emissiveIntensity=night?0.55:0;
     this.propMats.lampHead.emissiveIntensity=night?2.4:0;
     this.propMats.glow.opacity=night?0.75:0;
+    // opacity 0 still costs a draw call per chunk in daytime: hide outright
+    for(const e of this.loaded.values())
+      e.group.traverse(o=>{ if(o.isPoints&&o.material===this.propMats.glow) o.visible=night; });
+  }
+  // Optional (main.js may call with scene.fog.far each timecycle change):
+  // mid/far chunks past the fog are solid fog colour, so shrink those radii
+  // to the fog. Near (colliders, detail) never shrinks. Default radii are
+  // unchanged until this is called; quality radii cap the result.
+  setFogFar(fogFar){
+    this.fogFar=fogFar;
+    const cap={low:[520,800],medium:[680,1050],high:[760,1250]}[this.quality||'high'];
+    const mid=Math.min(cap[0],Math.max(520,fogFar*0.85));
+    const far=Math.min(cap[1],Math.max(mid+120,fogFar+180));
+    if(Math.abs(mid-this.radii.mid)<40&&Math.abs(far-this.radii.far)<40) return;
+    this.radii.mid=mid; this.radii.far=far;
+    for(const e of this.loaded.values()) e.lod=-1;   // re-evaluate next update
   }
   buildSurfaces(surf,group,colliders,lod){
     if(lod>=1) return this.buildSurfacesFar(surf,group);
@@ -233,15 +253,15 @@ export class CityStreamer{
       }
       byMat[mat].push(g);
     }
-    for(const [mat,geos] of Object.entries(byMat)){
-      if(!geos.length) continue;
-      const g=geos.length===1?geos[0]:mergeGeometries(geos,false);
-      const m=new THREE.Mesh(g,this.surfMats[mat]); m.receiveShadow=true; group.add(m);
-    }
     if(surf.sidewalk&&surf.sidewalk.length){
       let g=null; try{ g=raisedSurface(surf.sidewalk,0,0.15,this.uvSidewalk); }catch(e){ console.warn('sidewalk',e); }
       if(g){
-        const m=new THREE.Mesh(g,this.surfMats.sidewalk); m.receiveShadow=true; group.add(m);
+        // merged into the paving mesh, tinted like the old sidewalk material
+        col.set(0xe4ddd0).convertSRGBToLinear();
+        const c=new Float32Array(g.attributes.position.count*3);
+        for(let i=0;i<c.length;i+=3){ c[i]=col.r; c[i+1]=col.g; c[i+2]=col.b; }
+        g.setAttribute('color',new THREE.BufferAttribute(c,3));
+        byMat.paving.push(g);
         // 15 cm curb physics: the sidewalk slab as a trimesh (near LOD only)
         if(lod===0){
           const pos=g.attributes.position.array;
@@ -250,11 +270,20 @@ export class CityStreamer{
         }
       }
     }
+    for(const [mat,geos] of Object.entries(byMat)){
+      if(!geos.length) continue;
+      // flat surfaces are indexed, the raised sidewalk is not: unify first
+      const list=geos.some(g=>!g.index)?geos.map(g=>g.index?g.toNonIndexed():g):geos;
+      const g=list.length===1?list[0]:mergeGeometries(list,false);
+      const m=new THREE.Mesh(g,this.surfMats[mat]); m.receiveShadow=true; group.add(m);
+    }
   }
   // Trees on OSM parks (grass) and school grounds (campus): jittered grid,
   // never inside a building footprint or within TREES.ground.clear metres of
   // one, never on a carriageway.
-  buildGroundTrees(surf,buildings,group){
+  // returns tree placements [x,y,z,ry,scale,colourSeed]; buildStreetProps
+  // draws them in the same InstancedMesh as the street trees (one call)
+  buildGroundTrees(surf,buildings){
     const T=TREES.ground, pts=[];
     const rings=k=>(surf[k]||[]).map(poly=>poly.map(r=>{ const a=[]; for(let i=0;i<r.length;i+=2) a.push([r[i],r[i+1]]); return a; }));
     const inPoly=(x,z,poly)=>pointInPoly(x,z,poly[0])&&!poly.slice(1).some(h=>pointInPoly(x,z,h));
@@ -278,13 +307,8 @@ export class CityStreamer{
           }
       }
     }
-    if(!pts.length) return;
-    const im=new THREE.InstancedMesh(treeGeometry('street'),treeMaterial(),pts.length);
-    const d=new THREE.Object3D(), c=new THREE.Color();
-    pts.forEach((p,k)=>{ d.position.set(p[0],p[1],p[2]); d.rotation.set(0,p[3],0); d.scale.setScalar(p[4]); d.updateMatrix();
-      im.setMatrixAt(k,d.matrix); let r=p[3]/6.283; im.setColorAt(k,leafColor(()=>(r=(r*9.73+0.37)%1),c)); });
-    im.name='groundTrees'; im.castShadow=true; im.receiveShadow=true; group.add(im);
     this.propKinds=this.propKinds||{}; this.propKinds.groundTrees=(this.propKinds.groundTrees||0)+pts.length;
+    return pts.map(p=>[...p,p[3]/6.283]);
   }
   // mid LOD: one untextured mesh, kinds told apart by vertex colour
   buildSurfacesFar(surf,group){
@@ -321,7 +345,7 @@ export class CityStreamer{
   }
   // Trees, lamps, bins, hydrants along OSM roads that have sidewalks.
   // A segment belongs to the chunk holding its midpoint (no duplicates).
-  buildStreetProps(meta,group,lod){
+  buildStreetProps(meta,group,lod,groundTrees=[]){
     const net=getNetwork(); if(!net) return;
     const b=meta.bounds;
     const trees=[],lamps=[],bins=[],hydrants=[],boxes=[],busPoles=[],scooters=[];
@@ -431,11 +455,18 @@ export class CityStreamer{
         dummy.scale.set(1,1,1); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix); });
       im.castShadow=shadow; im.receiveShadow=true; group.add(im); return im;
     };
-    // 行道樹: lumpy low-poly crown + trunk (src/trees.js), one green per tree
-    if(trees.length){
-      const im=inst(treeGeometry('street'),treeMaterial(),trees), c=new THREE.Color();
-      trees.forEach((t,i)=>{ let r=Math.abs(Math.sin(t[0]*12.9898+t[2]*78.233))%1;
-        im.setColorAt(i,leafColor(()=>(r=(r*9.73+0.37)%1),c)); });
+    // 行道樹 + park/campus trees: lumpy low-poly crown + trunk (src/trees.js),
+    // one green per tree, one InstancedMesh for both
+    const allTrees=trees.map(t=>[t[0],t[1],t[2],t[3],1,
+      Math.abs(Math.sin(t[0]*12.9898+t[2]*78.233))%1]).concat(groundTrees);
+    if(allTrees.length){
+      const im=new THREE.InstancedMesh(treeGeometry('street'),treeMaterial(),allTrees.length);
+      const c=new THREE.Color();
+      allTrees.forEach((t,i)=>{ dummy.position.set(t[0],t[1],t[2]); dummy.rotation.set(0,t[3],0);
+        dummy.scale.setScalar(t[4]); dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix);
+        let r=t[5]; im.setColorAt(i,leafColor(()=>(r=(r*9.73+0.37)%1),c)); });
+      im.name='trees'; im.userData.groundStart=trees.length;   // park/campus trees follow street trees
+      im.castShadow=true; im.receiveShadow=true; group.add(im);
     }
     // boxes (transformers, mailboxes, bus-stop panels): one unit-box InstancedMesh
     if(boxes.length){
@@ -462,7 +493,9 @@ export class CityStreamer{
       const pg=new THREE.BufferGeometry();
       pg.setAttribute('position',new THREE.Float32BufferAttribute(
         lamps.flatMap(p=>[p[0]+Math.sin(p[3])*reach,hy,p[2]+Math.cos(p[3])*reach]),3));
-      group.add(new THREE.Points(pg,this.propMats.glow));
+      const glow=new THREE.Points(pg,this.propMats.glow);
+      glow.visible=!!this.night;   // setNight toggles loaded chunks
+      group.add(glow);
     }
     this.propCount=(this.propCount||0)+trees.length+lamps.length+bins.length+hydrants.length
       +boxes.length+busPoles.length+scooters.length;
@@ -645,40 +678,45 @@ export class CityStreamer{
         }
       }
     }
-    if(bGeos.length){
+    if(bGeos.length||canopyGeos.length){
       // ExtrudeGeometry groups: 0 = caps (roof/floor), 1 = side walls.
       // mergeByMaterial keeps those groups (materialIndex stays 0 or 1).
-      const merged=mergeByMaterial(bGeos,2);
+      // Canopy slabs (building=roof, open underneath) draw in the same mesh;
+      // the collider below is built from the buildings only, so cars still
+      // drive under a canopy.
+      const merged=mergeByMaterial(bGeos.concat(canopyGeos),2);
       const mesh=new THREE.Mesh(merged,[this.roofMat,this.facadeMat]);
       mesh.castShadow=lod===0; mesh.receiveShadow=true; group.add(mesh);
       // physics: the real extruded footprints as one trimesh (the old bbox
       // boxes reached across alleys and blocked small streets)
-      if(lod===0){
-        const pos=merged.attributes.position.array;
-        const idx=merged.index?merged.index.array:Uint32Array.from({length:pos.length/3},(_,i)=>i);
+      if(lod===0&&bGeos.length){
+        const solid=canopyGeos.length?mergeByMaterial(bGeos,2):merged;
+        const pos=solid.attributes.position.array;
+        const idx=solid.index?solid.index.array:Uint32Array.from({length:pos.length/3},(_,i)=>i);
         colliders.push({trimesh:{vertices:new Float32Array(pos),indices:new Uint32Array(idx)},buildings:true});
       }
-    }
-    if(canopyGeos.length){ // roofs on posts: drawn like buildings, no collider
-      const m=new THREE.Mesh(mergeByMaterial(canopyGeos,2),[this.roofMat,this.facadeMat]);
-      m.castShadow=lod===0; m.receiveShadow=true; group.add(m);
     }
     const addMerged=(geos,mat,shadow=true)=>{
       if(!geos.length) return;
       const m=new THREE.Mesh(mergeGeometries(geos.map(g=>g.index?g.toNonIndexed():g),false),mat);
       m.castShadow=shadow; m.receiveShadow=true; group.add(m);
     };
-    addMerged(detailGeos,this.detailMat);
-    addMerged(arcadeGeos,this.arcadeMat);
+    // details + arcade colonnades: one vertex-colour mesh (see detailMat)
+    const tint=(geos,hex)=>{ const col=new THREE.Color(hex).convertSRGBToLinear();
+      for(const g of geos){ const c=new Float32Array(g.attributes.position.count*3);
+        for(let i=0;i<c.length;i+=3){ c[i]=col.r; c[i+1]=col.g; c[i+2]=col.b; }
+        g.setAttribute('color',new THREE.BufferAttribute(c,3)); } };
+    tint(detailGeos,0x9aa0a4); tint(arcadeGeos,0xcabfa8);
+    addMerged(detailGeos.concat(arcadeGeos),this.detailMat);
     addMerged(signGeos,this.signMat);
     // OSM paving: carriageway union, raised sidewalks (15 cm curb), paths,
     // landuse ground (grass / campus / plaza / parking / paving).
     let surf=null;
     try{ surf=await loadSurfaces(getNetwork(),meta.cx,meta.cz); }catch(e){ console.warn('surface load failed',meta.file,e); }
     if(surf) this.buildSurfaces(surf,group,colliders,lod);
-    if(surf&&lod===0&&props) this.buildGroundTrees(surf,buildings,group);
+    const groundTrees=(surf&&lod===0&&props)?this.buildGroundTrees(surf,buildings):[];
     if(lod===0) this.buildMarkings(meta,group);
-    if(lod===0&&props) this.buildStreetProps(meta,group,lod);
+    if(lod===0&&props) this.buildStreetProps(meta,group,lod,groundTrees);
     // water: OSM polygons/polylines only (no global plane, city cannot flood)
     const waterGeos=[];
     for(const w of data.water){

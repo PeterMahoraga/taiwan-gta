@@ -19,12 +19,35 @@ import { TRAIN } from './config/train.js';
 // camera is underground so people down there are not sunlit.
 
 const UNDER_ORDER = 11;
+// escalator lanes laid over one strip of each stair (the stair data's width
+// is fixed, so the escalators share the shaft): exit stairs get an up lane
+// to the street, platform stairs a lane each way; the rest stays stairs.
+// The existing stair ramp collider carries the walker, main.js adds the
+// lane's velocity from escalatorAt().
+const ESC_SPEED = 0.5;               // m/s along the incline
+const ESC_STEP = 0.42;               // m between animated steps
 
 const EPS = 0.06;
 
-// street-surface materials: discard pixels over the exit openings
-const HOLE_MAX = 24;
+// street-surface materials: discard pixels over the exit openings.
+// The array also carries the island MRT entrance shafts (src/mrt.js
+// holesNear, written by setStationHoles), so it is sized for both.
+const HOLE_MAX = 64;
 export const metroHoles = { uMetroHoles: { value: Array.from({ length: HOLE_MAX * 2 }, () => new THREE.Vector4()) }, uMetroHoleN: { value: 0 } };
+let baseHoleN = 0;
+// append island MRT entrance-shaft holes after the metro exit holes:
+// list of {x,z,dx,dz,halfLen,halfWid,yTop} (nearest first, capped)
+export function setStationHoles(list){
+  const H = metroHoles.uMetroHoles.value;
+  let n = baseHoleN;
+  for(const h of list){
+    if(n >= HOLE_MAX) break;
+    H[n * 2].set(h.x, h.z, h.dx, h.dz);
+    H[n * 2 + 1].set(h.halfLen, h.halfWid, h.yTop, 0);
+    n++;
+  }
+  metroHoles.uMetroHoleN.value = n;
+}
 export function punchHoles(mat){
   if(!mat || mat.userData.metroHoles) return; mat.userData.metroHoles = true;
   const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey && mat.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
@@ -235,6 +258,32 @@ export class Metro {
     const per = new Map(); for(const p of this.platforms) per.set(p.line, (per.get(p.line) || 0) + 1);
     this.served = new Set(this.platforms.filter(p => TRAIN.ends[p.line] && per.get(p.line) >= 2).map(p => p.station + '|' + p.line));
     this.psdDoors = [];
+    // escalator lanes: t across the stair (perp of dir), dirS +1 = travel
+    // down the stair (towards its foot), -1 = travel up to its top
+    this.escLanes = [];
+    for(const s of this.stairs){
+      const W = s.w, prof = stairProfile(s);
+      const lanes = s.kind === 'platform'
+        ? [{ t0: -W / 2, t1: -W / 2 + 1.0, dirS: 1 }, { t0: -W / 2 + 1.0, t1: -W / 2 + 2.0, dirS: -1 }]
+        : [{ t0: -W / 2, t1: -W / 2 + 1.05, dirS: -1 }];
+      for(const l of lanes) this.escLanes.push({ stair: s, prof, ...l });
+    }
+  }
+  // the escalator lane under the walker's feet (x, y, z), or null:
+  // { vel: {x,y,z} m/s to add to the walker's move, label }
+  escalatorAt(x, y, z){
+    for(const l of this.escLanes){
+      const s = l.stair, [at, t] = local([x, z], s.top, s.dir);
+      if(at < -0.45 || at > s.len + 0.45 || t < l.t0 - 0.1 || t > l.t1 + 0.1) continue;
+      const fy = profileY(l.prof, Math.max(0, Math.min(s.len, at)));
+      if(Math.abs(y - fy) > 1.9) continue;
+      let slope = 0;
+      for(const g of l.prof.segs) if(at <= g.s1 + 1e-9){ slope = (g.y1 - g.y0) / Math.max(1e-9, g.s1 - g.s0); break; }
+      const th = Math.atan(slope), v = ESC_SPEED * l.dirS;
+      return { vel: { x: s.dir[0] * v * Math.cos(th), y: v * Math.sin(th), z: s.dir[1] * v * Math.cos(th) },
+        label: `捷運${s.station}站 ${s.kind === 'exit' ? '出口' : '月台'}電扶梯` };
+    }
+    return null;
   }
   // true where a street prop must not stand (inside a kiosk, plus r)
   blocked(x, z, r = 0){
@@ -508,6 +557,27 @@ export class Metro {
       G.quad('steel', [r0[0], seg.y0 + 0.9, r0[1]], [r1[0], seg.y1 + 0.9, r1[1]], [r1[0], seg.y1 + 0.96, r1[1]], [r0[0], seg.y0 + 0.96, r0[1]], undefined, 1, false);
       G.quad('steel', [r1[0], seg.y1 + 0.9, r1[1]], [r0[0], seg.y0 + 0.9, r0[1]], [r0[0], seg.y0 + 0.96, r0[1]], [r1[0], seg.y1 + 0.96, r1[1]], undefined, 1, false);
     }
+    // escalator lanes over one strip of the stair: side panels and handrails
+    // along the profile (visual only; the stair ramp collider carries the
+    // walker and the steps themselves are instanced in addTo/update)
+    for(const l of this.escLanes.filter(q => q.stair === s)){
+      for(const t of [l.t0 + 0.04, l.t1 - 0.04]) for(const seg of prof.segs){
+        const p0 = add(add(top, s.dir, seg.s0), v, t), p1 = add(add(top, s.dir, seg.s1), v, t);
+        for(const flip of [0, 1]){
+          const A = [p0[0], seg.y0 + 0.02, p0[1]], B = [p1[0], seg.y1 + 0.02, p1[1]],
+                C = [p1[0], seg.y1 + 0.92, p1[1]], D = [p0[0], seg.y0 + 0.92, p0[1]];
+          if(flip) G.quad('esc_side', B, A, D, C, undefined, 1, false);
+          else G.quad('esc_side', A, B, C, D, undefined, 1, false);
+        }
+        // handrail strip on top of the panel
+        const o = [v[0] * 0.045, v[1] * 0.045];
+        G.quad('esc_rail', [p0[0] - o[0], seg.y0 + 0.95, p0[1] - o[1]], [p1[0] - o[0], seg.y1 + 0.95, p1[1] - o[1]],
+          [p1[0] + o[0], seg.y1 + 0.95, p1[1] + o[1]], [p0[0] + o[0], seg.y0 + 0.95, p0[1] + o[1]], undefined, 1, false);
+      }
+      // yellow comb plates where the lane meets the floors
+      for(const [at, yy] of [[0.25, s.yTop], [s.len - 0.25, s.yBot]])
+        G.box('tactile', add(add(top, s.dir, at), v, (l.t0 + l.t1) / 2), s.dir, 0.28, (l.t1 - l.t0) / 2 - 0.05, yy + 0.005, yy + 0.035, false);
+    }
     // sign over the stair top (line) or at the stair foot (exit)
     if(s.kind === 'platform'){
       const lv = levels.find(l => l.y === s.yTop), yS = (lv ? lv.ceil : s.yTop + 4) - 0.85;
@@ -583,6 +653,7 @@ export class Metro {
       stair: basic({ map: t('stair') }), steel: basic({ color: 0x9aa0a6 }), column: basic({ map: t('wall'), color: 0xdcd8d0 }),
       glass: basic({ color: 0x9fc2c8, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide }),
       tactile: basic({ color: 0xe0b21c }), bench: basic({ color: 0x6b6f75 }), gate: basic({ color: 0x8c9298 }), gate_top: basic({ color: 0x2f9e4f }),
+      esc_side: basic({ color: 0xb9bec4 }), esc_rail: basic({ color: 0x24272b }),
       k_floor: lit({ map: t('floor') }), k_stone: lit({ color: 0x55595e, roughness: 0.8 }), k_frame: lit({ color: 0x7c8186, metalness: 0.6, roughness: 0.35 }),
       k_glass: lit({ color: 0x86a9b4, transparent: true, opacity: 0.35, roughness: 0.05, metalness: 0.3, depthWrite: false }),
       k_roof: lit({ color: 0x8a8f95, metalness: 0.5, roughness: 0.4 }),
@@ -631,6 +702,20 @@ export class Metro {
       }
       scene.add(grp); this.stationGroups.set(station.name, grp);
     }
+    // animated escalator steps: one instanced mesh for every lane, the steps
+    // stay level and travel along the stair profile (see update)
+    let n = 0;
+    for(const l of this.escLanes){
+      l.arc = []; let acc = 0;
+      for(const g of l.prof.segs){ const d = Math.hypot(g.s1 - g.s0, g.y1 - g.y0); l.arc.push({ g, a0: acc, d }); acc += d; }
+      l.total = acc; n += Math.ceil(acc / ESC_STEP) + 1;
+    }
+    const stepGeo = new THREE.BoxGeometry(1, 0.09, 0.4);
+    this.escSteps = new THREE.InstancedMesh(stepGeo, new THREE.MeshBasicMaterial({ color: 0x3d4249 }), n);
+    this.escSteps.count = 0; this.escSteps.frustumCulled = false;
+    this.escSteps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.escSteps.renderOrder = UNDER_ORDER; this.escSteps.name = 'metro-esc-steps';
+    scene.add(this.escSteps);
   }
   // the street surfaces leave out the exit stair openings
   setHoles(){
@@ -639,6 +724,7 @@ export class Metro {
       const open = Math.min(s.len, stairOpen(s) + 0.2), c = add(s.top, s.dir, open / 2);
       H[n * 2].set(c[0], c[1], s.dir[0], s.dir[1]); H[n * 2 + 1].set(open / 2, s.w / 2, s.yTop + 0.2, 0); n++;
     }
+    baseHoleN = n;
     metroHoles.uMetroHoleN.value = n;
   }
   // physics: one fixed trimesh per station
@@ -652,8 +738,28 @@ export class Metro {
     }
     return this.colliders;
   }
-  // show a station only within reach (draw calls)
+  // show a station only within reach (draw calls); run the escalator steps
   update(x, z){
-    for(const st of this.stations){ const g = this.stationGroups.get(st.name); if(g) g.visible = Math.hypot(x - st.c[0], z - st.c[1]) < METRO.showWithin; }
+    let any = false;
+    for(const st of this.stations){ const g = this.stationGroups.get(st.name); if(g){ g.visible = Math.hypot(x - st.c[0], z - st.c[1]) < METRO.showWithin; any = any || g.visible; } }
+    if(!this.escSteps) return;
+    if(!any){ this.escSteps.count = 0; return; }
+    const t = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;
+    const m = this._escM || (this._escM = new THREE.Matrix4());
+    const X = this._escX || (this._escX = new THREE.Vector3()), Y = new THREE.Vector3(0, 1, 0), Z = this._escZ || (this._escZ = new THREE.Vector3());
+    let i = 0;
+    for(const l of this.escLanes){
+      const s = l.stair, v = perp(s.dir), tc = (l.t0 + l.t1) / 2, w = (l.t1 - l.t0) - 0.14;
+      X.set(v[0] * w, 0, v[1] * w); Z.set(s.dir[0] * 0.4, 0, s.dir[1] * 0.4);
+      const off = ((t * ESC_SPEED * l.dirS) % ESC_STEP + ESC_STEP) % ESC_STEP;
+      for(let a = off; a < l.total; a += ESC_STEP){
+        const seg = l.arc.find(q => a <= q.a0 + q.d) || l.arc[l.arc.length - 1];
+        const f = seg.d ? (a - seg.a0) / seg.d : 0, at = seg.g.s0 + (seg.g.s1 - seg.g.s0) * f, yy = seg.g.y0 + (seg.g.y1 - seg.g.y0) * f;
+        const c = add(add(s.top, s.dir, at), v, tc);
+        m.makeBasis(X, Y, Z); m.setPosition(c[0], yy + 0.015, c[1]);
+        this.escSteps.setMatrixAt(i++, m);
+      }
+    }
+    this.escSteps.count = i; this.escSteps.instanceMatrix.needsUpdate = true;
   }
 }

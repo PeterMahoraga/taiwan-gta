@@ -45,8 +45,8 @@ for (const lod of [0, 1]) {
   for (const c of st.index.chunks) {
     try {
       const e = await st.buildChunk(c, lod, lod === 0);
-      if (lod === 0) e.group.traverse(o => { if (o.name === 'groundTrees') { const m = new THREE.Matrix4();
-        for (let i = 0; i < o.count; i++) { o.getMatrixAt(i, m); groundTrees.push([m.elements[12], m.elements[14]]); } } });
+      if (lod === 0) e.group.traverse(o => { if (o.name === 'trees' && o.userData.groundStart !== undefined) { const m = new THREE.Matrix4();
+        for (let i = o.userData.groundStart; i < o.count; i++) { o.getMatrixAt(i, m); groundTrees.push([m.elements[12], m.elements[14]]); } } });
       const k = count(e.group); calls += k.calls; tris += k.tris; inst += k.inst;
       colliders += e.colliders.length; n++;
     } catch (err) { fail++; console.log('FAIL chunk', c.file, 'lod', lod, err.message); }

@@ -81,6 +81,15 @@ export const HANDLING = {
     torqueCurve: [[800, 0.7], [1800, 0.95], [2500, 1.0], [4000, 0.85], [4800, 0.7], [5000, 0]],
     tractionMultiplier: 0.95, suspensionForce: 42000, suspensionDamping: 3600,
     suspensionUpper: 0.14, suspensionLower: -0.16, antiRollBar: 15000, monetaryValue: 900000 },
+  bus: { ...base, name: '公車', mass: 9500, turnMass: 62000, dragCoeff: 2.6,
+    centreOfMass: { x: 0, y: -0.55, z: 0 }, maxVelocity: 105, engineAcceleration: 2.6,
+    brakeDeceleration: 7.5, steeringLock: 26, driveType: 'R', engineType: 'D', numberOfGears: 5,
+    peakTorqueRpm: 1600, redlineRpm: 2600, idleRpm: 600,
+    torqueCurve: [[600, 0.8], [1200, 1.0], [1800, 0.95], [2400, 0.85], [2700, 0]],
+    gearRatios: [3.4, 2.2, 1.5, 1.08, 0.82], reverseRatio: 3.6, maxReverseVelocity: 18,
+    tractionMultiplier: 0.92, suspensionForce: 150000, suspensionDamping: 14000,
+    suspensionUpper: 0.16, suspensionLower: -0.18, antiRollBar: 60000,
+    wheelInertia: 6, steerSpeedScale: 16, monetaryValue: 4500000 },
 };
 
 // Rolling resistance and grip per surface (spec 6.2).

@@ -78,6 +78,33 @@ export function createCar(RAPIER, world, geom, handling, { x = 0, y = 0, z = 0, 
 export class CarPhysics {
   constructor(RAPIER, world, body, collider, geom, handling) {
     this.RAPIER = RAPIER; this.world = world; this.body = body; this.collider = collider;
+    this.setup(geom, handling);
+    this.gear = 1; this.shiftTimer = 0; this.rpm = handling.idleRpm; this.engineRpm = handling.idleRpm;
+    this.steerAngle = 0; this.reverseHold = 0; this.forwardHold = 0;
+    this.speed = 0; this.forwardSpeed = 0; this.surface = 'asphalt';
+    this.surfaceAt = null; this.inputs = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    this.enginePower = 1;
+  }
+  // Swap the driven vehicle class (sedan <-> bus): geometry, handling,
+  // collider size and mass all change together so a taken bus really is
+  // 11 m long in physics, not a sedan wearing a bus skin.
+  setGeometry(geom, handling) {
+    const c = geom.chassis, hy = (c.y1 - c.y0) / 2, h = handling;
+    if (this.collider.setHalfExtents) this.collider.setHalfExtents({ x: c.hx, y: hy, z: c.hz });
+    const w = 2 * c.hx, l = 2 * c.hz, hh = 2 * hy, m = h.mass;
+    const inertia = { x: m * (hh * hh + l * l) / 12, y: h.turnMass, z: m * (w * w + hh * hh) / 12 };
+    if (this.collider.setMassProperties)
+      this.collider.setMassProperties(m, { x: h.centreOfMass.x, y: h.centreOfMass.y, z: h.centreOfMass.z }, inertia, { x: 0, y: 0, z: 0, w: 1 });
+    if (this.body.recomputeMassPropertiesFromColliders) this.body.recomputeMassPropertiesFromColliders();
+    // the massless cabin box only fits the sedan; a bus chassis covers it
+    if (this.body.numColliders && this.body.numColliders() > 1) {
+      const cabin = this.body.collider(1);
+      if (cabin && cabin.handle !== this.collider.handle && cabin.setEnabled) cabin.setEnabled(!geom.noCabin);
+    }
+    this.setup(geom, handling);
+    this.gear = 1; this.rpm = handling.idleRpm; this.engineRpm = handling.idleRpm; this.steerAngle = 0;
+  }
+  setup(geom, handling) {
     this.h = handling; this.geom = geom;
     const c = geom.chassis, yc = (c.y0 + c.y1) / 2, h = handling;
     this.yc = yc;
@@ -111,11 +138,13 @@ export class CarPhysics {
     // peak torque from engineAcceleration: first-gear pull at the peak
     this.peakTorque = h.engineAcceleration * h.mass * this.radius /
       (h.gearRatios[0] * this.finalDrive * h.drivetrainEfficiency);
-    this.gear = 1; this.shiftTimer = 0; this.rpm = h.idleRpm; this.engineRpm = h.idleRpm;
-    this.steerAngle = 0; this.reverseHold = 0; this.forwardHold = 0;
-    this.speed = 0; this.forwardSpeed = 0; this.surface = 'asphalt';
-    this.surfaceAt = null; this.inputs = { throttle: 0, brake: 0, steer: 0, handbrake: false };
-    this.enginePower = 1;
+    if (this.surfaceAt === undefined) {   // first setup only; setGeometry keeps these
+      this.gear = 1; this.shiftTimer = 0; this.rpm = h.idleRpm; this.engineRpm = h.idleRpm;
+      this.steerAngle = 0; this.reverseHold = 0; this.forwardHold = 0;
+      this.speed = 0; this.forwardSpeed = 0; this.surface = 'asphalt';
+      this.surfaceAt = null; this.inputs = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+      this.enginePower = 1;
+    }
   }
   get grounded() { return this.wheels.some(w => w.contact); }
   // Puts the body back on its wheels (R key): upright, same heading, 1.2 m up.

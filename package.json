@@ -45,7 +45,12 @@
     "test-mrt": "node tools/test-mrt.mjs",
     "test-traffic": "node tools/test-traffic.mjs",
     "build-fill": "node tools/build-fill.mjs",
-    "test-fill": "node tools/test-fill.mjs"
+    "test-fill": "node tools/test-fill.mjs",
+    "test-ambient": "node tools/test-ambient.mjs",
+    "test-police": "node tools/test-police.mjs",
+    "test-bus": "node tools/test-bus.mjs",
+    "test-street": "node tools/test-street.mjs",
+    "test-economy": "node tools/test-economy.mjs"
   },
   "type": "module",
   "version": "0.1.0",

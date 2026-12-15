@@ -244,7 +244,6 @@ export class Island {
     this.roadMat = new THREE.MeshStandardMaterial(pbrOptions('asphalt', roadTexture(), { vertexColors: true, roughness: 0.95, ...off(3) }));
     this.pavedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...off(2) });
     this.concreteMat = withFill(new THREE.MeshStandardMaterial(pbrOptions('concrete', concreteTexture(), { color: 0xe2ded6, roughness: 0.95 })), ISLAND.bridgeFill);
-    this.railMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.1, ...off(2) });
     this.waterMat = waterMaterial();
     this.tiles = new Map();  // key -> { tx, tz, d (data), ground, detail, body, colliders, state }
     this.queue = []; this.busy = null;
@@ -252,6 +251,8 @@ export class Island {
     this.enabled = true; this.px = 0; this.pz = 0;
     this.ocean = this.makeOcean(); scene.add(this.ocean);
     this.R = { ...ISLAND.load };
+    this.lod = { ...ISLAND.lod };
+    this.fogFar = null;
   }
   makeOcean(){
     const g = new THREE.PlaneGeometry(ISLAND_LOOK.ocean.size, ISLAND_LOOK.ocean.size, 1, 1); g.rotateX(-Math.PI / 2);
@@ -264,7 +265,20 @@ export class Island {
     const dx = Math.max(tx * T - x, 0, x - (tx + 1) * T), dz = Math.max(tz * T - z, 0, z - (tz + 1) * T);
     return Math.hypot(dx, dz);
   }
-  setRadii(flying){ const k = flying ? ISLAND_LOOK.flyScale : 1; this.R = { ...ISLAND.load, detail: ISLAND.load.detail * k }; }
+  setRadii(flying){ const k = flying ? ISLAND_LOOK.flyScale : 1; this.R = { ...ISLAND.load, detail: ISLAND.load.detail * k };
+    if (this.fogFar) this.applyFogFar(flying); }
+  // Optional (main.js may call with scene.fog.far): detail/buildings/minor
+  // roads past the fog are solid fog colour. Solid (colliders) never
+  // shrinks, and flying (fog pushed out) restores the full radii.
+  setFogFar(fogFar, flying = false){ this.fogFar = fogFar; this.applyFogFar(flying); }
+  applyFogFar(flying){
+    const f = flying ? 1e9 : this.fogFar;
+    const detail = Math.min(ISLAND.load.detail * (flying ? ISLAND_LOOK.flyScale : 1), Math.max(800, f + 250));
+    const buildings = Math.min(ISLAND.lod.buildings, Math.max(700, f + 150));
+    const minor = Math.min(ISLAND.lod.minor, Math.max(600, f));
+    if (Math.abs(detail - this.R.detail) < 60 && Math.abs(buildings - this.lod.buildings) < 60) return;
+    this.R.detail = detail; this.lod.buildings = buildings; this.lod.minor = minor;
+  }
   update(x, z, camera, budgetMs = ISLAND_LOOK.budgetMs){
     if (!this.enabled || !this.data.index) return;
     this.px = x; this.pz = z;
@@ -294,9 +308,9 @@ export class Island {
     const todo = [];
     for (const e of this.tiles.values()) {
       if (!e.d) continue;
-      if (!e.ground) todo.push([e.dist, 'ground', e]);
+      if (!e.ground && !e.groundDone) todo.push([e.dist, 'ground', e]);
       else if (!e.detail && !e.building && e.dist <= R.detail) todo.push([e.dist + 1, 'detail', e]);
-      else if (e.detail && !e.building && ((!e.nearMinor && e.dist <= ISLAND.lod.minor - 150) || (!e.nearBld && e.dist <= ISLAND.lod.buildings - 150))) todo.push([e.dist + 1, 'detail', e]);
+      else if (e.detail && !e.building && ((!e.nearMinor && e.dist <= this.lod.minor - 150) || (!e.nearBld && e.dist <= this.lod.buildings - 150))) todo.push([e.dist + 1, 'detail', e]);
       else if (e.detail && !e.solidDone && e.dist <= ISLAND.lod.solid) todo.push([e.dist + 2, 'solid', e]);
       else if (!e.detail && !e.building && !e.farDone && !e.farGen && e.dist <= R.mid) todo.push([e.dist + 3, 'far', e]);
     }
@@ -350,7 +364,7 @@ export class Island {
     await this.data.preload(x, z, ISLAND.load.mid);
     for (let i = 0; i < 400; i++) {
       this.update(x, z, null, 200);
-      let left = false; for (const e of this.tiles.values()) if (e.building || (!e.ground && e.d) || e.loading || (e.d && !e.detail && e.dist <= this.R.detail) || (e.detail && !e.solidDone && e.dist <= ISLAND.lod.solid)) left = true;
+      let left = false; for (const e of this.tiles.values()) if (e.building || (!e.ground && !e.groundDone && e.d) || e.loading || (e.d && !e.detail && e.dist <= this.R.detail) || (e.detail && !e.solidDone && e.dist <= ISLAND.lod.solid)) left = true;
       if (!left) break;
       await new Promise(r => setTimeout(r, 0));
     }
@@ -379,6 +393,7 @@ export class Island {
     const cl = v => Math.max(-T / 2 + 0.01, Math.min(T / 2 - 0.01, v)); // stay inside this tile's own grid
     for (let k = 0; k < p.count; k++) H[k] = this.heightAt(cx + cl(p.getX(k)), cz + cl(p.getZ(k)));
     const low = ISLAND_LOOK.groundDrop;
+    let anyVisible = false;
     for (let k = 0; k < p.count; k++) {
       const lx = p.getX(k), lz = p.getZ(k), x = cx + lx, z = cz + lz, h = H[k];
       const i = Math.round((lz + T / 2) / step), j = Math.round((lx + T / 2) / step);
@@ -387,8 +402,14 @@ export class Island {
       const slope = Math.hypot(hx, hz);
       groundColor(this.data.landAt(x, z), h, slope, x, z, c);
       col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
-      p.setY(k, this.yOf(h, x, z) - low);
+      const y = this.yOf(h, x, z);
+      if (y === h) anyVisible = true;
+      p.setY(k, y - low);
     }
+    // a tile wholly under the city base plane (flat, inside the square) is
+    // never seen: don't draw it at all (groundDone stops rebuild attempts)
+    e.groundDone = true;
+    if (!anyVisible) { g.dispose(); return; }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.computeVertexNormals(); g.computeBoundingSphere();
     const m = new THREE.Mesh(g, this.groundMat); m.position.set(cx, 0, cz); m.receiveShadow = true;
@@ -444,14 +465,14 @@ export class Island {
     const roads = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const paved = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const bridges = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
-    const rails = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
+    const rails = paved;   // ballast/steel are vertex colours: same mesh as paths/aprons
     const water = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const walls = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const roofs = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const g = (x, z) => H(cx + x, cz + z);
     // what this build includes depends on the distance now; update() builds
     // the tile again when the player comes closer (minor roads, road lines, buildings)
-    const nearMinor = e.dist <= ISLAND.lod.minor, nearBld = e.dist <= ISLAND.lod.buildings;
+    const nearMinor = e.dist <= this.lod.minor, nearBld = e.dist <= this.lod.buildings;
     const solidList = [];
     const L = ISLAND_LOOK;
     // split a polyline (local) into the runs outside the excluded areas
@@ -603,7 +624,7 @@ export class Island {
     // --- meshes
     const add = (buf, mat, shadow) => { const geo = buf.geometry(); if (!geo) return null; const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; m.castShadow = !!shadow; grp.add(m); return m; };
     add(water, this.waterMat);
-    add(roads, this.roadMat); add(paved, this.pavedMat); add(rails, this.railMat);
+    add(roads, this.roadMat); add(paved, this.pavedMat);
     add(bridges, this.concreteMat, true);
     if (walls.n) {
       const geo = mergeTwo(roofs, walls);

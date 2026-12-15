@@ -50,7 +50,100 @@ export const randomKind=()=>MIX[Math.floor(Math.random()*MIX.length)];
 function kenneyCar(type){
   const m=models&&models[type]; if(!m) return null;
   const g=new THREE.Group(), model=m.obj.clone(true); g.add(model);
-  return {group:g,length:m.length,width:m.width,model,kenney:type};
+  const v={group:g,length:m.length,width:m.width,model,kenney:type,
+    wheels:WHEELS.map(n=>model.getObjectByName(n)).filter(Boolean)};
+  mergeVehicleVisual(v);   // body/grill/spare wheel -> one mesh, wheels stay nodes
+  return v;
+}
+// --- merged vehicle visuals -------------------------------------------------
+// A procedural scooter is ~126 small meshes (chain links, tread blocks,
+// cooling fins); at spawn the Taipei traffic alone was ~400 draw calls.
+// mergeVehicleVisual bakes every static mesh into a handful of
+// vertex-coloured buckets (matte / paint / chrome / emissive / glass, plus
+// one bucket per textured material), keeping the wheel and steering groups
+// as nodes (merged inside themselves) so a vehicle taken by the player
+// still rolls and steers, and the rider as its own mesh so it can get off.
+// Geometry and colours are unchanged; only the material response is
+// bucketed. Exported for main.js: the player's own scooter and the parked
+// scooters are built there straight from src/vehicle.js.
+const BUCKET_MATS={};
+function bucketMaterial(kind,src){
+  if(kind.startsWith('map:')) return src;   // textured (Kenney colormap): keep as is
+  if(BUCKET_MATS[kind]) return BUCKET_MATS[kind];
+  const defs={
+    matte:{roughness:0.85,metalness:0.05},
+    paint:{roughness:0.35,metalness:0.5,envMapIntensity:0.9},
+    chrome:{roughness:0.18,metalness:0.9},
+    wheel:{roughness:0.55,metalness:0.35},   // tyre+hub+spokes in one mesh
+    emissive:{roughness:0.4,metalness:0,emissive:0xffffff,emissiveIntensity:0.32},
+    glass:{color:0x9fc8dd,roughness:0.08,metalness:0.4,transparent:true,opacity:0.55},
+  };
+  const m=new THREE.MeshStandardMaterial({vertexColors:kind!=='glass',...defs[kind]});
+  if(kind==='emissive'){
+    // lens colour rides in the vertex colour; make it glow with that colour
+    m.onBeforeCompile=sh=>{ sh.fragmentShader=sh.fragmentShader.replace(
+      '#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance *= vColor;'); };
+    m.customProgramCacheKey=()=>'vehicle-emissive-vcolor';
+  }
+  BUCKET_MATS[kind]=m; return m;
+}
+function bucketOf(mat){
+  if(mat.map) return 'map:'+mat.map.uuid;
+  if(mat.transparent) return 'glass';
+  if(mat.emissive&&mat.emissiveIntensity>0&&mat.emissive.getHex()!==0) return 'emissive';
+  if(mat.metalness>=0.85) return 'chrome';
+  if(mat.metalness>=0.35) return 'paint';
+  return 'matte';
+}
+function mergeInto(parent,meshes,inv,cast,forceKind=null){
+  const by=new Map();
+  for(const m of meshes){
+    const mat=Array.isArray(m.material)?m.material[0]:m.material;
+    const kind=forceKind&&!mat.map&&!mat.transparent?forceKind:bucketOf(mat);
+    let g=m.geometry.index?m.geometry.toNonIndexed():m.geometry.clone();
+    for(const k of Object.keys(g.attributes))
+      if(!['position','normal','uv','color'].includes(k)) g.deleteAttribute(k);
+    if(!g.attributes.uv)
+      g.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
+    // diffuse colour -> vertex colour (existing vertex colours multiplied in)
+    const col=mat.color||new THREE.Color(0xffffff), n=g.attributes.position.count;
+    const c=new Float32Array(n*3), old=g.attributes.color;
+    for(let i=0;i<n;i++){
+      const r=old&&mat.vertexColors?old.getX(i):1,
+            gg=old&&mat.vertexColors?old.getY(i):1,
+            b=old&&mat.vertexColors?old.getZ(i):1;
+      c[i*3]=r*col.r; c[i*3+1]=gg*col.g; c[i*3+2]=b*col.b;
+    }
+    g.setAttribute('color',new THREE.BufferAttribute(c,3));
+    g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv,m.matrixWorld));
+    if(!by.has(kind)) by.set(kind,{mat,geos:[]});
+    by.get(kind).geos.push(g);
+    if(m.parent) m.parent.remove(m);
+    if(!m.userData.shared) m.geometry.dispose();
+  }
+  for(const [kind,{mat,geos}] of by){
+    const mesh=new THREE.Mesh(geos.length>1?mergeGeometries(geos,false):geos[0],
+      bucketMaterial(kind,mat));
+    mesh.castShadow=cast&&kind!=='glass'&&kind!=='emissive';
+    mesh.receiveShadow=kind==='matte'||kind==='paint';
+    parent.add(mesh);
+  }
+}
+export function mergeVehicleVisual(v){
+  const root=v.group||v;
+  root.updateMatrixWorld(true);
+  const keep=new Set([...(v.wheels||[]),v.steering].filter(Boolean));
+  const underKeep=o=>{ for(let p=o;p;p=p.parent) if(keep.has(p)) return true; return false; };
+  const statics=[];
+  root.traverse(o=>{ if(o.isMesh&&o!==v.rider&&!underKeep(o)) statics.push(o); });
+  if(statics.length>1) mergeInto(root,statics,root.matrixWorld.clone().invert(),true);
+  for(const node of keep){
+    const meshes=[]; node.traverse(o=>{ if(o.isMesh) meshes.push(o); });
+    if(meshes.length<2) continue;
+    node.updateMatrixWorld(true);
+    mergeInto(node,meshes,node.matrixWorld.clone().invert(),false,'wheel');
+  }
+  return v;
 }
 // a rider sitting on a traffic scooter: merged boxes, shared by every scooter
 let riderGeo=null;
@@ -76,6 +169,8 @@ function riderGeometry(){
   }
   riderGeo=mergeGeometries(parts,false); return riderGeo;
 }
+let riderMat=null;
+const riderMaterial=()=>riderMat||(riderMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.8}));
 function trafficScooter(type,i){
   const color=[0xe8e8e8,0x2a2e34,0x7a1f24,0x2456a8,0x8a8f96,0x3a6a4a,0xf2c618][i%7];
   const v=buildScooter({color,sport:type==='scooter2'});
@@ -83,9 +178,11 @@ function trafficScooter(type,i){
   const g=riderGeometry().clone(), c=g.attributes.color, sl=g.attributes.slot;
   const shirt=new THREE.Color(RIDER_SHIRTS[i%RIDER_SHIRTS.length]), helm=new THREE.Color(HELMETS[(i*3+1)%HELMETS.length]);
   for(let k=0;k<sl.count;k++){ const s=sl.getX(k); if(s===0) c.setXYZ(k,shirt.r,shirt.g,shirt.b); else if(s===3) c.setXYZ(k,helm.r,helm.g,helm.b); }
-  const rider=new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.8}));
+  const rider=new THREE.Mesh(g,riderMaterial());
   rider.name='rider'; rider.castShadow=true; v.group.add(rider);
-  return {group:v.group,length:1.9,width:0.7,scooter:true,wheels:v.wheels,steering:v.steering,rider};
+  const out={group:v.group,length:1.9,width:0.7,scooter:true,wheels:v.wheels,steering:v.steering,rider};
+  mergeVehicleVisual(out);   // ~126 meshes -> ~8 (ambient.js re-merge is then a no-op)
+  return out;
 }
 // Taipei city bus (self-made): white body, coloured band, dark window band,
 // amber destination sign, two doors on the right side
@@ -121,7 +218,9 @@ function trafficBus(i){
   for(const [x,z] of [[-W/2+0.1,L/2-2.3],[W/2-0.1,L/2-2.3],[-W/2+0.1,-L/2+2.6],[W/2-0.1,-L/2+2.6]]){
     const c=new THREE.CylinderGeometry(0.5,0.5,0.32,14).toNonIndexed(); c.applyMatrix4(new THREE.Matrix4().makeRotationZ(Math.PI/2).setPosition(x,0.5,z)); wg.push(c); }
   g.add(new THREE.Mesh(mergeGeometries(wg,false),new THREE.MeshStandardMaterial({color:0x17191c,roughness:0.9})));
-  return {group:g,length:L,width:W,bus:true};
+  const out={group:g,length:L,width:W,bus:true};
+  mergeVehicleVisual(out);   // 7 meshes -> matte / glass / emissive
+  return out;
 }
 export function trafficCar(color,type,i=Math.floor(Math.random()*997)){
   if(isScooter(type)) return trafficScooter(type,i);
@@ -154,8 +253,9 @@ export function trafficCar(color,type,i=Math.floor(Math.random()*997)){
   const wheels=new THREE.Mesh(mergeGeometries(wheelGeos.map(x=>x.toNonIndexed()),false),
     new THREE.MeshStandardMaterial({color:0x17191c,roughness:0.9}));
   g.add(wheels);
-  // headlight glow sprites toggled at night
-  return {group:g,length:L};
+  const out={group:g,length:L};
+  mergeVehicleVisual(out);
+  return out;
 }
 // ---- road graph ------------------------------------------------------------
 // Main ground roads are split into edges at every vertex shared with another
@@ -329,10 +429,10 @@ export class Traffic{
   static skinOf(v,type){
     if(v.model){
       const wheels=WHEELS.map(n=>v.model.getObjectByName(n)), ok=wheels.every(Boolean);
-      return {wheels:ok?wheels:[],wheelBaseY:ok?wheels.map(w=>w.position.y):null,type:type==='taxi'?'taxi':'kenney',
+      return {wheels:ok?wheels:[],wheelBaseY:ok?wheels.map(w=>w.position.y):null,type:type||'kenney',
         length:v.length,width:v.width};
     }
-    return {wheels:[],length:v.length,width:1.85,type:type==='taxi'?'taxi':'sedan'};
+    return {wheels:[],length:v.length,width:1.85,type:type||'sedan'};
   }
   // replace a car's visual (old procedural geometry is disposed; Kenney
   // clones share theirs, so it stays)
@@ -360,6 +460,14 @@ export class Traffic{
     const durations=[16,3,16,3];
     if(this.phaseT>durations[this.phase]){ this.phaseT=0; this.phase=(this.phase+1)%4; }
     for(const car of this.cars){
+      // past the fog a car is invisible but still costs its draw calls
+      // (the graph spans the whole Taipei data area). Only undo our own
+      // hiding, so main.js's low-quality half-traffic toggle still wins.
+      if(playerPos&&car.v){
+        const far=Math.hypot(car.x-playerPos.x,car.z-playerPos.z)>850;
+        if(far&&car.v.group.visible){ car.v.group.visible=false; car._farHidden=true; }
+        else if(!far&&car._farHidden){ car.v.group.visible=true; car._farHidden=false; }
+      }
       if(car.dead){
         car.deadT+=dt;
         if(car.pop){ const q=car.pop; q.vy-=9.8*dt; q.y+=q.vy*dt;
@@ -435,14 +543,21 @@ export class Traffic{
       list.forEach((p,i)=>{ dummy.position.set(p[0],p[1],p[2]); dummy.rotation.set(0,p[3],0);
         dummy.updateMatrix(); im.setMatrixAt(i,dummy.matrix); });
       im.castShadow=true; group.add(im); return im; };
-    const pole=new THREE.CylinderGeometry(0.09,0.11,5.6,7); pole.translate(0,2.8,0);
+    const pole=new THREE.CylinderGeometry(0.09,0.11,5.6,6); pole.translate(0,2.8,0);
     const box=new THREE.BoxGeometry(0.42,1.15,0.34); box.translate(0,5.5,0);
+    const lamp=new THREE.SphereGeometry(0.14,6,5); lamp.translate(0,5.5,0.2);   // ~600 instanced: keep tris down
+    const poleMat=new THREE.MeshStandardMaterial({color:0x3f454d,metalness:0.6,roughness:0.5});
+    const boxMat=new THREE.MeshStandardMaterial({color:0x22262b,roughness:0.7});
+    const lampMat=()=>new THREE.MeshStandardMaterial({color:0x33dd66,emissive:0x18aa44,emissiveIntensity:1.6});
+    const ewMat=lampMat(), nsMat=lampMat();
+    // One instanced mesh per kind spanning all of Taipei is never
+    // frustum-culled (~600 poles drawn every frame); splitting into cells
+    // was measured and cost more draw calls (+26) than the triangles it
+    // saved, so the segment counts above are the compromise.
     const all=[...ew,...ns];
-    inst(pole,new THREE.MeshStandardMaterial({color:0x3f454d,metalness:0.6,roughness:0.5}),all);
-    inst(box,new THREE.MeshStandardMaterial({color:0x22262b,roughness:0.7}),all);
-    const lamp=()=>{ const g=new THREE.SphereGeometry(0.14,8,8); g.translate(0,5.5,0.2); return g; };
-    const mk=list=>inst(lamp(),new THREE.MeshStandardMaterial({color:0x33dd66,emissive:0x18aa44,emissiveIntensity:1.6}),list);
-    return {ew:mk(ew),ns:mk(ns),count:all.length};
+    inst(pole,poleMat,all);
+    inst(box,boxMat,all);
+    return {ew:inst(lamp,ewMat,ew),ns:inst(lamp,nsMat,ns),count:all.length};
   }
 }
 export function applyTrafficLights(lights,traffic){
@@ -451,6 +566,6 @@ export function applyTrafficLights(lights,traffic){
     const c=state==='green'?0x33dd66:state==='yellow'?0xffcc33:0xff4444;
     mesh.material.color.set(c); mesh.material.emissive.set(c);
   };
-  set(lights.ew,traffic.lightFor('ew'));
-  set(lights.ns,traffic.lightFor('ns'));
+  for(const m of [].concat(lights.ew)) set(m,traffic.lightFor('ew'));
+  for(const m of [].concat(lights.ns)) set(m,traffic.lightFor('ns'));
 }
