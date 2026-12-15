@@ -2,6 +2,7 @@ import { withFill } from './fill.js';
 import * as THREE from 'three';
 import { ISLAND, ISLAND_LOOK } from './config/island.js';
 import { LC } from './islandData.js';
+import { fillSteps } from './islandFill.js';
 import { HIGHWAY_TYPES, BUILDING_TYPES } from './chunkbin.js';
 import { FACADE } from './config/buildings.js';
 import { atlasTileUV } from './textures.js';
@@ -235,6 +236,9 @@ export class Island {
   constructor(scene, RAPIER, world, data, opts){
     this.scene = scene; this.RAPIER = RAPIER; this.world = world; this.data = data;
     this.heightAt = opts.heightAt; this.exclude = opts.exclude || (() => false);
+    // cityDeck(x,z) -> true on a viaduct the city already builds from network.json
+    // (建國、新生、市民高架 run on past the city data area); the island leaves out its own copy there
+    this.cityDeck = opts.cityDeck || (() => false);
     this.facadeMat = opts.facadeMat; this.roofMat = opts.roofMat;
     this.groundMat = groundMaterial();
     this.roadMat = new THREE.MeshStandardMaterial(pbrOptions('asphalt', roadTexture(), { vertexColors: true, roughness: 0.95, ...off(3) }));
@@ -283,6 +287,7 @@ export class Island {
       const d = this.tileDist(e.tx, e.tz, x, z); e.dist = d;
       if (d > R.unload && !want.has(k)) { this.disposeTile(e); this.tiles.delete(k); D.inUse.delete(k); if (!(D.mapLRU && D.mapLRU.has(k))) D.drop(e.tx, e.tz); continue; }
       if (e.detail && d > R.detail + 300) this.dropDetail(e);
+      if (e.farDone && (d > R.mid + 300 || e.detail)) this.dropFar(e);
       if (e.solid.length && d > ISLAND.lod.solid + 200) this.dropSolid(e);
     }
     // jobs: nearest tile first
@@ -291,7 +296,9 @@ export class Island {
       if (!e.d) continue;
       if (!e.ground) todo.push([e.dist, 'ground', e]);
       else if (!e.detail && !e.building && e.dist <= R.detail) todo.push([e.dist + 1, 'detail', e]);
+      else if (e.detail && !e.building && ((!e.nearMinor && e.dist <= ISLAND.lod.minor - 150) || (!e.nearBld && e.dist <= ISLAND.lod.buildings - 150))) todo.push([e.dist + 1, 'detail', e]);
       else if (e.detail && !e.solidDone && e.dist <= ISLAND.lod.solid) todo.push([e.dist + 2, 'solid', e]);
+      else if (!e.detail && !e.building && !e.farDone && !e.farGen && e.dist <= R.mid) todo.push([e.dist + 3, 'far', e]);
     }
     todo.sort((a, b) => a[0] - b[0]);
     const t0 = performance.now();
@@ -299,12 +306,19 @@ export class Island {
       if (performance.now() - t0 > budgetMs) break;
       if (kind === 'ground') this.buildGround(e);
       else if (kind === 'solid') this.buildSolid(e);
+      else if (kind === 'far') { if (!e.farGen) e.farGen = this.farSteps(e); }
       else if (!e.building) { e.building = this.buildDetail(e); }
     }
     // continue generator jobs (detail tiles are built over several frames)
     for (const e of this.tiles.values()) {
       if (!e.building) continue;
       while (performance.now() - t0 < budgetMs) { const r = e.building.next(); if (r.done) { e.building = null; break; } }
+      if (performance.now() - t0 >= budgetMs) break;
+    }
+    for (const e of this.tiles.values()) {
+      if (!e.farGen) continue;
+      // keep going even when the detail job overtakes it: both share the tile's fill (src/islandFill.js)
+      while (performance.now() - t0 < budgetMs) { const r = e.farGen.next(); if (r.done) { e.farGen = null; break; } }
       if (performance.now() - t0 >= budgetMs) break;
     }
     this.stats.tiles = this.tiles.size;
@@ -343,8 +357,9 @@ export class Island {
   }
   disposeTile(e){
     if (e.ground) { this.scene.remove(e.ground); e.ground.geometry.dispose(); e.ground = null; }
-    this.dropDetail(e); this.dropSolid(e);
+    this.dropDetail(e); this.dropSolid(e); this.dropFar(e);
   }
+  dropFar(e){ e.farDone = false; if (e.far) { this.scene.remove(e.far); e.far.geometry.dispose(); e.far = null; } }
   dropDetail(e){
     e.building = null;
     if (e.detail) { this.scene.remove(e.detail); e.detail.traverse(o => { if (o.geometry) o.geometry.dispose(); }); e.detail = null; this.stats.detail--; }
@@ -382,6 +397,47 @@ export class Island {
   }
   // flat ground inside the city base square sits under the city's own ground
   yOf(h, x, z){ return this.hidden && this.hidden(h, x, z) ? ISLAND_LOOK.hiddenY : h; }
+  // far buildings (past the detail ring, out to the mid ring): plain prisms in
+  // one mesh per tile, so the skyline doesn't stop where the detail ends
+  * farSteps(e){ yield* fillSteps(e.d); if (!e.detail && !e.building && e.dist <= this.R.mid) this.buildFar(e); }
+  buildFar(e){
+    const t = e.d, cx = t.cx, cz = t.cz, H = this.heightAt, ex = this.exclude, L = ISLAND_LOOK;
+    const b = new Buf({ position: 3, normal: 3, color: 3 });
+    const WALLS = [[0.80, 0.77, 0.71], [0.72, 0.72, 0.70], [0.86, 0.84, 0.80], [0.66, 0.62, 0.56], [0.62, 0.66, 0.70], [0.70, 0.52, 0.44]];
+    for (const bd of t.buildings.concat(t.fill || [])) {
+      const p = ring(bd.pts); if (!p) continue;
+      const A = Math.abs(areaOf(p)); if (A < 40) continue;
+      let mx = 0, mz = 0; for (const q of p) { mx += q[0]; mz += q[1]; } mx /= p.length; mz /= p.length;
+      if (ex(cx + mx, cz + mz)) continue;
+      const gy = H(cx + mx, cz + mz);
+      if (gy < 0.3 && this.data.landAt(cx + mx, cz + mz) === LC.sea) continue;
+      const type = BUILDING_TYPES[bd.type] || 'yes';
+      if (type === 'roof') continue;
+      const hgt = Math.min(320, bd.height > 2 ? bd.height : bd.levels ? bd.levels * 3.2 : (L.defaultHeight[type] ?? (A > 1500 ? 9 : 7.5)));
+      const y0 = gy - 0.8, y1 = gy + hgt, h = hash(Math.round(mx * 10), Math.round(mz * 10));
+      const w = WALLS[Math.floor(h * WALLS.length)], lo = [w[0] * 0.78, w[1] * 0.78, w[2] * 0.78], roof = [0.55, 0.55, 0.54];
+      const ccw = areaOf(p) > 0;
+      for (let i = 0; i < p.length; i++) {
+        const a = p[i], c = p[(i + 1) % p.length];
+        let nx = c[1] - a[1], nz = -(c[0] - a[0]); const l = Math.hypot(nx, nz) || 1; nx /= l; nz /= l; if (ccw) { nx = -nx; nz = -nz; }
+        const n = [nx, 0, nz], A0 = [cx + a[0], y0, cz + a[1]], C0 = [cx + c[0], y0, cz + c[1]], A1 = [cx + a[0], y1, cz + a[1]], C1 = [cx + c[0], y1, cz + c[1]];
+        // outward winding either way round
+        const tri = (P, Q, Rr, cp, cq, cr) => { b.push(P, n, null, cp); b.push(Q, n, null, cq); b.push(Rr, n, null, cr); };
+        if (ccw) { tri(A0, A1, C0, lo, w, lo); tri(C0, A1, C1, lo, w, w); } else { tri(A0, C0, A1, lo, lo, w); tri(C0, C1, A1, lo, w, w); }
+      }
+      // roof: fan (outlines here are nearly all convex enough at this distance)
+      const up = [0, 1, 0];
+      for (let i = 1; i + 1 < p.length; i++) {
+        const P0 = [cx + p[0][0], y1, cz + p[0][1]], P1 = [cx + p[i][0], y1, cz + p[i][1]], P2 = [cx + p[i + 1][0], y1, cz + p[i + 1][1]];
+        if (ccw) { b.push(P0, up, null, roof); b.push(P2, up, null, roof); b.push(P1, up, null, roof); }
+        else { b.push(P0, up, null, roof); b.push(P1, up, null, roof); b.push(P2, up, null, roof); }
+      }
+    }
+    e.farDone = true; const geo = b.geometry(); if (!geo) return;
+    if (!this.farMat) this.farMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
+    const m = new THREE.Mesh(geo, this.farMat); m.userData.island = true; m.castShadow = false; m.receiveShadow = false;
+    this.scene.add(m); e.far = m;
+  }
   * buildDetail(e){
     const t = e.d, cx = t.cx, cz = t.cz, H = this.heightAt, ex = this.exclude;
     const grp = new THREE.Group(); grp.position.set(cx, 0, cz); grp.userData.island = true;
@@ -393,14 +449,17 @@ export class Island {
     const walls = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const roofs = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const g = (x, z) => H(cx + x, cz + z);
-    e.solidList = [];
+    // what this build includes depends on the distance now; update() builds
+    // the tile again when the player comes closer (minor roads, road lines, buildings)
+    const nearMinor = e.dist <= ISLAND.lod.minor, nearBld = e.dist <= ISLAND.lod.buildings;
+    const solidList = [];
     const L = ISLAND_LOOK;
     // split a polyline (local) into the runs outside the excluded areas
-    const runs = (pts, dk) => {
+    const runs = (pts, dk, deckSkip = false) => {
       const out = []; let cur = null, cd = null;
       for (let k = 0; k < pts.length / 2; k++) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
-        if (ex(cx + x, cz + z)) { if (cur && cur.length >= 4) out.push([cur, cd]); cur = null; continue; }
+        if (ex(cx + x, cz + z) || (deckSkip && this.cityDeck(cx + x, cz + z))) { if (cur && cur.length >= 4) out.push([cur, cd]); cur = null; continue; }
         if (!cur) { cur = []; cd = dk ? [] : null; }
         cur.push(x, z); if (dk) cd.push(dk[k]);
       }
@@ -435,10 +494,10 @@ export class Island {
       const W = L.roadWidth[HIGHWAY_TYPES[r.hw]] ?? 4;
       const w = r.lanes ? Math.max(W, Math.min(30, r.lanes * 3.3)) : W;
       const minor = W < 3;
-      if (minor && e.dist > ISLAND.lod.minor) continue;
+      if (minor && !nearMinor) continue;
       const rank = L.roadRank[HIGHWAY_TYPES[r.hw]] ?? 0;
       roadCol.set(minor ? L.pathColor : 0xffffff); cc[0] = roadCol.r; cc[1] = roadCol.g; cc[2] = roadCol.b;
-      for (const [pts, dk] of runs(r.pts, r.deck)) {
+      for (const [pts, dk] of runs(r.pts, r.deck, !!(r.flags & 1))) {
         const lift = L.roadLift + rank * 0.012;
         if ((r.flags & 1) && dk) {
           // bridge: deck at the stored heights, ground-level where it meets the ground
@@ -446,9 +505,18 @@ export class Island {
           ribbon(roads, pts, w, (x, z, k) => { const i = Math.min(ys.length - 2, Math.floor(k)), f = k - i; return ys[i] + (ys[i + 1] - ys[i]) * f + 0.02; }, cc, 4, 8);
           deck(bridges, pts, w + 1.2, ys.map(y => y - 0.01), 1.1, [1, 1, 1]);
           this.piers(bridges, pts, ys, w, g);
-          e.solidList.push({ kind: 'deck', pts, ys, w: w + 1.2 });
+          solidList.push({ kind: 'deck', pts, ys, w: w + 1.2 });
         } else {
           ribbon(minor ? paved : roads, pts, w, (x, z) => g(x, z) + lift, cc, minor ? 2 : 4, 8);
+          const M = L.marks;
+          if (!minor && nearMinor && w >= M.minWidth && pts.length >= 4) {
+            const yl = (x, z) => g(x, z) + lift + 0.015, line = (P, c) => ribbon(roads, P, M.line, yl, c, 4, 8);
+            if (!(r.flags & 12)) {
+              if (w >= M.dbl) for (const s of [-1, 1]) line(offsetLine(pts, s * 0.2), M.yellow);
+              else for (const d of dashed(pts, M.dash[0], M.dash[1])) if (d.length >= 4) line(d, M.yellow);
+            } else if (w >= M.lane) for (const d of dashed(pts, M.dash[0], M.dash[1])) if (d.length >= 4) line(d, M.white);
+            if (w >= M.edge) for (const s of [-1, 1]) line(offsetLine(pts, s * (w / 2 - 0.4)), M.white);
+          }
         }
         nRoad++;
       }
@@ -470,7 +538,7 @@ export class Island {
         if (bridge) {
           deck(bridges, pts, 7.5, ys.map(y => y + 0.17), 1.6, [1, 1, 1], 0.6);
           this.piers(bridges, pts, ys, 7.5, g);
-          e.solidList.push({ kind: 'deck', pts, ys: ys.map(y => y + 0.17), w: 7.5 });
+          solidList.push({ kind: 'deck', pts, ys: ys.map(y => y + 0.17), w: 7.5 });
         }
       }
     }
@@ -507,8 +575,9 @@ export class Island {
     yield;
     // --- buildings
     let nb = 0;
-    if (e.dist <= ISLAND.lod.buildings) {
-      for (const b of t.buildings) {
+    if (nearBld) yield* fillSteps(t);   // blocks for town land without outlines (src/islandFill.js)
+    if (nearBld) {
+      for (const b of t.buildings.concat(t.fill || [])) {
         const p = ring(b.pts); if (!p) continue;
         let mx = 0, mz = 0; for (const q of p) { mx += q[0]; mz += q[1]; } mx /= p.length; mz /= p.length;
         if (ex(cx + mx, cz + mz)) continue;
@@ -526,7 +595,7 @@ export class Island {
         const top = gmax + hgt, base = roof ? gmax + hgt - 0.4 : gmin - 0.6;
         const tile = atlasTileUV(...archetypeFor(type, levels || Math.round(hgt / 3.2), A, hash(Math.round(mx * 10), Math.round(mz * 10))));
         building(walls, roofs, p, base, top, gmax, tile);
-        if (!roof && hgt >= 2.5) e.solidList.push({ kind: 'bld', p, y0: gmin - 0.6, y1: top });
+        if (!roof && hgt >= 2.5) solidList.push({ kind: 'bld', p, y0: gmin - 0.6, y1: top });
         nb++;
         if (nb % 120 === 0) yield;
       }
@@ -540,6 +609,12 @@ export class Island {
       const geo = mergeTwo(roofs, walls);
       const m = new THREE.Mesh(geo, [this.roofMat, this.facadeMat]); m.castShadow = true; m.receiveShadow = true; grp.add(m);
     }
+    if (e.detail) {
+      // a closer rebuild replaces the earlier one; its colliders are made again
+      this.scene.remove(e.detail); e.detail.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+      this.stats.detail--; this.stats.buildings -= e.detail.userData.buildings || 0; this.dropSolid(e);
+    }
+    e.solidList = solidList; e.nearMinor = nearMinor; e.nearBld = nearBld;
     this.scene.add(grp); e.detail = grp; e.buildings = nb; this.stats.detail++; this.stats.buildings += nb;
     grp.userData.buildings = nb;
   }

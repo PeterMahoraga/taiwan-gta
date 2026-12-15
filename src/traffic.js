@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getNetwork, cumLengths, pointAt } from './streets.js';
 import { deckClearance } from './elevated.js';
 import { kenneyLoader, KENNEY_SCALE, KENNEY_WIDTH, WHEELS } from './playercar.js';
+import { buildScooter } from './vehicle.js';
 // Ambient traffic: simplified merged-geometry cars driving the OSM main-road
 // graph (network.json), right-hand lanes, signals at junctions where three
 // or more main-road arms meet, simple car-following and yielding.
@@ -14,9 +15,19 @@ const COLORS=[0xb8bcc0,0x2a2e34,0xe8e8e8,0x7a1f24,0x2456a8,0x3a6a4a,0xf2c618,0x8
 // Until they load (and in node tests) the procedural boxes below stand in.
 const KENNEY_DIR='models/kenney-car-kit/Models/GLB format/';
 export const TRAFFIC_MODELS={sedan:'sedan.glb',taxi:'taxi.glb',suv:'suv.glb',hatch:'hatchback-sports.glb',
-  van:'van.glb',delivery:'delivery.glb',truck:'truck.glb',police:'police.glb',sport:'sedan-sports.glb',lux:'suv-luxury.glb'};
-// how often each kind turns up on the road (police is rare)
-const MIX=['sedan','sedan','sedan','taxi','taxi','suv','hatch','van','delivery','truck','sport','lux','sedan','suv','police'];
+  van:'van.glb',delivery:'delivery.glb',truck:'truck.glb',police:'police.glb',sport:'sedan-sports.glb',lux:'suv-luxury.glb',
+  ambulance:'ambulance.glb',fire:'firetruck.glb',garbage:'garbage-truck.glb',flatbed:'truck-flat.glb',pickup:'delivery-flat.glb'};
+// how often each kind turns up on the road. Taipei streets are mostly
+// scooters, taxis and small cars; buses are the self-made city bus below,
+// scooters the self-made scooter (src/vehicle.js) with a rider.
+export const MIX=['scooter','sedan','scooter','taxi','scooter','suv','scooter2','sedan','bus','scooter','hatch','taxi',
+  'scooter','van','delivery','scooter2','sedan','truck','scooter','lux','bus','sport','scooter','pickup','taxi','scooter',
+  'flatbed','suv','scooter2','garbage','sedan','scooter','police','ambulance','scooter','fire'];
+export const isScooter=t=>t==='scooter'||t==='scooter2';
+// Chinese names for the vehicle prompt
+export const TRAFFIC_NAMES={sedan:'轎車',taxi:'計程車',suv:'休旅車',hatch:'小鋼砲',van:'廂型車',delivery:'貨車',truck:'卡車',
+  police:'警車',sport:'跑車',lux:'豪華休旅車',ambulance:'救護車',fire:'消防車',garbage:'垃圾車',flatbed:'平板貨車',pickup:'小貨車',
+  bus:'公車',scooter:'機車',scooter2:'機車'};
 let models=null;
 export async function loadTrafficModels(){
   if(models) return models;
@@ -41,8 +52,81 @@ function kenneyCar(type){
   const g=new THREE.Group(), model=m.obj.clone(true); g.add(model);
   return {group:g,length:m.length,width:m.width,model,kenney:type};
 }
-function trafficCar(color,type){
-  const k=type!=='bus'&&kenneyCar(type);
+// a rider sitting on a traffic scooter: merged boxes, shared by every scooter
+let riderGeo=null;
+const RIDER_SHIRTS=[0x2e5f8a,0x8a2f35,0x3f7a55,0x24272c,0xd9b44a,0xe8e8e8,0x5a4a8a];
+const HELMETS=[0xf2f2f0,0xd23a2a,0x2456a8,0x1b1d20,0xf2c618,0xe07ab0];
+function riderGeometry(){
+  if(riderGeo) return riderGeo;
+  const parts=[], col=new THREE.Color();
+  // [w,h,d, x,y,z, rotX, colour slot]: 0 shirt, 1 trousers, 2 skin, 3 helmet
+  const P=[[0.38,0.58,0.24,0,1.40,-0.30,-0.12,0],[0.17,0.16,0.48,-0.11,1.02,-0.12,0,1],[0.17,0.16,0.48,0.11,1.02,-0.12,0,1],
+    [0.14,0.48,0.14,-0.13,0.74,0.13,0.15,1],[0.14,0.48,0.14,0.13,0.74,0.13,0.15,1],
+    [0.11,0.11,0.52,-0.24,1.42,0.02,-0.45,0],[0.11,0.11,0.52,0.24,1.42,0.02,-0.45,0],
+    [0.2,0.2,0.22,0,1.80,-0.27,0,2],[0.29,0.27,0.31,0,1.86,-0.27,0,3]];
+  const slots=[[0.75,0.75,0.75],[0.13,0.14,0.17],[0.79,0.55,0.39],[1,1,1]];
+  for(const [w,h,d,x,y,z,rx,k] of P){
+    const g=new THREE.BoxGeometry(w,h,d).toNonIndexed();
+    g.applyMatrix4(new THREE.Matrix4().makeRotationX(rx).setPosition(x,y,z));
+    const c=new Float32Array(g.attributes.position.count*3), [r,gg,b]=slots[k];
+    for(let i=0;i<c.length;i+=3){ c[i]=r; c[i+1]=gg; c[i+2]=b; }
+    g.setAttribute('color',new THREE.BufferAttribute(c,3));
+    g.setAttribute('slot',new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(k),1));
+    parts.push(g);
+  }
+  riderGeo=mergeGeometries(parts,false); return riderGeo;
+}
+function trafficScooter(type,i){
+  const color=[0xe8e8e8,0x2a2e34,0x7a1f24,0x2456a8,0x8a8f96,0x3a6a4a,0xf2c618][i%7];
+  const v=buildScooter({color,sport:type==='scooter2'});
+  // the rider: shirt / helmet colours per scooter (vertex colours tinted in place)
+  const g=riderGeometry().clone(), c=g.attributes.color, sl=g.attributes.slot;
+  const shirt=new THREE.Color(RIDER_SHIRTS[i%RIDER_SHIRTS.length]), helm=new THREE.Color(HELMETS[(i*3+1)%HELMETS.length]);
+  for(let k=0;k<sl.count;k++){ const s=sl.getX(k); if(s===0) c.setXYZ(k,shirt.r,shirt.g,shirt.b); else if(s===3) c.setXYZ(k,helm.r,helm.g,helm.b); }
+  const rider=new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.8}));
+  rider.name='rider'; rider.castShadow=true; v.group.add(rider);
+  return {group:v.group,length:1.9,width:0.7,scooter:true,wheels:v.wheels,steering:v.steering,rider};
+}
+// Taipei city bus (self-made): white body, coloured band, dark window band,
+// amber destination sign, two doors on the right side
+const BUS_LIVERY=[[0xf2f2ee,0x2f8a4a],[0xf2f2ee,0x2456a8],[0xf2f2ee,0xd2342a],[0x3f7a55,0xf2f2ee]];
+function trafficBus(i){
+  const g=new THREE.Group(), L=11.2, W=2.5, H=3.05, [base,band]=BUS_LIVERY[i%BUS_LIVERY.length];
+  const lists={base:[],band:[],glass:[],dark:[],sign:[],light:[]};
+  const box=(k,w,h,d,x,y,z)=>{ const geo=new THREE.BoxGeometry(w,h,d).toNonIndexed(); geo.translate(x,y,z); lists[k].push(geo); };
+  box('base',W,H-0.45,L,0,0.45+(H-0.45)/2,0);              // body
+  box('band',W+0.02,0.28,L+0.02,0,1.2,0);                   // stripe, above the wheel arches
+  box('band',W+0.02,0.12,L+0.02,0,H-0.2,0);                 // roof line
+  box('glass',W+0.04,1.05,L-2.4,0,2.0,-0.55);               // side windows
+  box('glass',W-0.2,1.45,0.06,0,1.85,L/2+0.01);             // windscreen
+  box('glass',W-0.4,0.8,0.06,0,2.1,-L/2-0.01);              // rear window
+  box('sign',W-0.6,0.26,0.07,0,2.78,L/2+0.02);              // destination LED
+  box('dark',0.05,2.1,1.1,W/2+0.01,1.4,L/2-1.6);            // front door (right side)
+  box('dark',0.05,2.1,1.1,W/2+0.01,1.4,0.2);                // middle door
+  box('dark',W+0.03,0.35,0.2,0,0.42,L/2);                   // bumpers
+  box('dark',W+0.03,0.35,0.2,0,0.42,-L/2);
+  box('base',W*0.7,0.3,2.2,0,H+0.12,-1.5);                  // roof air conditioner
+  box('light',0.35,0.16,0.05,-W/2+0.35,0.75,L/2+0.11); box('light',0.35,0.16,0.05,W/2-0.35,0.75,L/2+0.11);
+  // dark wheel arches on the body side, wheels standing a little proud of it
+  for(const z of [L/2-2.3,-L/2+2.6]) for(const sx of [-1,1]) box('dark',0.03,1.0,1.3,sx*(W/2+0.01),0.6,z);
+  const mats={base:new THREE.MeshStandardMaterial({color:base,roughness:0.45,metalness:0.2}),
+    band:new THREE.MeshStandardMaterial({color:band,roughness:0.45,metalness:0.2}),
+    glass:new THREE.MeshStandardMaterial({color:0x1d2a33,roughness:0.12,metalness:0.6}),
+    dark:new THREE.MeshStandardMaterial({color:0x1b1d20,roughness:0.6}),
+    sign:new THREE.MeshStandardMaterial({color:0xffa020,emissive:0xff8a00,emissiveIntensity:0.9}),
+    light:new THREE.MeshStandardMaterial({color:0xfff6d8,emissive:0xfff0c0,emissiveIntensity:0.4})};
+  for(const [k,l] of Object.entries(lists)){ if(!l.length) continue;
+    const m=new THREE.Mesh(l.length>1?mergeGeometries(l,false):l[0],mats[k]); m.castShadow=k==='base'; g.add(m); }
+  const wg=[];
+  for(const [x,z] of [[-W/2+0.1,L/2-2.3],[W/2-0.1,L/2-2.3],[-W/2+0.1,-L/2+2.6],[W/2-0.1,-L/2+2.6]]){
+    const c=new THREE.CylinderGeometry(0.5,0.5,0.32,14).toNonIndexed(); c.applyMatrix4(new THREE.Matrix4().makeRotationZ(Math.PI/2).setPosition(x,0.5,z)); wg.push(c); }
+  g.add(new THREE.Mesh(mergeGeometries(wg,false),new THREE.MeshStandardMaterial({color:0x17191c,roughness:0.9})));
+  return {group:g,length:L,width:W,bus:true};
+}
+export function trafficCar(color,type,i=Math.floor(Math.random()*997)){
+  if(isScooter(type)) return trafficScooter(type,i);
+  if(type==='bus') return trafficBus(i);
+  const k=kenneyCar(type);
   if(k) return k;
   const g=new THREE.Group();
   const L=type==='bus'?10:4.6,W=type==='bus'?2.5:1.85;
@@ -139,7 +223,9 @@ export function buildGraph(net){
   }
   return {nodes,edges};
 }
-const laneOffset=(road,lane)=>{
+const laneOffset=(road,lane,scooter=false)=>{
+  // scooters ride near the kerb (Taipei's 機車優先道 / outer lane)
+  if(scooter) return road.oneway?(road.w/2-1.1)*(lane%2?1:-1)*(road.w<6.4?0.3:1):Math.max(1.6,road.w/2-1.1);
   // right-hand traffic: two-way roads use the right half, one-way the whole width
   const w=road.w;
   if(road.oneway) return w<6.4?0:(lane%2?1:-1)*Math.min(1.7,w/2-1.6);
@@ -167,7 +253,7 @@ export class Traffic{
     for(let i=0;i<count+onDeck&&cand.length;i++){
       const {e}=i<count?cand[Math.floor(i*cand.length/count)]:{e:deckPick[Math.floor((i-count)*deckPick.length/onDeck)]};
       const type=MIX[(i*7)%MIX.length];
-      const v=trafficCar(type==='taxi'?0xf2c618:COLORS[i%COLORS.length],type);
+      const v=trafficCar(type==='taxi'?0xf2c618:COLORS[i%COLORS.length],type,i);
       scene.add(v.group);
       const dir=e.oneway?1:(i%2?1:-1);
       const car={v,type,edge:e,dir,s:e.len*(0.2+0.6*((i*0.37)%1)),speed:0,cruise:8.5+(i%4)*1.6,
@@ -189,7 +275,8 @@ export class Traffic{
   place(car){
     const p=pointAt(car.edge.pts,car.edge.cum,car.s);
     const hx=p.dx*car.dir, hz=p.dz*car.dir;
-    const off=laneOffset(car.edge.road,car.lane);
+    // up on a deck everyone keeps to the deck's own lanes
+    const off=laneOffset(car.edge.road,car.lane,isScooter(car.type)&&!car.edge.lane);
     // right of heading = (-hz, hx)
     car.x=p.x-hz*off; car.z=p.z+hx*off; car.hx=hx; car.hz=hz;
     car.horiz=Math.abs(hx)>=Math.abs(hz);
@@ -263,7 +350,8 @@ export class Traffic{
   useModels(){
     for(const car of this.cars){
       if(car.dead||car.v.kenney) continue;
-      this.newVisual(car,car.type==='bus'?'truck':car.type);
+      if(isScooter(car.type)||car.type==='bus') continue;
+      this.newVisual(car,car.type);
       this.place(car);
     }
   }

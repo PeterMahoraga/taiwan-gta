@@ -20,8 +20,8 @@ const COLORS = {
 };
 
 export class BigMap {
-  constructor({ getNetwork, landmarks, project }) {
-    this.getNetwork = getNetwork; this.landmarks = landmarks; this.project = project;
+  constructor({ getNetwork, landmarks, project, area }) {
+    this.area = area; this.getNetwork = getNetwork; this.landmarks = landmarks; this.project = project;
     this.open = false; this.scale = 0.45; this.cx = 0; this.cz = 0;
     this.waypoint = null; this.route = null; this.metro = null;
     const cv = document.createElement('canvas');
@@ -188,7 +188,7 @@ export class BigMap {
       if (close) g.closePath();
     };
     if (net) {
-      const b = net.bounds;
+      const b = this.area || net.bounds;   // only where the street data is; outside it the island map shows
       const [ax, ay] = this.toScreen(b.minX, b.minZ), [bx, by] = this.toScreen(b.maxX, b.maxZ);
       g.fillStyle = COLORS.dataArea; g.fillRect(ax, ay, bx - ax, by - ay);
       const m = net.data.map || {};

@@ -55,7 +55,7 @@ export function decodeTile(buf){
   const labels = [];
   for (let k = 0; k < nn; k++) { const kind = u8(), nm = name(u16()); labels.push({ kind, name: nm, x: i16() / Q, z: i16() / Q }); }
   if (o !== buf.byteLength) throw new Error('island tile: size mismatch');
-  townCover(lc, buildings);
+  townCover(lc, buildings, roads);
   return { tx, tz, cx: tx * T + T / 2, cz: tz * T + T / 2, h, lc, buildings, roads, rails, aero, labels };
 }
 // OSM rarely tags the built-up land itself (landuse=residential is missing in
@@ -63,7 +63,7 @@ export function decodeTile(buf){
 // town, so the ground there is paved, not grass, and no forest grows on it.
 // Same rule as the town weight in tools/build-island.mjs: enough building
 // outlines in a window of cells, widened by one cell.
-function townCover(lc, buildings){
+function townCover(lc, buildings, roads){
   const C = ISLAND.lcCell, n = LN, cnt = new Uint16Array(n * n);
   for (const b of buildings) {
     const i = Math.floor((b.pts[0] + T / 2) / C), j = Math.floor((b.pts[1] + T / 2) / C);
@@ -74,6 +74,29 @@ function townCover(lc, buildings){
     let s = 0;
     for (let b = Math.max(0, j - R); b <= Math.min(n - 1, j + R); b++) for (let a = Math.max(0, i - R); a <= Math.min(n - 1, i + R); a++) s += cnt[b * n + a];
     if (s >= need) for (let b = Math.max(0, j - 1); b <= Math.min(n - 1, j + 1); b++) for (let a = Math.max(0, i - 1); a <= Math.min(n - 1, i + 1); a++) town[b * n + a] = 1;
+  }
+  // OSM has the streets of most built-up districts even where it lacks the
+  // building outlines: untagged cells inside a dense street grid are town too
+  if (roads) {
+    const len = new Float32Array(n * n), S = ISLAND_TOWN.streetTypes;
+    for (const r of roads) {
+      if ((r.flags & 3) || !S.has(HIGHWAY_TYPES[r.hw])) continue;
+      const p = r.pts;
+      for (let k = 2; k < p.length; k += 2) {
+        const L = Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]), m = Math.max(1, Math.ceil(L / 8));
+        for (let s = 0; s < m; s++) {
+          const x = p[k - 2] + (p[k] - p[k - 2]) * (s + 0.5) / m, z = p[k - 1] + (p[k + 1] - p[k - 1]) * (s + 0.5) / m;
+          const i = Math.floor((x + T / 2) / C), j = Math.floor((z + T / 2) / C);
+          if (i >= 0 && j >= 0 && i < n && j < n) len[j * n + i] += L / m;
+        }
+      }
+    }
+    const W = ISLAND_TOWN.streetWindow, need2 = ISLAND_TOWN.streetLength;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      let s = 0;
+      for (let b = Math.max(0, j - W); b <= Math.min(n - 1, j + W); b++) for (let a = Math.max(0, i - W); a <= Math.min(n - 1, i + W); a++) s += len[b * n + a];
+      if (s >= need2) town[j * n + i] = 1;
+    }
   }
   for (let k = 0; k < n * n; k++) if (town[k] && lc[k] === LC.none) lc[k] = LC.town;
 }

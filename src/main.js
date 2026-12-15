@@ -14,7 +14,7 @@ import { fmtKm, landmarkLine, wantedStyle, tutorialShouldFade, moneyLine } from 
 import { waterDepthAt, surfaceTypeAt } from './water.js';
 import { buildCar, buildScooter, buildParkedCar } from './vehicle.js';
 import { VehicleDamage } from './damage.js';
-import { Traffic, applyTrafficLights, loadTrafficModels } from './traffic.js';
+import { Traffic, applyTrafficLights, loadTrafficModels, isScooter, TRAFFIC_NAMES } from './traffic.js';
 import { loadKenneyCars } from './assets.js';
 import { loadDrivableCar, KENNEY_SCALE, WHEELS } from './playercar.js';
 import { HANDLING } from './config/handling.js';
@@ -24,7 +24,7 @@ import { createFollowGround, FallGuard } from './physics/worldGround.js';
 import { BigMap } from './ui/bigMap.js';
 import { IslandMinimap } from './ui/islandMap.js';
 import { RoadGraph } from './gps.js';
-import { Terrain, setFlatArea, loadDem, heightAt, landAt, hiddenGround, setIslandData } from './terrain.js';
+import { Terrain, setFlatArea, setBaseSquare, loadDem, heightAt, landAt, hiddenGround, setIslandData } from './terrain.js';
 import { IslandData, LC } from './islandData.js';
 import { Island } from './island.js';
 import { installPhysicsOrigin, updatePhysicsOrigin } from './physorigin.js';
@@ -166,7 +166,9 @@ let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
 let ground=null, baseGround=null, terrain=null, island=null, islandData=null;
 // the hand-built Taipei (city chunks, street network) and the DEM rectangle around it
-const CITY_RECT={minX:-1024,maxX:1318,minZ:-1280,maxZ:847};
+// the hand-built street data round NTUT (data/chunks/index.json areaBoundsMeters,
+// set in init); the island tiles fill everything outside it
+const CITY_RECT={minX:-893,maxX:1125,minZ:-1033,maxZ:626};
 const inCityRect=(x,z,m=0)=>x>CITY_RECT.minX-m&&x<CITY_RECT.maxX+m&&z>CITY_RECT.minZ-m&&z<CITY_RECT.maxZ+m;
 const inTaipeiRect=(x,z)=>{ const F=TERRAIN.far; return x>F.minX&&x<F.maxX&&z>F.minZ&&z<F.maxZ; };
 // water surface under (x,z) from the island land cover: sea at the ocean plane,
@@ -295,6 +297,27 @@ function spawnNPCs(){
     c.group.userData.owner={kind:'npc',ref:n};
     for(let k=0;k<200&&npcBlocked(n,n.s);k++) n.s=(n.s+1)%Math.max(1,line.len);
     placeNPC(n); npcs.push(n);
+  }
+}
+// whoever was driving a vehicle the player takes from traffic jumps out and
+// runs off (then walks), and is gone once well out of sight
+const bailers=[];
+function spawnRiderOff(pos,yaw,rider){
+  if(rider&&rider.geometry){ rider.geometry.dispose(); }
+  const c=buildCharacter(NPC_STYLES[Math.floor(Math.random()*NPC_STYLES.length)]);
+  // out on the kerb side (right of the vehicle), running away from the player
+  const rx=Math.cos(yaw), rz=-Math.sin(yaw);
+  c.group.position.set(pos.x+rx*1.3,(pos.y||0)+0.02,pos.z+rz*1.3);
+  scene.add(c.group);
+  const p=hero.group.position; let ax=c.group.position.x-p.x, az=c.group.position.z-p.z; const l=Math.hypot(ax,az)||1;
+  bailers.push({c,dx:ax/l,dz:az/l,t:0,y:(pos.y||0)+0.02});
+}
+function updateBailers(dt){
+  for(let i=bailers.length-1;i>=0;i--){ const b=bailers[i]; b.t+=dt;
+    const sp=b.t<5?5.2:1.3, g=b.c.group;
+    g.position.x+=b.dx*sp*dt; g.position.z+=b.dz*sp*dt; g.position.y=b.y;
+    g.rotation.y=Math.atan2(b.dx,b.dz); b.c.animate(dt,sp,true);
+    if(b.t>25&&g.position.distanceTo(camera.position)>70||b.t>90){ scene.remove(g); bailers.splice(i,1); }
   }
 }
 function npcAt(n,s){
@@ -528,6 +551,21 @@ const leftBehind=[];
 const yawOf=q=>new THREE.Euler().setFromQuaternion(q,'YXZ').y;
 const _vm=new THREE.Matrix4(), _vp=new THREE.Vector3(), _vq=new THREE.Quaternion(), _vs=new THREE.Vector3();
 function moveChildren(from,to){ for(const ch of [...from.children]) to.add(ch); }
+// the city's own viaducts (network.json bridges) as a 32 m grid of segments:
+// near(x,z) is true within half the deck width + 6 m of one
+function cityDeckNear(){
+  const net=getNetwork(), G=32, grid=new Map();
+  if(!net) return ()=>false;
+  for(const r of net.roads){ if(!r.bridge||!r.pts) continue; const p=r.pts, half=(r.w||7)/2+6;
+    for(let i=1;i<p.length;i++){ const s=[p[i-1][0],p[i-1][1],p[i][0],p[i][1],half];
+      const x0=Math.floor((Math.min(s[0],s[2])-half)/G), x1=Math.floor((Math.max(s[0],s[2])+half)/G);
+      const z0=Math.floor((Math.min(s[1],s[3])-half)/G), z1=Math.floor((Math.max(s[1],s[3])+half)/G);
+      for(let a=x0;a<=x1;a++) for(let b=z0;b<=z1;b++){ const k=a+','+b; if(!grid.has(k)) grid.set(k,[]); grid.get(k).push(s); } } }
+  return (x,z)=>{ for(const s of grid.get(Math.floor(x/G)+','+Math.floor(z/G))||[]){
+      const ex=s[2]-s[0], ez=s[3]-s[1], l2=ex*ex+ez*ez||1e-9, t=Math.max(0,Math.min(1,((x-s[0])*ex+(z-s[1])*ez)/l2));
+      if(Math.hypot(s[0]+ex*t-x,s[1]+ez*t-z)<s[4]) return true; }
+    return false; };
+}
 function vehicleCandidate(p){
   let best=null;
   const consider=(d,lim,c)=>{ if(d<lim&&(!best||d<best.d)){ c.d=d; best=c; } };
@@ -537,7 +575,8 @@ function vehicleCandidate(p){
   for(const e of parked){ if(e.burnt) continue;
     consider(flat(e.v.group.position),e.kind==='scooter'?VEH_RANGE.scooter:VEH_RANGE.car,{kind:e.kind,from:'parked',ref:e,bus:e.type==='bus'}); }
   if(traffic) for(const c of traffic.cars){ if(c.dead||c.gone) continue;
-    consider(flat(c.v.group.position),c.type==='bus'?6:VEH_RANGE.traffic,{kind:'car',from:'traffic',ref:c,bus:c.type==='bus'}); }
+    const sc=isScooter(c.type);
+    consider(flat(c.v.group.position),c.type==='bus'?6:sc?VEH_RANGE.scooter+0.4:VEH_RANGE.traffic,{kind:sc?'scooter':'car',from:'traffic',ref:c,bus:c.type==='bus'}); }
   if(streamer) for(const im of streamer.breakables(p.x,p.z,4)){
     if(!im.userData.parkedScooters) continue;
     const own=im.userData.owner;
@@ -550,9 +589,9 @@ function vehicleCandidate(p){
 }
 function vehicleName(c){
   if(c.from==='own') return c.kind==='scooter'?'機車':'車';
-  if(c.kind==='scooter') return '路邊的機車';
-  const t=c.from==='traffic'?c.ref.type:c.ref.type;
-  return ({taxi:'計程車',police:'警車',sports:'跑車',sport:'跑車',van:'廂型車',bus:'公車',truck:'貨車',delivery:'貨車',suv:'休旅車',lux:'休旅車'})[t]||(c.from==='traffic'?'路上的車':'路邊的車');
+  if(c.kind==='scooter') return c.from==='traffic'?'路上的機車':'路邊的機車';
+  const t=c.ref.type;
+  return ({...TRAFFIC_NAMES,sports:'跑車'})[t]||(c.from==='traffic'?'路上的車':'路邊的車');
 }
 function trackLeft(e){ leftBehind.push(e);
   while(leftBehind.length>10){ const o=leftBehind.shift(); if(parked.includes(o)){ scene.remove(o.v.group); removeParked(o); } } }
@@ -587,6 +626,19 @@ function placeCarBody(pos,yaw,speed){
 }
 // fast travel (map waypoint, tests): on foot or in the car, to the nearest
 // surface road around (x,z) outside the city; builds the place before moving
+// nearest point on a ground-level drivable street of the city data, kerb side, facing along it
+function nearestCityRoad(x,z){
+  const net=getNetwork(); if(!net) return null;
+  let best=null, bd=1e18;
+  for(const r of net.roads){ if(!r.drivable||r.bridge||!inCityRect(r.pts[0][0],r.pts[0][1],-40)) continue;
+    for(let i=1;i<r.pts.length;i++){ const [ax,az]=r.pts[i-1],[bx,bz]=r.pts[i], ex=bx-ax, ez=bz-az, l2=ex*ex+ez*ez||1e-9;
+      const t=Math.max(0,Math.min(1,((x-ax)*ex+(z-az)*ez)/l2)), px=ax+ex*t, pz=az+ez*t, d=(px-x)**2+(pz-z)**2;
+      if(d<bd){ bd=d; const l=Math.sqrt(l2); best={r,px,pz,ux:ex/l,uz:ez/l}; } } }
+  if(!best) return null;
+  // on the right-hand kerb, beside the carriageway, so nobody stands in traffic
+  const off=best.r.w/2+Math.min(1.2,(best.r.sw||1)/2);
+  return {x:best.px-best.uz*off,z:best.pz+best.ux*off,yaw:Math.atan2(best.ux,best.uz),name:best.r.name||''};
+}
 async function teleportTo(x,z){
   if(state.flying||state.onTrain||state.onMrt||(state.inVehicle&&state.vehicleKind!=='car')) return null;
   let p={x,z,yaw:state.inVehicle?yawOf(carVisual.group.quaternion):hero.group.rotation.y};
@@ -595,11 +647,15 @@ async function teleportTo(x,z){
     await island.prepare(x,z);
     const r=island.nearestRoad(x,z,1500); if(r) p=r;
     await island.prepare(p.x,p.z);
-  }else if(streamer) await streamer.update(p.x,p.z);
+  }else{
+    // in the city: onto the nearest street (a point picked on the map can be inside a building)
+    const r=nearestCityRoad(x,z); if(r) p=r;
+    if(streamer) await streamer.update(p.x,p.z);
+  }
   updatePhysicsOrigin(p.x,p.z);
   if(terrain) terrain.update(p.x,p.z,camera);
   const gy=islandData&&!inTaipeiRect(p.x,p.z)?Math.max(heightAt(p.x,p.z),-0.6):0;
-  if(ground){ const flat=!islandData||inTaipeiRect(p.x,p.z)||!(terrain&&terrain.near); ground.follow(p.x,flat?p.z:p.z-1e5,baseGround); }
+  if(ground){ const flat=!islandData||inTaipeiRect(p.x,p.z)||!(terrain&&terrain.near); ground.follow(p.x,flat?p.z:p.z-1e5); }
   if(state.inVehicle) placeCarBody({x:p.x,y:gy+0.3,z:p.z},p.yaw,0);
   else{
     playerBody.setTranslation({x:p.x,y:gy+1.1,z:p.z},true);
@@ -651,8 +707,9 @@ function takeVehicle(c){
       skin=e.v.skin||{wheels:e.v.wheels||[],length:e.v.length,width:e.v.width,type:e.type};
       removeParked(e);
     }else{
-      const car=c.ref, old=traffic.take(car,hero.group.position);
-      group=old.group; pos=group.position.clone(); yaw=yawOf(group.quaternion); speed=Math.max(0,car.speed||0);
+      const car=c.ref, was=Math.max(0,car.speed||0), old=traffic.take(car,hero.group.position);
+      spawnRiderOff(old.group.position,yawOf(old.group.quaternion),null);
+      group=old.group; pos=group.position.clone(); yaw=yawOf(group.quaternion); speed=was;
       skin=Traffic.skinOf(old,car.type);
       group.rotation.z=0;
     }
@@ -660,6 +717,10 @@ function takeVehicle(c){
   }else{
     let group,skin;
     if(c.from==='parked'){ const e=c.ref; group=e.v.group; skin=e.v.skin||{wheels:e.v.wheels,steering:e.v.steering}; removeParked(e); }
+    else if(c.from==='traffic'){ const old=traffic.take(c.ref,hero.group.position); group=old.group;
+      // the rider gets off (and runs): the hero takes the seat
+      if(old.rider){ old.rider.parent.remove(old.rider); spawnRiderOff(group.position,group.rotation.y,old.rider); }
+      skin={wheels:old.wheels,steering:old.steering}; group.rotation.x=0; group.rotation.z=0; }
     else { group=cityScooterGroup(c.im,c.i); skin={}; }
     const pos=group.position.clone(), yaw=group.rotation.y;
     leaveScooterSkin(); wearScooterSkin(group,skin); placeScooterBody(pos,yaw);
@@ -753,10 +814,12 @@ function updateLandmarks(x,z,y=0){
   }).join('<br>');
   // no district data in the map files, so only the road name (the old text
   // always said 台北市大安區, even at 台北車站)
-  let nr=nearestRoad(x,z); const net=getNetwork(), b=net&&net.bounds;
+  let nr=nearestRoad(x,z); const net=getNetwork();
   // up on an elevated road: its name, not the street underneath
-  if(net&&y>3){ const up=net.nearest(x,z,r=>r.name&&r.drivable&&r.bridge,40); if(up.road&&up.dist<=up.road.w/2+2) nr=up; }
-  const outside=b&&(x<b.minX-50||x>b.maxX+50||z<b.minZ-50||z>b.maxZ+50);
+  let onDeck=false;
+  if(net&&y>3){ const up=net.nearest(x,z,r=>r.name&&r.drivable&&r.bridge,40); if(up.road&&up.dist<=up.road.w/2+2){ nr=up; onDeck=true; } }
+  // past the edge of the Taipei street data the island tiles name the place
+  const outside=!onDeck&&!inCityRect(x,z,10);
   const A=CCK.area, base=x>A.x0&&x<A.x1&&z>A.z0&&z<A.z1;
   let txt = base ? CCK.name : outside ? islandPlaceText(x,z)
     : !nr.road||!nr.road.name ? '台北市'
@@ -780,7 +843,8 @@ function buildMinimap(){
   const W=Math.ceil((b.maxX-minX+pad)*MM_PX), H=Math.ceil((b.maxZ-minZ+pad)*MM_PX);
   const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
   const g=cv.getContext('2d');
-  g.fillStyle='#3a3d40'; g.fillRect(0,0,W,H);
+  // ground colour only over the street data; past it the island layer underneath shows
+  g.fillStyle='#3a3d40'; g.fillRect((CITY_RECT.minX-minX)*MM_PX,(CITY_RECT.minZ-minZ)*MM_PX,(CITY_RECT.maxX-CITY_RECT.minX)*MM_PX,(CITY_RECT.maxZ-CITY_RECT.minZ)*MM_PX);
   g.lineCap='round'; g.lineJoin='round';
   const order=r=>r.bridge?3:r.main?2:r.drivable?1:0;
   const roads=[...net.roads].sort((a,b)=>order(a)-order(b));
@@ -830,7 +894,7 @@ function addMetroToMinimap(info){
     st.lines.forEach((l,i)=>{ g.strokeStyle=hex(info.lines[l].color); g.lineWidth=4; g.beginPath(); g.arc(X,Y,r+2+i*4,0,7); g.stroke(); });
   }
 }
-function drawMinimap(x,z,yaw){
+function drawMinimap(x,z,yaw,heading=yaw+Math.PI){
   const cv=$('minimap'), g=cv.getContext('2d'), S=cv.width;
   // flying: the radar zooms out with height and speed
   const fa=state.flying&&aviation.flying.a, scale=S/(fa?900+Math.min(2600,Math.max(0,fa.p.y)*4+fa.speed*5):900);
@@ -862,10 +926,16 @@ function drawMinimap(x,z,yaw){
     g.beginPath(); g.arc(X,Y,11,0,7); g.fill(); g.stroke();
   }
   g.restore();
-  g.fillStyle='#fff'; g.strokeStyle='#000';
-  g.beginPath(); g.moveTo(S/2,S/2-13); g.lineTo(S/2-8,S/2+10); g.lineTo(S/2+8,S/2+10);
-  g.closePath(); g.fill(); g.stroke();
-  g.fillStyle='#fff'; g.font='bold 22px sans-serif'; g.fillText('N',S/2-8,28);
+  // the map turns with the camera (up = where the camera looks); the arrow is
+  // the way the player (or vehicle) faces, N sits on the rim where north is
+  g.save(); g.translate(S/2,S/2); g.rotate(Math.PI-(heading-yaw));
+  g.fillStyle='#fff'; g.strokeStyle='#000'; g.lineWidth=2;
+  g.beginPath(); g.moveTo(0,-13); g.lineTo(-8,10); g.lineTo(0,5); g.lineTo(8,10);
+  g.closePath(); g.fill(); g.stroke(); g.restore();
+  const nr=S/2-20, nx=S/2+nr*Math.sin(yaw), ny=S/2-nr*Math.cos(yaw);
+  g.fillStyle='rgba(0,0,0,0.6)'; g.beginPath(); g.arc(nx,ny,14,0,7); g.fill();
+  g.fillStyle='#fff'; g.font='bold 20px sans-serif'; g.textAlign='center'; g.textBaseline='middle'; g.fillText('N',nx,ny+1);
+  g.textAlign='left'; g.textBaseline='alphabetic';
 }
 function applyQuality(q){
   state.quality=q;
@@ -921,14 +991,16 @@ function updateOccluderFade(target){
 const stage=t=>{ const el=$('loading'); if(el) el.textContent='載入北科大周邊…（'+t+'）'; };
 async function init(){
   stage('物理引擎');
+  try{ const a=(await (await fetch('data/chunks/index.json')).json()).areaBoundsMeters; if(a) Object.assign(CITY_RECT,a); }
+  catch(e){ console.warn('chunk index unavailable:',e); }
   await RAPIER.init();
   const hdriReady=loadHDRIs();
   stage('街道資料');
   try{ await loadNetwork(); }catch(e){ console.warn('street network unavailable:',e); }
   buildMinimap();
   if(getNetwork()){ roadGraph=new RoadGraph(getNetwork()); }
-  bigMap=new BigMap({getNetwork,landmarks:LANDMARKS,project:projectLL});
-  const base=buildBase(scene);
+  bigMap=new BigMap({getNetwork,landmarks:LANDMARKS,project:projectLL,area:CITY_RECT});
+  const base=buildBase(scene,CITY_RECT,TERRAIN.baseMargin);
   lampHeads=base.lampHeads; trafficLights=base.trafficLights; lampGlow=base.lampGlow;
   world=new RAPIER.World({x:0,y:-9.81,z:0});
   world.timestep=1/60;
@@ -939,6 +1011,7 @@ async function init(){
   ground=createFollowGround(RAPIER,world); baseGround=base.ground;
   // hills outside the street data (src/terrain.js): drawn mesh + heightfield
   setFlatArea(getNetwork()&&getNetwork().bounds);
+  setBaseSquare(CITY_RECT,TERRAIN.baseMargin);   // the city's paving plane: only over its own data
   stage('台北地形');
   await loadDem();
   stage('全台灣地圖資料');
@@ -986,6 +1059,7 @@ async function init(){
   if(islandData){
     island=new Island(scene,RAPIER,world,islandData,{heightAt,
       exclude:(x,z)=>inCityRect(x,z)||aviation.airport.near(x,z,50),
+      cityDeck:cityDeckNear(),
       facadeMat:streamer.facadeMat,roofMat:streamer.roofMat});
     island.hidden=hiddenGround;
     if(mrt) island.keepClear=(x,z,p,ox,oz)=>mrt.inStation(x,z,p,ox,oz);
@@ -1060,16 +1134,16 @@ async function init(){
   if(aviation) jetWeapons=new JetWeapons({scene,world,RAPIER,fx,combat,aviation});
   for(let i=0;i<carBody.numColliders();i++) combat.register(carBody.collider(i),{kind:'playercar'});
   for(let i=0;i<scooterBody.numColliders();i++) combat.register(scooterBody.collider(i),{kind:'playerscooter'});
-  const spots=curbSpots(SPAWN.x,SPAWN.z,220,16).filter(p=>Math.hypot(p.x-14,p.z-11.8)>9);
-  const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=16) break; }
+  const spots=curbSpots(SPAWN.x,SPAWN.z,260,26).filter(p=>Math.hypot(p.x-14,p.z-11.8)>9);
+  const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=21) break; }
   spawnParked(pick.filter(p=>!(metro&&metro.blocked(p.x,p.z,2.5))).slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
   for(const n of npcs) registerOccluder(n.c.group);
-  traffic=new Traffic(scene,14,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
+  traffic=new Traffic(scene,24,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
   trafficLights=traffic.lights;
   loadTrafficModels().then(()=>traffic.useModels());
   window.__hdriReady=hdriReady;
   // the Kenney cars parked along the curb can be taken with E too
-  window.__assetsReady=loadKenneyCars(scene,pick.slice(8,16),k=>{
+  window.__assetsReady=loadKenneyCars(scene,pick.slice(8,21),k=>{
     const wheels=WHEELS.map(n=>k.model.getObjectByName(n)), ok=wheels.every(Boolean);
     addParked({group:k.group,length:k.length,width:k.width,
       skin:{wheels:ok?wheels:[],wheelBaseY:ok?wheels.map(w=>w.position.y):null,type:'kenney',length:k.length,width:k.width}},'car','kenney');
@@ -1132,7 +1206,7 @@ async function renderShot(name){
   if(window.__assetsReady) await window.__assetsReady.catch(()=>{});
   if(window.__hdriReady) await window.__hdriReady;
   // let the car settle on its suspension (physics only, no rendering)
-  if(ground) ground.follow(cx,cz,baseGround);   // the drawn base ground under the camera
+  if(ground) ground.follow(cx,cz);   // the drawn base ground under the camera
   for(let i=0;i<90;i++){ carPhys.step(world.timestep,CAR_IDLE); world.step(); }
   const ct=carBody.translation(), cr=carBody.rotation();
   carVisual.group.position.set(ct.x,ct.y-carVisual.yOffset,ct.z);
@@ -1394,8 +1468,8 @@ function frame(now,dt,draw){
   // terrain found nothing but flat land (the island heightfield is the ground elsewhere)
   if(ground){
     const flatHere=!islandData||inTaipeiRect(focus.x,focus.z)||!(terrain&&terrain.near);
-    if(flatHere) ground.follow(focus.x,focus.z,baseGround);
-    else ground.follow(focus.x,focus.z-1e5,baseGround);
+    if(flatHere) ground.follow(focus.x,focus.z);
+    else ground.follow(focus.x,focus.z-1e5);
     baseGround.visible=flatHere;
   }
   // a parked car or scooter left more than 1.7 km behind (flying, riding the
@@ -1487,6 +1561,7 @@ function frame(now,dt,draw){
     n.c.animate(dt,sp,true);
   }
   if(traffic){ traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
+  updateBailers(dt);
   if(combat) combat.update(dt,focus);
   if(fx) fx.update(dt);
   if(state.aimHoldT>0) state.aimHoldT-=dt;
@@ -1563,7 +1638,7 @@ function frame(now,dt,draw){
   }else if(mrt&&mrt.wasShown){ applyUnderground(camera.position.y<-0.4,null); sky.visible=true; }
   if(mrt) mrt.wasShown=!!(state.onMrt||mrt.wait);
   updateLandmarks(focus.x,focus.z,focus.y);
-  drawMinimap(focus.x,focus.z,state.camYaw);
+  drawMinimap(focus.x,focus.z,state.camYaw,heading);
   $('speed').innerHTML=state.inVehicle
     ? Math.round(speed*3.6)+' km/h'+(state.vehicleKind==='scooter'
       ? '<br><span style="font-size:14px">機車</span>'

@@ -23,6 +23,7 @@ export const TERRAIN = {
   far: { minX: -17000, maxX: 13000, minZ: -19000, maxZ: 12000, cell: 200, scale: 0.1,
     // with the whole island loaded: a square this wide around the player, rebuilt after `recenter` m
     island: { size: 60000, cell: 160 }, recenter: 12000 },
+  baseMargin: 10,      // m the city's paving plane (and the hidden terrain under it) reaches past the street data
   hiddenY: -0.5,       // flat terrain is pushed under the city ground
   // real heights from tools/fetch-dem.mjs (Copernicus GLO-30): grid cell,
   // building removal radius (pixels of about 30 m), city floor ramp in metres

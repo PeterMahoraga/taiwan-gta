@@ -6,6 +6,7 @@
 
 - Kenney（kenney.nl）— CC0
   - Car Kit、City Kit Commercial、City Kit Roads、City Kit Suburban
+  - 路上車流與路邊停車用 Car Kit 的 sedan、taxi、suv、hatchback-sports、van、delivery、truck、police、sedan-sports、suv-luxury、ambulance、firetruck、garbage-truck、truck-flat、delivery-flat
   - 路徑：`public/models/kenney-*/`，每包內附 License.txt
 - Poly Haven（polyhaven.com）— CC0
   - 貼圖 asphalt_02、concrete_pavement、brick_wall_001、grass_ground、mossy_rock（Rob Tuytel，山坡岩石）
@@ -57,6 +58,9 @@
 - 音效（槍聲、拳擊、命中、爆炸、換彈）— `src/sfx.js` 以 Web Audio 即時合成，不使用錄音檔
 - 戰鬥機機砲、飛彈 — `src/jetWeapons.js` 程序化
 - 街道資料以外的田地（色塊、田埂）— `src/city.js` 底面 shader 程序產生，不是真實地景
+- 路上的機車騎士（衣服、安全帽配色）與台北市公車（11.2 m，4 種塗裝、LED 路線牌）— `src/traffic.js` 程序化方塊；公車塗裝是遊戲自訂，不是任何真實客運公司的
+- 補上的公寓樓：OSM 沒畫到建築的街區（台北市資料區 3,360 棟，`tools/build-fill.mjs` 產生 `public/data/chunks/fill.json`；全島市區由 `src/islandFill.js` 依街道逐塊產生）。位置和大小是遊戲依街道推算的，不是 OSM 資料，也不是真實建築
+- 遠景簡化樓（頂點色方塊）— `src/island.js` 程序產生
 
 ## 缺少素材（未取得，不以方塊冒充）
 

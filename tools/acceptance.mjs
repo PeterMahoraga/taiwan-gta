@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { encodeChunk, decodeChunk } from '../src/chunkbin.js';
 import { classifyBuilding, distToMainRoad } from '../src/city.js';
-import { Traffic } from '../src/traffic.js';
+import { Traffic, MIX, TRAFFIC_MODELS, TRAFFIC_NAMES, isScooter, trafficCar } from '../src/traffic.js';
 import { StreetNetwork, setNetwork } from '../src/streets.js';
 import { VehicleDamage } from '../src/damage.js';
 import { buildCar, vehicleInventory, VEHICLE_TYPES } from '../src/vehicle.js';
@@ -159,6 +159,20 @@ check('HUD protagonist two lines',
     inv.every(v => v.hasSteering && (v.type.startsWith('scooter') ? v.wheels === 2 : v.wheels === 4 && v.doors === 2)) &&
     inv.filter(v => !v.type.startsWith('scooter')).every(v => v.glassTriangles > 0));
   check('vehicles reflective paint', inv.every(v => v.reflectivePaintTriangles > 100));
+}
+
+// 8b. road traffic variety: kinds in the mix, a Kenney model file for every
+// car kind (the scooters with riders and the city bus are built in code)
+{
+  const kinds = [...new Set(MIX)];
+  check('traffic kinds >= 18', kinds.length >= 18, kinds.join(' '));
+  const missing = kinds.filter(k => !isScooter(k) && k !== 'bus' &&
+    !(TRAFFIC_MODELS[k] && existsSync(new URL('../public/models/kenney-car-kit/Models/GLB format/' + TRAFFIC_MODELS[k], import.meta.url))));
+  check('traffic: every car kind has its model file', missing.length === 0, missing.join(' ') || 'all present');
+  check('traffic: every kind has a Chinese name', kinds.every(k => TRAFFIC_NAMES[k]), kinds.filter(k => !TRAFFIC_NAMES[k]).join(' '));
+  const sc = trafficCar(0x3366aa, 'scooter', 3), bus = trafficCar(0x3366aa, 'bus', 1);
+  check('traffic: scooter has a rider and two wheels', !!sc.rider && sc.scooter === true && sc.wheels && sc.wheels.length === 2);
+  check('traffic: city bus is about 11 m long', bus.length > 10 && bus.length < 13, 'length ' + bus.length);
 }
 
 // 9. damage + repair

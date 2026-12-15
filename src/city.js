@@ -181,6 +181,11 @@ export class CityStreamer{
     this.index=await (await fetch('data/chunks/index.json')).json();
     setOutskirtsArea(this.index.areaBoundsMeters);
     try{ this.names=await (await fetch('data/names.json')).json(); }catch(e){ this.names={}; }
+    // apartment blocks the game adds where OSM has no outlines (tools/build-fill.mjs), by chunk
+    this.fill=new Map();
+    try{ for(const b of (await (await fetch('data/chunks/fill.json')).json()).buildings){
+      if(!this.fill.has(b.chunk)) this.fill.set(b.chunk,[]); this.fill.get(b.chunk).push(b); } }
+    catch(e){ console.warn('fill buildings unavailable',e); }
     await this.loadKenneyProps();
     return this.index;
   }
@@ -534,7 +539,7 @@ export class CityStreamer{
     const group=new THREE.Group();
     const colliders=[]; let arcadeCount=0;
     const seen=new Set();
-    const buildings=data.buildings.filter(b=>{
+    const buildings=data.buildings.concat((this.fill&&this.fill.get(meta.cx+','+meta.cz))||[]).filter(b=>{
       if(seen.has(b.id)||!b.polygon||b.polygon.length<3) return false;
       seen.add(b.id); return true;
     });
@@ -820,17 +825,19 @@ export function setOutskirtsLand(field,rect,cell=OUTSKIRTS.landCell){
   const old=landTex.value; landTex.value=t; old.dispose();
   landRect.value.set(x0,z0,x0+nx*cell,z0+nz*cell);
 }
-export function buildBase(scene){
+// area = the street data's rectangle (data/chunks/index.json); the plane covers
+// that plus `margin` m and stays put: past it the island tiles take over
+export function buildBase(scene,area,margin=10){
   const colliders=[]; const stats={props:0};
   const net=getNetwork();
-  const b=net?net.bounds:{minX:-900,maxX:1130,minZ:-1040,maxZ:630};
+  const b=area||(net?net.bounds:{minX:-900,maxX:1130,minZ:-1040,maxZ:630});
   const cx=(b.minX+b.maxX)/2, cz=(b.minZ+b.maxZ)/2;
-  const size=Math.max(b.maxX-b.minX,b.maxZ-b.minZ)+1200;
+  const sx=b.maxX-b.minX+2*margin, sz=b.maxZ-b.minZ+2*margin, size=Math.max(sx,sz);
   // one material, own texture copies so the repeat does not leak into the
   // per-chunk paving (which uses world UVs)
   const baseMat=new THREE.MeshStandardMaterial(pbrOptions('concrete',concreteTexture(),{color:0xa9a59d,roughness:0.97}));
   for(const k of ['map','normalMap','roughnessMap']) if(baseMat[k]){
-    baseMat[k]=baseMat[k].clone(); baseMat[k].repeat.set(size/3,size/3); baseMat[k].needsUpdate=true; }
+    baseMat[k]=baseMat[k].clone(); baseMat[k].repeat.set(sx/3,sz/3); baseMat[k].needsUpdate=true; }
   // Past the street data (OUTSKIRTS.start m outside its bounds) there are no
   // buildings or streets, so the base turns from concrete into fields: a flown
   // aircraft used to see one endless plaza across the basin.
@@ -861,7 +868,7 @@ float oHash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }`)
   } }`);
   };
   baseMat.customProgramCacheKey=()=>'baseOutskirts';
-  const ground=new THREE.Mesh(new THREE.PlaneGeometry(size,size),baseMat);
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(sx,sz),baseMat);
   ground.rotation.x=-Math.PI/2; ground.position.set(cx,-0.12,cz);
   ground.receiveShadow=true; scene.add(ground);
   buildLandmarks(scene,colliders);

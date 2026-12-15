@@ -4,7 +4,7 @@ import { kenneyLoader, KENNEY_SCALE } from './playercar.js';
 // Parked Kenney cars (the drivable one is loaded by playercar.js).
 // Parked along real OSM kerbs: main.js passes spots {x,z,ry} (curbSpots).
 const CARS=['sedan.glb','taxi.glb','police.glb','suv.glb','delivery.glb',
-  'hatchback-sports.glb','suv-luxury.glb','sedan-sports.glb'];
+  'hatchback-sports.glb','suv-luxury.glb','sedan-sports.glb','van.glb','delivery-flat.glb','truck.glb','taxi.glb','sedan.glb'];
 export async function loadKenneyCars(scene,spots=[],onCar=null){
   const loader=kenneyLoader(); let loaded=0;
   for(let i=0;i<CARS.length&&i<spots.length;i++){

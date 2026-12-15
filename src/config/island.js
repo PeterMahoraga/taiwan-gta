@@ -14,7 +14,10 @@ export const ISLAND = {
 };
 // untagged 16 m cells become town where at least `count` building outlines
 // start within `window` cells (src/islandData.js townCover)
-export const ISLAND_TOWN = { window: 2, count: 4 };
+// or where the streets (not paths) inside a (2·streetWindow+1)² cell window add up
+// to streetLength metres or more: 三重、板橋 have their streets in OSM but few outlines
+export const ISLAND_TOWN = { window: 2, count: 4, streetWindow: 3, streetLength: 400,
+  streetTypes: new Set(['primary', 'secondary', 'tertiary', 'residential', 'living_street', 'unclassified', 'service']) };
 export const LANDCOVER = ['none','sea','water','forest','scrub','farm','grass','park','town','industrial','sand','rock','airport'];
 export const RAIL_KINDS = ['rail','hsr','subway','light','narrow'];
 export const AERO_KINDS = ['runway','taxiway','apron','aerodrome','helipad'];
@@ -38,10 +41,35 @@ export const ISLAND_LOOK = {
     service: 3.6, living_street: 4.5, pedestrian: 4, footway: 1.8, path: 1.4, cycleway: 2, steps: 1.6, other: 4 },
   roadRank: { motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, residential: 1, unclassified: 1 },
   pathColor: 0xd2c7b3,
+  // painted lines on island roads within ISLAND.lod.minor (none on paths and bridges):
+  // a two-way road gets a yellow centre line (double above dbl m wide, dashed
+  // below), a one-way road at least lane m wide a dashed white lane line, a
+  // road at least edge m wide white edge lines (colours multiply the asphalt texture)
+  marks: { minWidth: 6, edge: 8, dbl: 12, lane: 7, line: 0.2, dash: [4, 6],
+    white: [2.4, 2.4, 2.4], yellow: [2.4, 1.9, 0.3] },
   ballast: [0.36, 0.33, 0.30], railSteel: [0.55, 0.56, 0.58],
   runway: [0.52, 0.52, 0.53], taxiway: [0.62, 0.62, 0.63], apron: [0.62, 0.61, 0.58],
   defaultHeight: { house: 7, bungalow: 4.5, garage: 3, roof: 4.5, industrial: 10, warehouse: 10, temple: 9, church: 12,
     school: 13, university: 16, hospital: 20, hotel: 24, commercial: 13, retail: 7, office: 30, apartments: 22,
     residential: 11, dormitory: 16, parking: 10, train_station: 12, transportation: 9, guardhouse: 3, service: 4,
     construction: 6, sports_hall: 12, kindergarten: 7, public: 12, government: 15 },
+};
+
+// Blocks added where OSM has town land but no building outlines (much of
+// 三重、板橋、新莊 ...): src/islandFill.js lines the streets of those blocks
+// with plain 公寓 so a built-up district doesn't read as an empty paved lot.
+// They are the game's, not OSM data.
+export const ISLAND_FILL = {
+  cell: 4,                 // raster cell (m)
+  kerb: 1.5,               // clear of road edges
+  pathHalf: 1.5,           // footways, paths, steps
+  railHalf: 4.5,
+  buildingGap: 1.5,        // clear of OSM buildings
+  between: 1.0,            // between two added blocks (a narrow 防火巷)
+  exactKerb: 0.6,          // exact check: this far past a road's drawn edge
+  exactGap: 0.6,           // exact check: this far from any outline
+  edge: 8,                 // clear of the tile edge (a neighbour's building may cross it)
+  maxDepth: 40,            // only this far from a street (m); deeper inside a block stays open
+  sizes: [[24, 16], [20, 16], [16, 18], [14, 16], [12, 14], [10, 12], [8, 12], [7, 10]],
+  levels: [4, 7], tall: [10, 15], tallShare: 0.12, tallArea: 200,
 };

@@ -22,6 +22,8 @@ export function setFlatArea(b){
   const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2, h = (Math.max(b.maxX - b.minX, b.maxZ - b.minZ) + 1200) / 2;
   baseSq = { minX: cx - h, maxX: cx + h, minZ: cz - h, maxZ: cz + h };
 }
+// the base plane covers only the street data (plus a margin); past it the island tiles show
+export function setBaseSquare(b, m = 0){ if(b) baseSq = { minX: b.minX - m, maxX: b.maxX + m, minZ: b.minZ - m, maxZ: b.maxZ + m }; }
 export const inBaseSquare = (x, z) => x > baseSq.minX && x < baseSq.maxX && z > baseSq.minZ && z < baseSq.maxZ;
 // drawn height of a ground sample: flat ground in the city square goes under the city ground
 export function hiddenGround(v, x, z){ return v > -0.6 && v <= 0.05 && inBaseSquare(x, z); }
