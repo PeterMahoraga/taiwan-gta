@@ -1,50 +1,197 @@
 import * as THREE from 'three';
 import { trafficCar } from './traffic.js';
-// Police pursuit (the wanted stars used to rise with nobody coming).
-// Units spawn on a road near the player (main supplies spawnPoint), chase
-// the player's predicted position, ram a fleeing car, and box in a walker:
-// stay close to a stopped police car on foot and the bust meter fills.
-// Driving is kinematic (steering + acceleration on the ground height), the
-// same simplification as ambient traffic; buildings are avoided with a
-// short obstacle ray main supplies, not full pathfinding.
+// Police pursuit + the SA-style wanted system (r15, Peter: 「撞到車就一顆
+// 星星然後直接被抓回去，遊戲太不自由了，學一下 SA 裡面的方法，過幾分鐘
+// 星星就消失的，除非是五顆星星」).
+//
+// WantedSystem (below) owns the stars: minor scrapes only raise "attention"
+// (no star), serious crimes add stars, and 1-4 stars always decay with time
+// -- faster once no police can see the player, with the HUD stars flashing
+// SA-style while they are being lost. 5 stars never decay on their own:
+// spray shop / bribe / busted / wasted are the only ways out.
+//
+// Police units spawn on a road near the player (main supplies spawnPoint),
+// chase the player's predicted position and box him in. 1-2 stars they
+// follow, warn and try to stop him -- no ramming a slow car, and no instant
+// bust for touching one: the bust meter only fills while the player is
+// (nearly) stopped with a unit close by, for several seconds, and driving
+// or running off drains it again. Ramming is a 3+ star tactic (2 stars only
+// against a fast-fleeing car). Driving is kinematic (steering +
+// acceleration on the ground height), the same simplification as ambient
+// traffic; buildings are avoided with a short obstacle ray main supplies.
 
 export const POLICE = {
-  maxUnits: 4,
+  maxUnits: 5,
   spawnDist: [45, 90],      // m from the player, on a road (r14: 70-130 m
                             // plus a far nearest-road hit meant units
                             // spawned out of sight or not at all)
-  spawnAccept: [26, 110],   // a spawnPoint answer outside this is rejected
+  spawnDist1: [58, 105],    // 1 star arrives from a bit further: time to leave
+  spawnAccept: [26, 118],   // a spawnPoint answer outside this is rejected
   despawnDist: 520,
-  bustRadius: 8,            // m: a stopped unit this close starts the bust
-  bustTime: 2.6,            // s of standing in the ring to be busted
-  ramCooldown: 1.2,
+  bustRadius: 8,            // m: a stopped unit this close can start the bust
+  // seconds boxed-in (player nearly stopped) to be busted, by stars 1..5;
+  // in a vehicle it takes bustVehicleMult times longer (drive off to escape)
+  bustTime: [0, 7, 6, 5, 4.5, 4],
+  bustVehicleMult: 1.35,
+  bustPlayerSpeed: 2.2,     // m/s: faster than this and no bust can build
+  ramCooldown: 2.2,
+  seenDist: 75,             // m: a unit this close can see the player
 };
-export const unitsForWanted = w => w <= 0 ? 0 : Math.min(POLICE.maxUnits, w + (w >= 3 ? 1 : 0));
+export const unitsForWanted = w => w <= 0 ? 0 : Math.min(POLICE.maxUnits, Math.round(w));
+// top speed by stars: 1 star is a follow/warn, not a demolition derby
+export const policeVmax = w => [0, 19, 22, 25.5, 28, 31][clamp(Math.round(w) || 1, 1, 5)];
+// may a unit ram? never at 1 star, at 2 only a fast fleeing car, 3+ yes --
+// and never into a nearly stopped player (that is what boxing-in is for)
+export const policeMayRam = (wanted, playerSpeed) =>
+  playerSpeed > 3 && (wanted >= 3 || (wanted === 2 && playerSpeed > 16));
+// light penalties (r15: 被捕/陣亡不要太重): busted $100/star capped $500,
+// wasted $100 + 5% capped $300; never more than the player carries
+export const bustedFine = (stars, money) => Math.min(money, Math.min(500, 100 * Math.max(1, stars)));
+export const wastedFine = money => Math.min(money, Math.min(300, 100 + Math.round(money * 0.05)));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 
 // one pursuit step, pure numbers so tools/test-police.mjs can run it:
-// u {x,z,yaw,speed}, target {x,z,vx,vz}, opts {wanted,onFoot,obstacle}
+// u {x,z,yaw,speed}, target {x,z,vx,vz},
+// opts {wanted,onFoot,obstacle,slot} -- slot is this unit's angle round the
+// player when boxing in, so several units surround instead of stacking
 export function stepUnit(u, dt, target, opts = {}){
   const lead = opts.onFoot ? 0.25 : 0.7;
   let tx = target.x + (target.vx || 0) * lead, tz = target.z + (target.vz || 0) * lead;
+  const rawDist = Math.hypot(target.x - u.x, target.z - u.z);
+  const playerSpeed = Math.hypot(target.vx || 0, target.vz || 0);
+  // close in on a slow/stopped player: take up a slot round him (box-in)
+  // instead of driving into his door; a fleeing player is chased directly
+  const slot = opts.slot !== undefined ? opts.slot
+    : opts.onFoot ? Math.atan2(u.x - target.x, u.z - target.z) : undefined;
+  if (slot !== undefined && rawDist < 34 && playerSpeed < 7){
+    const r = opts.onFoot ? 6.5 : 7.0;
+    tx = target.x + Math.sin(slot) * r;
+    tz = target.z + Math.cos(slot) * r;
+  }
   const dx = tx - u.x, dz = tz - u.z, dist = Math.hypot(dx, dz);
-  // on foot the unit stops in a ring round the player instead of running him over
-  const ring = opts.onFoot ? 6.5 : 0;
+  const ring = 0;
   const wantYaw = Math.atan2(dx, dz);
   let steer = wrap(wantYaw - u.yaw);
   if (opts.obstacle) steer += opts.obstacle * 0.9;         // veer round what is ahead
   const turnRate = clamp(2.4 - Math.abs(u.speed) * 0.045, 0.55, 2.4);
   u.yaw += clamp(steer, -turnRate * dt, turnRate * dt);
-  const vmax = 21 + (opts.wanted || 1) * 2.2;              // ~84-115 km/h by stars
-  let want = dist > ring + 26 ? vmax : dist > ring + 7 ? vmax * 0.55 : dist > ring + 1.5 ? 5 : 0;
+  const vmax = policeVmax(opts.wanted || 1);               // 68-112 km/h by stars
+  let want = dist > 30 ? vmax
+    : dist > 10 ? Math.max(vmax * 0.72, playerSpeed + 2.5)
+    : dist > 1.2 ? Math.max(2.2, playerSpeed + 0.8) : 0;
+  // 1 star: follow at a respectful distance, do not crowd a moving player
+  if ((opts.wanted || 1) <= 1 && rawDist < 16 && playerSpeed > 3) want = Math.min(want, playerSpeed + 1);
   if (Math.abs(steer) > 1.9 && dist < 22) want = -4.5;     // target behind: reverse round
   if (opts.obstacle && u.speed > 6) want = Math.min(want, 9);
   const accel = want > u.speed ? 7.5 : 11;
   u.speed += clamp(want - u.speed, -accel * dt, accel * dt);
   u.x += Math.sin(u.yaw) * u.speed * dt;
   u.z += Math.cos(u.yaw) * u.speed * dt;
-  return { dist, steer };
+  // dist is to the PLAYER (not the box-in slot): callers use it for
+  // nearest-unit, ram and bust decisions
+  return { dist: Math.hypot(target.x - u.x, target.z - u.z), steer };
+}
+
+// ---- SA-style wanted stars -------------------------------------------------
+// attention: sub-star heat from minor offences; reaching 1.0 raises a star.
+// It fades in ~25 s, so one scrape (or one shot nobody saw) never stars you.
+// decay: seconds per star lost at 1..4 stars while police can see you;
+// unseen it runs hiddenMult times faster. 5 stars: no decay at all.
+export const WANTED = {
+  decaySeen: [0, 50, 65, 85, 110, Infinity],
+  hiddenMult: 2.6,
+  attentionDecay: 1 / 45,   // attention points per second
+  collisionCooldown: 3,     // s: one crash is one offence, however many frames
+};
+export class WantedSystem {
+  constructor(){
+    this.stars = 0; this.attention = 0; this.t = 0;
+    this.decayT = 0; this.seen = false; this.lastCollisionT = -99;
+    this.lastCrime = '';
+  }
+  get interval(){ return WANTED.decaySeen[clamp(this.stars, 0, 5)]; }
+  // SA flashing: stars blink while they are being lost (unseen, or the
+  // current star is more than half decayed); solid while police watch you
+  get flashing(){
+    return this.stars >= 1 && this.stars <= 4 &&
+      (!this.seen || this.decayT < this.interval * 0.45);
+  }
+  setStars(n){
+    this.stars = clamp(Math.round(n) || 0, 0, 5);
+    this.attention = 0; this.decayT = this.interval;
+    return this.stars;
+  }
+  clear(){ return this.setStars(0); }
+  addStars(n){
+    const before = this.stars;
+    this.stars = clamp(this.stars + Math.round(n), 0, 5);
+    this.decayT = this.interval;
+    return this.stars - before;
+  }
+  // report an offence; returns {attention, gained} (gained = new stars).
+  // kind: 'collision' (opts.dv = impact delta-v m/s, opts.witnessed),
+  // 'shoot' | 'punch' | 'kill' | 'explodeCar' | 'explosion' |
+  // 'hitPed' (opts.speed) | 'minor' | 'major'
+  report(kind, opts = {}){
+    let heat = 0;
+    const wit = opts.witnessed !== false;
+    switch (kind){
+      case 'collision': {
+        if (this.t - this.lastCollisionT < WANTED.collisionCooldown)
+          return { attention: 0, gained: 0, ignored: 'cooldown' };
+        const dv = Math.abs(opts.dv || 0);
+        // a parking scrape is not a crime; a hard hit is. Unwitnessed
+        // mid-size hits count half (nobody called it in).
+        heat = dv < 4.5 ? (wit ? 0.08 : 0)
+          : dv < 7 ? 0.4 : dv < 10 ? 0.55 : dv < 14 ? 0.85 : 1.15;
+        if (!wit && dv < 14) heat *= 0.5;
+        if (heat > 0) this.lastCollisionT = this.t;
+        break;
+      }
+      case 'shoot': heat = wit ? 0.45 : 0.15; break;
+      case 'punch': heat = wit ? 0.3 : 0.1; break;
+      case 'kill': heat = 1.15; break;
+      case 'explodeCar': heat = 1.0; break;
+      case 'explosion': heat = wit ? 0.7 : 0.35; break;
+      case 'hitPed': heat = (opts.speed || 0) < 6 ? 0.5 : 1.1; break;
+      case 'minor': heat = 0.34; break;
+      case 'major': heat = 1.0; break;
+      default: heat = 0;
+    }
+    if (heat <= 0) return { attention: 0, gained: 0 };
+    this.lastCrime = kind;
+    this.attention += heat;
+    let gained = 0;
+    while (this.attention >= 1 && this.stars < 5){
+      this.attention -= 1; this.stars++; gained++;
+    }
+    if (this.stars >= 5) this.attention = 0;
+    // a fresh offence restarts the current star's decay clock (SA: the
+    // flashing stops); a mere scrape only pushes it back a little
+    if (gained > 0 || heat >= 0.5) this.decayT = this.interval;
+    else this.decayT = Math.min(this.interval, this.decayT + 10);
+    return { attention: heat, gained };
+  }
+  // dt seconds; opts.seen = a police unit can see the player now.
+  // Returns events: {type:'starDown',stars} | {type:'cleared'}
+  update(dt, opts = {}){
+    const events = [];
+    this.t += dt;
+    this.seen = !!opts.seen;
+    if (this.attention > 0)
+      this.attention = Math.max(0, this.attention - WANTED.attentionDecay * dt);
+    if (this.stars >= 1 && this.stars <= 4){
+      this.decayT -= dt * (this.seen ? 1 : WANTED.hiddenMult);
+      if (this.decayT <= 0){
+        this.stars--;
+        this.decayT = this.interval;
+        events.push(this.stars === 0 ? { type: 'cleared' }
+          : { type: 'starDown', stars: this.stars });
+      }
+    }
+    return events;
+  }
 }
 
 export class Police {
@@ -76,7 +223,8 @@ export class Police {
     const baseAng = h
       ? Math.atan2(h.x, h.z) + (Math.random() * 1.7 - 0.85) + (this.spawnSeq++) * 0.9
       : Math.random() * Math.PI * 2 + (this.spawnSeq++) * 2.4;
-    const [lo, hi] = close ? [38, 68] : POLICE.spawnDist;
+    const [lo, hi] = close ? [38, 68]
+      : (this._wanted || 1) <= 1 ? POLICE.spawnDist1 : POLICE.spawnDist;
     let best = null, bestErr = Infinity;
     for (let attempt = 0; attempt < 8; attempt++){
       const ang = baseAng + attempt * 0.85;
@@ -113,6 +261,7 @@ export class Police {
     this.scene.add(v.group);
     const u = { v, x, z, yaw: p.yaw !== undefined ? p.yaw : Math.atan2(focus.x - x, focus.z - z),
       speed: 7, red, blue, ramT: 0, stuckT: 0, lastX: x, lastZ: z, age: 0,
+      slotAngle: i * 2.4 + 0.6,   // its place in the box-in ring
       bestDist: Infinity, noProgressT: 0,
       type: 'police', dead: false, gone: false, hp: 160, deadT: 0, panic: 0 };
     v.group.userData.owner = { kind: 'traffic', ref: u };
@@ -131,12 +280,15 @@ export class Police {
   // the visual, main wears it as the player car skin
   removeUnit(u){ const i=this.units.indexOf(u); if(i>=0) this.units.splice(i,1); u.gone=true; }
   ground(x, z){ return this.opts.groundAt ? this.opts.groundAt(x, z) : 0; }
-  // p: {focus, pos, vel:{x,z}, wanted, onFoot, inVehicle, flying}
-  // returns events: {type:'ram',speed} | {type:'busted'} | {type:'escaped'}
+  // p: {focus, pos, vel:{x,z}, speed, wanted, onFoot, inVehicle, flying}
+  // returns events: {type:'ram',speed} | {type:'busted'} | {type:'warn'}
   update(dt, p){
     const events = [];
     this.t += dt;
+    this._wanted = p.wanted;
     if (p.heading) this._heading = p.heading;
+    const playerSpeed = p.speed !== undefined ? Math.abs(p.speed)
+      : Math.hypot(p.vel?.x || 0, p.vel?.z || 0);
     const want = (p.flying && p.pos.y > 60) ? 0 : unitsForWanted(p.wanted);
     this.spawnT -= dt;
     // fill every missing unit now (2 stars = 2 cars in sight within
@@ -146,7 +298,7 @@ export class Police {
         this.spawn(p.focus, this.units.length);
       this.spawnT = 0.8;
     }
-    let busting = false, nearest = Infinity;
+    let nearest = Infinity, nearSlow = 0, nearestSlow = Infinity;
     for (let i = this.units.length - 1; i >= 0; i--){
       const u = this.units[i];
       if (u.dead){ u.deadT += dt; u.speed = 0;
@@ -164,11 +316,13 @@ export class Police {
       }
       // arrival guarantee: a unit that has not got within 60 m of the player
       // after 7 s (blocked streets, circling a block) is repositioned to a
-      // close road spawn, so 2 stars always means visible police by ~10 s
-      if (want > 0 && u.age > 7 && dFocus > 62) { this.reposition(u, p.focus); continue; }
+      // close road spawn, so 2 stars always means visible police by ~10 s.
+      // 1 star gets longer (11 s / 80 m): it is a warning, not an ambush.
+      const arrT = p.wanted <= 1 ? 11 : 7, arrD = p.wanted <= 1 ? 80 : 62;
+      if (want > 0 && u.age > arrT && dFocus > arrD) { this.reposition(u, p.focus); continue; }
       const obstacle = this.opts.obstacle ? this.opts.obstacle(u) : 0;
       const { dist } = stepUnit(u, dt, { x: p.pos.x, z: p.pos.z, vx: p.vel?.x || 0, vz: p.vel?.z || 0 },
-        { wanted: p.wanted, onFoot: p.onFoot, obstacle });
+        { wanted: p.wanted, onFoot: p.onFoot, obstacle, slot: u.slotAngle });
       nearest = Math.min(nearest, dist);
       // stuck against a building: back up and try again, then respawn
       u.stuckT = (Math.abs(u.speed) > 3 && Math.hypot(u.x - u.lastX, u.z - u.lastZ) < dt * 0.4) ? u.stuckT + dt : 0;
@@ -194,18 +348,38 @@ export class Police {
       u.red.material.emissiveIntensity = flash ? 2.6 : 0.15;
       u.blue.material.emissiveIntensity = flash ? 0.15 : 2.6;
       u.ramT -= dt;
-      if (p.inVehicle && dist < 4.6 && Math.abs(u.speed) > 5 && u.ramT <= 0){
+      // ramming is gated by stars and the player's speed (policeMayRam):
+      // 1-2 stars they follow/warn/box in, they do not shunt you to a stop
+      if (p.inVehicle && dist < 4.6 && Math.abs(u.speed) > 5 && u.ramT <= 0
+          && policeMayRam(p.wanted, playerSpeed)){
         u.ramT = POLICE.ramCooldown;
         events.push({ type: 'ram', speed: Math.abs(u.speed), x: u.x, z: u.z });
         u.speed *= 0.45;
       }
-      if (p.onFoot && dist < POLICE.bustRadius && Math.abs(u.speed) < 6) busting = true;
+      if (dist < 11 && Math.abs(u.speed) < 7){
+        nearSlow++; nearestSlow = Math.min(nearestSlow, dist);
+      }
     }
-    if (busting && p.wanted > 0){
-      this.bust += dt / POLICE.bustTime;
+    // Bust (r15): only a (nearly) stopped player with a slow unit close by
+    // can be arrested, and it takes seconds of being boxed in -- touching a
+    // police car, or one driving past, never teleports you to the station.
+    // Moving off (on foot or driving away) drains the meter fast.
+    const bustRange = p.wanted <= 1 ? 8 : p.wanted === 2 ? 8.5 : 9.5;
+    const busting = p.wanted > 0 && !p.flying
+      && playerSpeed < POLICE.bustPlayerSpeed
+      && nearSlow >= 1 && nearestSlow < bustRange;
+    if (busting){
+      const was = this.bust;
+      const secs = POLICE.bustTime[clamp(Math.round(p.wanted), 1, 5)]
+        * (p.inVehicle ? POLICE.bustVehicleMult : 1);
+      this.bust += dt / secs;
+      if (was <= 0.02 && this.bust > 0.02) events.push({ type: 'warn' });
       if (this.bust >= 1){ events.push({ type: 'busted' }); this.bust = 0; }
-    } else this.bust = Math.max(0, this.bust - dt * 0.7);
-    this.stats = { units: this.units.length, bust: this.bust, nearest };
+    } else {
+      this.bust = Math.max(0, this.bust - dt * (playerSpeed > 4 ? 1.1 : 0.55));
+    }
+    this.stats = { units: this.units.length, bust: this.bust, nearest,
+      seen: nearest < POLICE.seenDist, busting, nearSlow };
     return events;
   }
 }

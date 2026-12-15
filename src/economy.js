@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ECONOMY, SPRAY_SHOPS, clamp, taxiFare, missionReward, sprayCost, legTimer } from './config/economy.js';
 import { buildCharacter, NPC_STYLES } from './character.js';
 import { trafficCar } from './traffic.js';
+import { signMesh } from './airport.js';   // canvas sign, as in poiInteriors
 
 // Gameplay economy + SA-style side activities. Money used to only ever be
 // spent (the repair button); this module is how it is earned and how
@@ -97,10 +98,13 @@ function pickupMesh(kind){
   }
   return g;
 }
-// a Pay 'n' Spray bay: slab, two side walls, roof, sign board, spray arch.
+// a Pay 'n' Spray bay: slab, two side walls, roof, sign boards, spray arch.
 // No collider (main owns physics); the trigger is distance-based, and the
-// open front/back lets the player drive through like SA.
-function sprayShopMesh(shop){
+// open front/back lets the player drive through like SA. The boards carry
+// readable text (r15: they were blank trim): main sign on both open faces,
+// price/star board on both side walls, emissive so they read at night —
+// same canvas-sign approach as poiInteriors (airport.js signMesh).
+export function sprayShopMesh(shop){
   const g = new THREE.Group(); g.name = 'spray-' + shop.id;
   const wall = new THREE.MeshStandardMaterial({ color: 0xb8bcc0, roughness: 0.85 });
   const trim = new THREE.MeshStandardMaterial({ color: 0x2a7ab8, roughness: 0.6, emissive: 0x1a4a72, emissiveIntensity: 0.5 });
@@ -112,6 +116,20 @@ function sprayShopMesh(shop){
   box(0.4, 4.6, 15, wall, -5.3, 2.3, 0); box(0.4, 4.6, 15, wall, 5.3, 2.3, 0);                        // walls
   box(11.4, 0.4, 15.4, trim, 0, 4.8, 0);                                                              // roof
   box(11.4, 1.1, 0.35, trim, 0, 5.5, 7.6); box(11.4, 1.1, 0.35, trim, 0, 5.5, -7.6);                  // sign boards
+  const c = ECONOMY.spray;
+  const sign = (text, w, h, x, y, z, ry, bg) => {
+    const m = signMesh(text, w, h, { bg });
+    m.position.set(x, y, z); m.rotation.y = ry; m.name = 'spray-sign';
+    if (m.material) m.material.emissiveIntensity = 0.85;   // neon: readable at night
+    g.add(m); return m;
+  };
+  // main sign both open faces (drive-through: readable from either street side)
+  for (const s of [1, -1])
+    sign('噴漆廠 PAINT & SPRAY', 10.8, 1.0, 0, 5.5, s * 7.79, s > 0 ? 0 : Math.PI, '#12456e');
+  // price / wanted-clearing board on both side walls, facing along the street
+  for (const s of [1, -1])
+    sign(`噴漆 $${c.baseCost} 起 · 每星 +$${c.perStar} · 消星修車`, 9.6, 0.95,
+      s * 5.52, 3.55, 0, s * Math.PI / 2, '#0e3a5c');
   for (const sx of [-4.6, 4.6]) for (const sz of [-4, 0, 4])
     box(0.22, 3.6, 0.22, trim, sx, 1.8, sz);                                                          // spray posts
   box(9.4, 0.22, 0.22, trim, 0, 3.7, 0);                                                              // spray arch bar
@@ -680,6 +698,10 @@ export function applyEconomyEvents(state, events, hooks = {}){
   for (const ev of events){
     switch (ev.type){
       case 'money': state.money = Math.max(0, (state.money || 0) + ev.delta); break;
+      // bank deposit/withdrawal (poiInteriors): cash moves via the paired
+      // 'money' event, this only records the savings balance
+      case 'bank': state.bankBalance = Math.max(0,
+        ev.balance !== undefined ? ev.balance : (state.bankBalance || 0) + (ev.delta || 0)); break;
       case 'health': state.health = clamp((state.health ?? 100) + ev.delta, 0, 100); break;
       case 'armor': state.armor = clamp((state.armor || 0) + ev.delta, 0, 100); break;
       case 'wanted':

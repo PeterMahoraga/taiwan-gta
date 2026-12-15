@@ -44,9 +44,12 @@ import { WEAPONS, COMBAT } from './config/weapons.js';
 import { PlayerWeapons } from './weapons.js';
 import { Combat } from './combat.js';
 import { AmbientPopulation } from './ambient.js';
-import { Police } from './police.js';
+import { Police, WantedSystem, bustedFine, wastedFine } from './police.js';
+import { createScooter } from './vehicle/scooterPhysics.js';
 import { Economy, applyEconomyEvents } from './economy.js';
 import { StreetFurniture } from './streetFurniture.js';
+import { LifeSystem } from './life.js';
+import { LIFE } from './config/life.js';
 import { PoiFacilities } from './poiInteriors.js';
 import { FX } from './fx.js';
 import { BUILD_LABEL } from './config/version.js';
@@ -156,21 +159,22 @@ function setupPost(){
 }
 
 const state = {
-  money:1250, wanted:0, health:100, armor:0, weapon:0, weapons:WEAPONS.map(w=>w.name), aimHeld:false, aimHoldT:0, aimK:0, punchT:0,
+  money:1250, bankBalance:0, wanted:0, health:100, armor:0, weapon:0, weapons:WEAPONS.map(w=>w.name), aimHeld:false, aimHoldT:0, aimK:0, punchT:0,
   hour: parseFloat(params.get('time') ?? '12'), timeSpeed: 1/240,
   inVehicle:false, vehicleKind:null, debug:false, postfx:false, quality:'high',
   tutorialShownAt: performance.now(), tutorialDone:false, startPos:null,
   camYaw: Math.PI*0.82, camPitch:0.32, camDist:8.5, cameraViolations:0,
-  cityStats:null, fps:0, night:false,
+  cityStats:null, fps:0, night:false, onBus:false,
 };
 let world, playerBody, playerCollider, charController, hero;
 let carBody, carPhys, carVisual, carDamage, parked=[];
 const chase=new ChaseCamera(camera); chase.groundAt=(x,z)=>camGround(x,z);
 const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
-let scooterBody, scooterController, scooterVisual, occluders=[];
+let scooterBody, scooterController, scooterPhys, scooterVisual, occluders=[];
+const wantedSys=new WantedSystem(); // r15 SA wanted stars (src/police.js)
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
-let ambientPop=null, police=null, economy=null, streetFurniture=null, poi=null;
+let ambientPop=null, police=null, economy=null, streetFurniture=null, poi=null, life=null;
 let vehicleType='sedan'; // type of the car the player is in (taxi/ambulance/fire/police drive missions)
 const ambientParkedColliders=new Map(); // ambient parked slot -> fixed body       // island-wide traffic/NPCs (src/ambient.js), pursuit (src/police.js)
 let sedanGeom=null, carClass='sedan'; // player car physics class; 'bus' after taking a bus
@@ -326,11 +330,36 @@ function spawnNPCs(){
     const line=lines[(i*5)%lines.length];
     const s=(i*37)%Math.max(1,line.len);
     scene.add(c.group);
-    const n={c,line,s,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,flee:0,hp:100,dead:false};
+    const n={c,line,s,dir:i%2?1:-1,speed:1.05+(i%4)*0.24,flee:0,hp:100,dead:false,
+      mode:'walk',modeT:0,modeDur:0,walkT:8+Math.random()*20,faceYaw:null,partner:null};
     c.group.userData.owner={kind:'npc',ref:n};
     for(let k=0;k<200&&npcBlocked(n,n.s);k++) n.s=(n.s+1)%Math.max(1,line.len);
     placeNPC(n); npcs.push(n);
   }
+  // street life in the hand-built area too (island NPCs: src/ambient.js):
+  // a chat pair face to face, some stopped on their phone, some waiting
+  const dur=m=>{ const [a,b]=LIFE.behavior.duration[m]; return a+Math.random()*(b-a); };
+  npcs.forEach((n,i)=>{
+    if(i%7===3){ n.mode='phone'; n.modeDur=dur('phone'); }
+    else if(i%7===0&&i>0){ n.mode='wait'; n.modeDur=dur('wait'); }
+    if(n.mode!=='walk') n.faceYaw=npcFaceRoadYaw(n);
+    placeNPC(n);
+  });
+  if(npcs.length>6){
+    const a=npcs[5], b=npcs[6];
+    b.line=a.line; b.s=Math.min(a.line.len-2,a.s+0.95); b.dir=-a.dir;
+    a.mode=b.mode='chat'; a.modeDur=b.modeDur=dur('chat');
+    a.partner=b; b.partner=a;
+    placeNPC(a); placeNPC(b);
+    const pa=a.c.group.position, pb=b.c.group.position;
+    a.faceYaw=Math.atan2(pb.x-pa.x,pb.z-pa.z); b.faceYaw=a.faceYaw+Math.PI;
+    placeNPC(a); placeNPC(b);
+  }
+}
+function npcFaceRoadYaw(n){
+  const p=pointAt(n.line.road.pts,n.line.cum,n.s);
+  const side=Math.sign(n.line.off||1);
+  return Math.atan2(p.dz*side,-p.dx*side);
 }
 // whoever was driving a vehicle the player takes from traffic jumps out and
 // runs off (then walks), and is gone once well out of sight
@@ -363,7 +392,8 @@ function placeNPC(n){
   const p=pointAt(n.line.road.pts,n.line.cum,n.s);
   const x=p.x-p.dz*n.line.off, z=p.z+p.dx*n.line.off;
   n.c.group.position.set(x,0.15,z);
-  n.c.group.rotation.y=Math.atan2(p.dx*n.dir,p.dz*n.dir);
+  n.c.group.rotation.y=(n.mode&&n.mode!=='walk'&&n.faceYaw!==null)
+    ? n.faceYaw : Math.atan2(p.dx*n.dir,p.dz*n.dir);
 }
 function buildDebug(){
   debugGroup=new THREE.Group(); debugGroup.visible=false;
@@ -503,6 +533,34 @@ function mrtAction(){
   const S=mrt.stationNear(p.x,p.z);
   if(!S) return false;
   mrt.startWait(S); state.mrtWaitAt={x:p.x,z:p.z};
+  return true;
+}
+// scheduled bus (src/life.js stops, src/ambient.js service): E at the open
+// door boards as a passenger, E at the next stop gets off. Taking/driving
+// the bus still works when it is not dwelling at a stop.
+function busAction(){
+  if(!life||!ambientPop) return false;
+  if(state.onBus){
+    const car=ambientPop.busCar();
+    if(!car||!car.bus||car.bus.state!=='dwell'||car.bus.door<0.55){
+      state.vehToast={t:2,text:'公車停妥、開門後才能下車'}; return true;
+    }
+    const p=ambientPop.busAlightPoint();
+    state.onBus=false; ambientPop.playerRidingBus=false;
+    playerCollider.setEnabled(true); hero.group.visible=true;
+    playerBody.setTranslation({x:p.x,y:p.y+0.95+0.05,z:p.z},true);
+    hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.yaw;
+    state.camYaw=p.yaw+Math.PI; vy=0; grounded=false;
+    state.vehToast={t:2.5,text:'已下公車'};
+    return true;
+  }
+  if(state.inVehicle) return false;
+  const b=ambientPop.boardableBus(hero.group.position);
+  if(!b) return false;
+  state.onBus=true; ambientPop.playerRidingBus=true;
+  if(b.car.bus) b.car.bus.dwellT=Math.max(b.car.bus.dwellT,2.5);
+  playerCollider.setEnabled(false); hero.group.visible=false;
+  state.vehToast={t:3,text:'搭上公車，下一站停妥後按 E 下車'};
   return true;
 }
 function mrtBoarded(){
@@ -706,7 +764,7 @@ function nearestCityRoad(x,z){
   return {x:best.px-best.uz*off,z:best.pz+best.ux*off,cx:best.px,cz:best.pz,w:best.r.w,yaw:Math.atan2(best.ux,best.uz),name:best.r.name||''};
 }
 async function teleportTo(x,z){
-  if(state.flying||state.onTrain||state.onMrt||(state.inVehicle&&state.vehicleKind!=='car')) return null;
+  if(state.flying||state.onTrain||state.onMrt||state.onBus||(state.inVehicle&&state.vehicleKind!=='car')) return null;
   let p={x,z,yaw:state.inVehicle?yawOf(carVisual.group.quaternion):hero.group.rotation.y};
   const out=islandData&&!inCityRect(x,z,-60);
   if(out){
@@ -812,8 +870,10 @@ function toggleVehicle(){
     if(aviation.canExit()) exitAircraft(); else state.airToast=2;
     return;
   }
+  if(state.onBus){ busAction(); return; }
   if(trains&&trainAction()) return;
   if(mrt&&mrtAction()) return;
+  if(busAction()) return;
   const p=hero.group.position;
   if(!state.inVehicle&&aviation){ const c=aviation.nearest(p.x,p.y,p.z); if(c){ enterAircraft(c); return; } }
   if(!state.inVehicle){
@@ -849,16 +909,37 @@ function updateHUD(){
   $('money').textContent=moneyLine(state.money);
   const hp=$('health'); if(hp){ hp.textContent='♥ '+Math.max(0,Math.round(state.health))+(state.armor>0?'　🛡 '+Math.round(state.armor):'');
     hp.style.color=state.health>50?'#ff8a7a':state.health>25?'#ffb03a':'#ff3b30'; }
-  const stars=$('stars'), ws=wantedStyle(state.wanted);
+  const stars=$('stars'), ws=wantedStyle(state.wanted,{flashing:!!state.wantedFlashing,t:performance.now()/1000});
   stars.textContent=ws.text; stars.style.opacity=ws.opacity; stars.style.color=ws.color;
   $('weapon').textContent='武器：'+(weapons?weapons.hudText():state.weapons[state.weapon])+'（1/2/3 切換）';
 }
 // health / wanted consequences: the stars used to rise with nobody coming,
 // and health never moved. Police pursuit is src/police.js; busted/wasted
 // cost money and put the hero back at the NTUT gate, stars cleared.
+// r15 SA wanted: offences raise attention/stars through WantedSystem;
+// minor scrapes and one unseen shot give NO star, 1-4 stars decay with
+// time (faster unseen, HUD flashing), 5 stars never decay on their own.
+let crimeToastT=0;
+function reportCrime(kind,opts={}){
+  if(opts.witnessed===undefined)
+    opts.witnessed=!!(police&&police.stats.nearest<110);
+  const r=wantedSys.report(kind,opts);
+  state.wanted=wantedSys.stars; state.wantedFlashing=wantedSys.flashing;
+  const now=performance.now()/1000;
+  if(r.gained>0)
+    state.vehToast={t:3.5,text:'通緝 '+state.wanted+' 星！躲開警察視線，星星會慢慢消失'+(state.wanted>=5?'（5 星不會自己消，去噴漆廠）':'')};
+  else if(state.wanted===0&&wantedSys.attention>=0.65&&now>crimeToastT){
+    crimeToastT=now+9;
+    state.vehToast={t:2.5,text:'警察注意你了，低調一點就沒事'};
+  }
+  updateHUD(); return r;
+}
 function addWanted(n){
-  state.wanted=n===0?Math.max(1,state.wanted):Math.min(5,state.wanted+n);
-  state.escapeT=0; updateHUD();
+  // combat calls onWanted(0)=minor offence, onWanted(1)=serious; tools
+  // and shots call addWanted(2) to set up a pursuit directly
+  if(n===0) return reportCrime('minor');
+  if(n===1) return reportCrime('major');
+  wantedSys.addStars(n); state.wanted=wantedSys.stars; updateHUD();
 }
 function damagePlayer(amount,cause){
   if(state.flying||state.onTrain||state.onMrt||amount<=0) return;
@@ -868,9 +949,9 @@ function damagePlayer(amount,cause){
   if(state.health<=0) wasted(cause);
 }
 function endRun(kind){
-  const fine=kind==='busted'?Math.min(state.money,200*Math.max(1,state.wanted))
-    :Math.min(state.money,Math.round(state.money*0.1)+100);
-  state.money-=fine; state.wanted=0; state.health=100; state.escapeT=0;
+  const fine=kind==='busted'?bustedFine(state.wanted,state.money):wastedFine(state.money);
+  state.money-=fine; state.wanted=0; wantedSys.clear(); state.wantedFlashing=false;
+  state.health=100; state.escapeT=0;
   if(police) police.clear();
   if(state.inVehicle) toggleVehicle();
   state.vehToast={t:4,text:(kind==='busted'?'被警察逮捕':'陣亡')+'，罰款 $'+fine+'，回到北科大校門口'};
@@ -1080,6 +1161,7 @@ function applyQuality(q){
     c.v.group.visible=q!=='low'||i%2===0; });
   if(ambientPop) ambientPop.setQuality(q);
   if(streetFurniture) streetFurniture.setQuality(q);
+  if(life) life.setQuality(q);
   if(poi) poi.setQuality(q);
   if(q==='low'){ state.postfx=false; $('postfx').checked=false; }
   scene.traverse(o=>{ if(o.material) o.material.needsUpdate=true; });
@@ -1239,20 +1321,10 @@ async function init(){
   // rideable sport scooter beside the NTUT gate (2-wheel Rapier vehicle)
   scooterVisual=mergeVehicleVisual(buildScooter({color:0xc23a2a,sport:true}));
   scene.add(scooterVisual.group);
-  scooterBody=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
-    .setTranslation(11,0.9,7.4).setLinearDamping(0.12).setAngularDamping(0.7)
-    .setCanSleep(false).lockRotations(false,true,false));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(0.3,0.42,0.95).setDensity(90).setFriction(0.55),scooterBody);
-  scooterController=world.createVehicleController(scooterBody);
-  for(const pz of [0.72,-0.72]){
-    scooterController.addWheel({x:0,y:-0.05,z:pz},{x:0,y:-1,z:0},{x:1,y:0,z:0},0.3,0.32);
-    const i=scooterController.numWheels()-1;
-    scooterController.setWheelSuspensionStiffness(i,26);
-    scooterController.setWheelSuspensionCompression(i,2.2);
-    scooterController.setWheelSuspensionRelaxation(i,3.0);
-    scooterController.setWheelMaxSuspensionTravel(i,0.24);
-    scooterController.setWheelFrictionSlip(i,2.8);
-  }
+  // r15: src/vehicle/scooterPhysics.js (the old lockRotations(false,true,
+  // false) locked ALL rotation in Rapier -- A/D could not turn the bike)
+  ({body:scooterBody,controller:scooterController,phys:scooterPhys}
+    =createScooter(RAPIER,world,{x:11,y:0.9,z:7.4}));
   // guns, shots and what they break (src/weapons.js, src/combat.js, src/fx.js)
   fx=new FX(scene);
   weapons=new PlayerWeapons(hero); weapons.set(state.weapon);
@@ -1311,6 +1383,12 @@ async function init(){
     exclude:(x,z)=>inCityRect(x,z,0),
     keepClear:(x,z)=>!!((mrt&&mrt.inStation(x,z))||(metro&&metro.blocked(x,z,2.5))),
     quality:state.quality});
+  // street life: bus stops + scheduled bus, neon signs, night markets
+  // (src/life.js; behaviour + bus service in src/ambient.js)
+  life=new LifeSystem(scene,{ambient:ambientPop,
+    groundY:(x,z)=>camGround(x,z),
+    exclude:(x,z)=>inCityRect(x,z,0),
+    quality:state.quality});
   economy=new Economy(scene,{
     groundAt:(x,z)=>camGround(x,z),
     roadPoint:(x,z)=>{
@@ -1358,7 +1436,7 @@ async function init(){
   if(shotName){ await renderShot(shotName); return; }
   window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,get jetWeapons(){ return jetWeapons; },groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,get island(){ return island; },islandData,terrain,teleportTo,heightAt,landAt,npcs,parked,get combat(){ return combat; },get mrt(){ return mrt; },weapons,fx,vehicleCandidate,get carVisual(){ return carVisual; },get scooterVisual(){ return scooterVisual; },
-    buildLabel:BUILD_LABEL,get ambient(){ return ambientPop; },get police(){ return police; },get economy(){ return economy; },get streetFurniture(){ return streetFurniture; },get poi(){ return poi; },get vehicleType(){ return vehicleType; },addWanted,damagePlayer,busted,takeVehicle,setCarClass,get carClass(){ return carClass; },
+    buildLabel:BUILD_LABEL,get ambient(){ return ambientPop; },get police(){ return police; },get economy(){ return economy; },get streetFurniture(){ return streetFurniture; },get poi(){ return poi; },get life(){ return life; },get vehicleType(){ return vehicleType; },addWanted,reportCrime,wantedSys,get scooterPhys(){ return scooterPhys; },damagePlayer,busted,takeVehicle,setCarClass,get carClass(){ return carClass; },
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
   requestAnimationFrame(loop);
@@ -1485,7 +1563,7 @@ async function renderShot(name){
 
 let last=performance.now(), vy=0, grounded=true, fpsAcc=0,fpsN=0,fpsT=0;
 let steer=0, wheelSpin=0, streamT=0;
-let prevVel=new THREE.Vector3();
+let prevVel=new THREE.Vector3(), prevScooterVel=new THREE.Vector3();
 function loop(now){
   requestAnimationFrame(loop);
   const dt=Math.min(0.05,(now-last)/1000); last=now;
@@ -1542,6 +1620,20 @@ function frame(now,dt,draw){
     hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.carYaw+state.trainHeroRel;
     hero.animate(dt,speed,true,false,{});
     state.underground=true;
+  } else if(state.onBus){
+    // passenger: the hero rides inside the service bus (hidden, dark
+    // windows), camera follows on the normal on-foot spring arm
+    const car=ambientPop?ambientPop.busCar():null;
+    if(car&&!car.gone){
+      hero.group.position.set(car.x,car.y+0.4,car.z);
+      hero.group.rotation.y=Math.atan2(car.hx,car.hz);
+      playerBody.setNextKinematicTranslation({x:car.x,y:car.y+1.35,z:car.z});
+      speed=car.speed;
+    }else{
+      state.onBus=false;
+      if(ambientPop) ambientPop.playerRidingBus=false;
+      hero.group.visible=true; playerCollider.setEnabled(true);
+    }
   } else if(state.flying){
     // flying: src/flight.js through src/aviationGame.js (stepped below)
     speed=aviation.flying.a.speed;
@@ -1614,19 +1706,10 @@ function frame(now,dt,draw){
     const isScooter=state.vehicleKind==='scooter';
     const enginePower=carDamage.health<=0?0:carDamage.health<30?0.45:1;
     if(isScooter){
-      // scooter keeps the Rapier ray-cast vehicle until milestone S2
-      const ctrl=scooterController;
-      const fwd=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0);
-      const steerTarget=((keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0))*0.42;
-      steer+=(steerTarget-steer)*Math.min(1,dt*7);
-      const engine=fwd>0?-950:fwd<0?950*0.58:0;
-      for(let i=0;i<ctrl.numWheels();i++){
-        ctrl.setWheelSteering(i,i===0?steer:0);
-        ctrl.setWheelEngineForce(i,i===1?engine:0);
-        ctrl.setWheelBrake(i,keys.has('Space')?55:(fwd===0?4:0));
-      }
-      ctrl.updateVehicle(dt);
-      speed=Math.abs(ctrl.currentVehicleSpeed());
+      scooterPhys.step(dt,{throttle:keys.has('KeyW')?1:0,brake:keys.has('KeyS')?1:0,
+        steer:(keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0),handbrake:keys.has('Space')});
+      steer=scooterPhys.steerAngle;
+      speed=Math.abs(scooterPhys.speed);
     }else{
       // driven into a pond: the engine floods and stops
       const cb=carBody.translation();
@@ -1638,7 +1721,7 @@ function frame(now,dt,draw){
         steer:(keys.has('KeyA')?1:0)-(keys.has('KeyD')?1:0), handbrake:keys.has('Space') });
       speed=Math.abs(carPhys.forwardSpeed);
     }
-    if(speed>16&&state.wanted<1&&Math.random()<dt*0.05) addWanted(0);
+    // r15: speeding alone is not a crime (SA) -- no random star
     hero.group.position.copy(activeVisual.group.position);
     if(isScooter){
       hero.group.position.y+=0.52;
@@ -1706,7 +1789,16 @@ function frame(now,dt,draw){
       .applyQuaternion(carVisual.group.quaternion.clone().invert());
     if(local.lengthSq()>0) local.normalize();
     const dmg=carDamage.applyImpact(dv,local);
-    if(dmg>6&&state.inVehicle&&state.wanted<2) addWanted(1);
+    if(state.inVehicle&&state.vehicleKind==='car') reportCrime('collision',{dv}); // severity-graded, scrape = no star
+  }
+  // scooter impacts count the same way (severity-graded, scrape = no star)
+  if(scooterBody){
+    const sv=scooterBody.linvel();
+    if(state.inVehicle&&state.vehicleKind==='scooter'){
+      const sdv=Math.hypot(sv.x-prevScooterVel.x,sv.z-prevScooterVel.z);
+      if(sdv>2.2) reportCrime('collision',{dv:sdv});
+    }
+    prevScooterVel.set(sv.x,sv.y,sv.z);
   }
   if(carDamage) carDamage.update(dt);
   const ct=carBody.translation(), cr=carBody.rotation();
@@ -1721,14 +1813,12 @@ function frame(now,dt,draw){
     const st=scooterBody.translation(), sr=scooterBody.rotation();
     scooterVisual.group.position.set(st.x,st.y-0.42,st.z);
     scooterVisual.group.quaternion.set(sr.x,sr.y,sr.z,sr.w);
-    // lean into steering, scaled by speed (low speed stays upright, feet down)
-    const sSpeed=Math.abs(scooterController.currentVehicleSpeed());
-    const lean=state.vehicleKind==='scooter'
-      ? THREE.MathUtils.clamp(-steer*Math.min(1,sSpeed/9)*0.85,-0.62,0.62):0;
+    // lean into the turn from the physics (atan(v*yawRate/g), capped)
+    const lean=state.vehicleKind==='scooter'&&scooterPhys?scooterPhys.lean:0;
     scooterVisual.group.rotateZ(lean);
     if(state.vehicleKind==='scooter') hero.group.rotateZ(lean);
     scooterVisual.wheels.forEach((w,i)=>{ w.rotation.y=i===0?steer:0;
-      w.rotation.x+=scooterController.currentVehicleSpeed()*dt/0.32; });
+      w.rotation.x+=(scooterPhys?scooterPhys.speed:0)*dt/0.32; });
     scooterVisual.steering.rotation.y=steer;
   }
   // headlight follows car
@@ -1746,13 +1836,36 @@ function frame(now,dt,draw){
       n.deadT+=dt; n.c.animate(dt,0,true,false,{state:'fall'});
       // after a while, out of sight: back on a sidewalk elsewhere
       if(n.deadT>25&&n.c.group.position.distanceTo(camera.position)>60){
-        n.dead=false; n.hp=100; n.flee=0; n.s=(n.s+n.line.len*0.5)%Math.max(1,n.line.len); placeNPC(n); }
+        n.dead=false; n.hp=100; n.flee=0; n.mode='walk'; n.faceYaw=null;
+        n.s=(n.s+n.line.len*0.5)%Math.max(1,n.line.len); placeNPC(n); }
       continue;
     }
     let sp=n.speed;
     const dx=n.c.group.position.x-carVisual.group.position.x;
     const dz=n.c.group.position.z-carVisual.group.position.z;
     if(state.inVehicle&&speed>7&&dx*dx+dz*dz<64){ n.flee=1.2; }
+    if(n.flee>0&&n.mode!=='walk'){
+      n.mode='walk'; n.faceYaw=null;
+      if(n.partner){ n.partner.mode='walk'; n.partner.faceYaw=null; n.partner.partner=null; n.partner=null; }
+    }
+    if(n.mode!=='walk'){
+      n.modeT+=dt;
+      if(n.modeT<n.modeDur){ placeNPC(n); n.c.animate(dt,0,true,false,{state:n.mode}); continue; }
+      n.mode='walk'; n.faceYaw=null; n.walkT=7+Math.random()*11;
+      if(n.partner){ n.partner.mode='walk'; n.partner.faceYaw=null; n.partner.partner=null; n.partner=null; }
+    }else if(n.flee<=0){
+      n.walkT-=dt;
+      if(n.walkT<=0){
+        if(Math.random()<LIFE.behavior.stopChance){
+          n.mode=Math.random()<0.6?'phone':'wait'; n.modeT=0;
+          const [da,db]=LIFE.behavior.duration[n.mode];
+          n.modeDur=da+Math.random()*(db-da);
+          n.faceYaw=npcFaceRoadYaw(n);
+          placeNPC(n); n.c.animate(dt,0,true,false,{state:n.mode}); continue;
+        }
+        n.walkT=7+Math.random()*11;
+      }
+    }
     if(n.flee>0){ n.flee-=dt; sp*=2.6; }
     const ns=n.s+n.dir*sp*dt;
     if(npcBlocked(n,ns)&&!npcBlocked(n,n.s)) n.dir=-n.dir; else n.s=ns;
@@ -1768,32 +1881,57 @@ function frame(now,dt,draw){
     // model faces (r14 screenshot: nearest car 12 m, none in frame)
     heading:state.inVehicle?headFwd:{x:-Math.sin(state.camYaw),z:-Math.cos(state.camYaw)}});
     syncAmbientParkedColliders(); }
+  if(life) life.update(dt,focus,{hour:state.hour});
   if(police){
     const vel=state.inVehicle&&state.vehicleKind==='car'?carBody.linvel()
       :state.inVehicle?scooterBody.linvel():{x:0,z:0};
-    const evs=police.update(dt,{focus,pos:focus,vel:{x:vel.x,z:vel.z},wanted:state.wanted,
+    const evs=police.update(dt,{focus,pos:focus,vel:{x:vel.x,z:vel.z},speed,wanted:state.wanted,
       heading:state.inVehicle?headFwd:{x:-Math.sin(state.camYaw),z:-Math.cos(state.camYaw)},
-      onFoot:!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt,
+      onFoot:!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt&&!state.onBus,
       inVehicle:state.inVehicle,flying:state.flying});
     for(const ev of evs){
       if(ev.type==='busted') busted();
+      else if(ev.type==='warn')
+        state.vehToast={t:3,text:'警察包圍你了！停著不動會被逮捕，開走或跑掉就能逃'};
       else if(ev.type==='ram'){
-        if(state.vehicleKind==='car'){ carDamage.health=Math.max(0,carDamage.health-6);
+        if(state.vehicleKind==='car'){ carDamage.health=Math.max(0,carDamage.health-4);
           const dx=focus.x-ev.x, dz=focus.z-ev.z, dl=Math.hypot(dx,dz)||1;
-          carBody.applyImpulse({x:dx/dl*carBody.mass()*1.6,y:0,z:dz/dl*carBody.mass()*1.6},true); }
-        damagePlayer(3,'police');
+          carBody.applyImpulse({x:dx/dl*carBody.mass()*1.1,y:0,z:dz/dl*carBody.mass()*1.1},true); }
+        damagePlayer(2,'police');
         state.vehToast={t:1.6,text:'警車衝撞攔截！'};
       }
     }
-    // outrun them: no unit within 200 m for a while sheds one star at a time
-    if(state.wanted>0&&!state.flying){
-      const nearest=police.stats.nearest;
-      if(!police.units.length||nearest>200){ state.escapeT=(state.escapeT||0)+dt;
-        if(state.escapeT>25){ state.escapeT=0; state.wanted--; updateHUD();
-          state.vehToast={t:2.5,text:state.wanted>0?'甩掉一部分警力，通緝降為 '+state.wanted+' 星':'通緝解除'}; } }
-      else state.escapeT=0;
+    // r15 SA star decay: 1-4 stars always fade with time, faster when no
+    // police can see you (stars flash then); 5 stars never fade alone.
+    // External changes (spray shop / bribe / tools setting state.wanted)
+    // are adopted into the system first.
+    if(state.wanted!==wantedSys.stars) wantedSys.setStars(state.wanted);
+    for(const ev of wantedSys.update(dt,{seen:!!police.stats.seen&&!state.flying})){
+      if(ev.type==='cleared') state.vehToast={t:3,text:'通緝解除，警察放棄追你了'};
+      else if(ev.type==='starDown') state.vehToast={t:2.5,text:'甩掉一部分警力，通緝降為 '+ev.stars+' 星'};
     }
+    state.wanted=wantedSys.stars;
+    state.wantedFlashing=wantedSys.flashing;
+    if(state.wanted>0){ const st=$('stars'),
+      ws=wantedStyle(state.wanted,{flashing:state.wantedFlashing,t:performance.now()/1000});
+      st.textContent=ws.text; st.style.opacity=ws.opacity; st.style.color=ws.color; }
     state.bustPct=police.bust>0.02&&state.wanted>0?Math.round(police.bust*100):0;
+    // hitting a pedestrian with a vehicle is a serious crime (r15)
+    if(state.inVehicle&&speed>4&&combat){
+      const pools=ambientPop?npcs.concat(ambientPop.npcs):npcs;
+      for(const n of pools){
+        if(n.dead||n.gone) continue;
+        const np=n.c?n.c.group.position:n;
+        const dx=np.x-focus.x, dz=np.z-focus.z;
+        if(dx*dx+dz*dz<2.9&&(!n.hitT||performance.now()-n.hitT>4000)){
+          n.hitT=performance.now();
+          combat.damageNPC(n,speed>9?100:35,new THREE.Vector3(dx,0,dz).normalize());
+          reportCrime('hitPed',{speed});
+          state.vehToast={t:2.5,text:'撞到行人了！'};
+          break;
+        }
+      }
+    }
   }
   if(streetFurniture) streetFurniture.update(dt,focus,{night:state.night?1:0});
   if(economy){
@@ -1803,7 +1941,7 @@ function frame(now,dt,draw){
       money:state.money,wanted:state.wanted,health:state.health,armor:state.armor,
       carHealth:carDamage?carDamage.health:100,
       missionKey:keys.has('KeyV'),
-      busy:state.flying||state.onTrain||state.onMrt});
+      busy:state.flying||state.onTrain||state.onMrt||state.onBus});
     if(evs.length){ applyEconomyEvents(state,evs,{
       repairVehicle:()=>{ if(carDamage) carDamage.repair(); if(combat) combat.repairPlayer('car'); state.carFlooded=false; },
       addAmmo:(id,n)=>{ if(weapons) weapons.addAmmo(id,n); },
@@ -1815,7 +1953,7 @@ function frame(now,dt,draw){
   if(poi){
     const evs=poi.update(dt,focus,{night:state.night,
       inVehicle:state.inVehicle&&state.vehicleKind==='car',speed,
-      money:state.money,health:state.health,carHealth:carDamage?carDamage.health:100});
+      money:state.money,bankBalance:state.bankBalance,health:state.health,carHealth:carDamage?carDamage.health:100});
     if(evs.length){ applyEconomyEvents(state,evs,{
       toast:(text,seconds)=>{ state.vehToast={t:seconds||3,text}; } }); updateHUD(); }
   }
@@ -1823,7 +1961,7 @@ function frame(now,dt,draw){
   if(combat) combat.update(dt,focus);
   if(fx) fx.update(dt);
   if(state.aimHoldT>0) state.aimHoldT-=dt;
-  if(weapons) weapons.show(!state.inVehicle&&!state.flying&&!state.swimming&&!climbing&&hero.group.visible);
+  if(weapons) weapons.show(!state.inVehicle&&!state.flying&&!state.swimming&&!climbing&&!state.onBus&&hero.group.visible);
   // camera: driving -> src/camera/chaseCamera.js, on foot -> spring arm here
   let target, hit=null;
   if(state.flying){
@@ -1882,7 +2020,7 @@ function frame(now,dt,draw){
   if(state.teleported>0) state.teleported-=dt;
   if(fx&&fx.shake>0){ const k=fx.shake*0.35; camera.position.x+=(Math.random()-0.5)*k; camera.position.y+=(Math.random()-0.5)*k; camera.position.z+=(Math.random()-0.5)*k; }
   updateOccluderFade(target);
-  const ch=$('crosshair'); if(ch){ const show=!state.inVehicle&&!state.flying&&state.weapon>0&&!state.swimming&&!state.onTrain&&!state.onMrt;
+  const ch=$('crosshair'); if(ch){ const show=!state.inVehicle&&!state.flying&&state.weapon>0&&!state.swimming&&!state.onTrain&&!state.onMrt&&!state.onBus;
     ch.style.display=show?'block':'none'; ch.style.opacity=state.aiming?1:0.45; }
   if(weapons){ const t='武器：'+weapons.hudText()+'（1/2/3 切換）'; if(t!==state.weaponText){ state.weaponText=t; $('weapon').textContent=t; } }
   if(!state.tutorialDone){
@@ -1923,7 +2061,8 @@ function frame(now,dt,draw){
     if(lb){ lb.style.display=p?'block':'none'; if(p){ lb.style.left=(p.x-22)+'px'; lb.style.top=(p.y-22)+'px'; } } }
   // E prompt for the nearest vehicle on foot (checked 5 times a second)
   { const vp=$('vehPrompt'); let txt='';
-    if(state.inVehicle&&poi&&poi.prompt()) txt=poi.prompt();
+    if(state.onBus&&life) txt=life.prompt(hero.group.position,true)||'';
+    else if(state.inVehicle&&poi&&poi.prompt()) txt=poi.prompt();
     else if(!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt&&!climbing){
       state.vehCheckT=(state.vehCheckT||0)-dt;
       if(state.vehCheckT<=0){ state.vehCheckT=0.2; state.vehNear=vehicleCandidate(hero.group.position);
@@ -1934,14 +2073,16 @@ function frame(now,dt,draw){
       const c=state.vehNear;
       if(state.mrtBoard) txt=state.mrtBoard.label;
       else if(state.mrtPlat) txt=state.mrtPlat.label;
+      else if(life&&life.prompt(hero.group.position,false)) txt=life.prompt(hero.group.position,false);
       else if(poi&&poi.prompt()) txt=poi.prompt();
       else if(state.mrtNear) txt=state.mrtNear.label+'（跟著招牌走電扶梯進站，或按 E 候車）';
+      else if(life&&life.waitingPrompt(hero.group.position)) txt=life.waitingPrompt(hero.group.position);
       else if(c) txt='按 E 上車：'+vehicleName(c);
     }else state.vehNear=null;
     if(state.vehToast&&state.vehToast.t>0){ state.vehToast.t-=dt; txt=state.vehToast.text; }
     if(vp&&vp.textContent!==txt){ vp.textContent=txt; vp.style.display=txt?'block':'none'; } }
   if(state.missionLine) $('speed').innerHTML+='<br><span style="font-size:15px;color:#ffd83d">'+state.missionLine+'</span>';
-  if(state.bustPct>0) $('speed').innerHTML+='<br><span style="font-size:15px;color:#ff6a5a">警察包圍中，快跑！逮捕進度 '+state.bustPct+'%</span>';
+  if(state.bustPct>0) $('speed').innerHTML+='<br><span style="font-size:15px;color:#ff6a5a">被包圍了，移動或開走就能逃！逮捕進度 '+state.bustPct+'%</span>';
   if(state.airToast>0){ state.airToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">要先降落、停穩才能下機</span>'; }
   if(state.crashToast>0&&!state.flying){ state.crashToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">飛機墜毀，你逃出來了</span>'; }
   if(state.wpToast>0){ state.wpToast-=dt; $('speed').innerHTML+='<br><span style="font-size:14px">到達導航點</span>'; }
@@ -1966,6 +2107,7 @@ function frame(now,dt,draw){
       `建築=${cs.buildings} 騎樓=${cs.arcades} 模型庫=20x4\n`+
       `車流燈號 EW=${traffic?traffic.lightFor('ew'):'-'} NS=${traffic?traffic.lightFor('ns'):'-'}\n`+
       `全島人口 車=${ambientPop?ambientPop.stats.cars:0} 行人=${ambientPop?ambientPop.stats.npcs:0} 路邊停車=${ambientPop?ambientPop.stats.parked:0} 紅綠燈=${ambientPop?ambientPop.stats.signals:0} 警車=${police?police.stats.units:0} 血量=${Math.round(state.health)} 通緝=${state.wanted}\n`+
+      `生活 行為=${ambientPop?JSON.stringify(ambientPop.stats.behavior):'-'} 公車=${ambientPop?JSON.stringify(ambientPop.stats.bus):'-'} 站牌=${life?life.stats.stops:0} 霓虹=${life?life.stats.neon:0} 夜市=${life&&life.stats.market?life.stats.market+' 攤'+life.stats.stalls:'無'} lifeDraw=${life?life.stats.drawCalls:0}\n`+
       `街景 路燈=${streetFurniture?streetFurniture.stats.lamps:0} 行道樹=${streetFurniture?streetFurniture.stats.trees:0} 斑馬線=${streetFurniture?streetFurniture.stats.crossings:0} 人行道=${streetFurniture?Math.round(streetFurniture.stats.sidewalkLen):0}m 任務=${state.missionLine||'無'} POI=${poi?JSON.stringify(poi.stats):'-'}`;
   }
   if(!draw) return;

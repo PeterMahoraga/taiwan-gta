@@ -59,34 +59,35 @@ export const AIRLINER = {
 export const HELI = {
   mass: 2600,
   thrustMax: 1.75,        // x weight at full collective and full rotor speed
-  spinUp: 7,              // s to full rotor speed
+  spinUp: 4.5,              // s to full rotor speed
   climb: 9, sink: 6,      // m/s climb / descent asked by Space / Shift
   collectiveK: 0.09,      // collective per m/s of climb-rate error
   groundEffect: 0.12, groundEffectH: 11,   // extra lift near the ground, fades out by this height
-  pitchMax: 24, rollMax: 18, yawRate: 0.85, attitudeK: 3.2,
+  pitchMax: 22, rollMax: 18, yawRate: 0.75, attitudeK: 3.2,
   backMax: 10,            // m/s: fastest it will fly backwards on S
   cdA: [4.5, 9, 6],       // drag area: side, vertical, forward (m^2)
   rotorR: 5.4,
   skids: [[1.15, -1.32, 1.45], [-1.15, -1.32, 1.45], [1.15, -1.32, -1.25], [-1.15, -1.32, -1.25]],
   hull: [[0, 0, 1.4, 1.0], [0, 0.1, -0.2, 1.05], [0, 0.5, -3.4, 0.5], [0, 0.6, -5.6, 0.45], [0, 1.4, -6.3, 0.6]],
-  crashSpeed: 7,          // m/s into the ground or a wall that wrecks it
+  crashSpeed: 9,          // m/s into the ground or a wall that wrecks it (r15: forgiving)
 };
 
 export const JET = {
   mass: 12000,
   thrust: 118000,         // N at full throttle
-  wing: 38,             // wing area m^2
-  clAlpha: 4.6,           // lift slope per radian
-  stall: 15,              // degrees: lift falls off past this
-  cd0: 0.022, k: 0.11, gearCd: 0.018, brakeCd: 0.06,
+  wing: 55,             // wing area m^2 (r15: was 38, rotate speed was 266 km/h)
+  clAlpha: 5.2, cl0: 0.35, // lift slope per radian + flap lift (r15)
+  stall: 16,              // degrees: lift falls off past this
+  cd0: 0.016, k: 0.08, gearCd: 0.018, brakeCd: 0.06,
   vCrit: 160, waveK: 3.8e-5, // extra drag past 160 m/s: level top speed about 210 m/s (760 km/h)
-  alphaMax: 21,           // most angle of attack the stick asks for
-  pitchRate: 1.25, rollRate: 3.4, yawRate: 0.35,
+  alphaMax: 19,           // most angle of attack the stick asks for (r15: was 21, deep stall)
+  maxBank: 1.25,        // rad: holding A/D banks to here and holds (r15)
+  pitchRate: 0.85, rollRate: 2.0, yawRate: 0.5, // r15: was 1.25/3.4, far too twitchy
   gear: [[0, -1.95, 4.6], [1.45, -1.95, -0.9], [-1.45, -1.95, -0.9]],  // nose, right main, left main (wheel bottom)
   gearDown: 2.2,          // s to raise or lower the gear
   hull: [[0, 0, 6.5, 0.7], [0, 0, 3, 1.1], [0, 0, -1, 1.2], [0, 0.2, -5, 1.0], [3.6, -0.1, -1.5, 0.5], [-3.6, -0.1, -1.5, 0.5], [0, 2.2, -6.2, 0.5]],
-  crashSpeed: 6,
-  vRotate: 74,
+  crashSpeed: 8.5,       // r15: forgiving touchdown (was 6)
+  vRotate: 52,          // r15: 187 km/h (was 74 m/s = 266 km/h)
 };
 
 // The airliner the player can fly (kind 'liner', the AI airliners' model).
@@ -95,14 +96,15 @@ export const JET = {
 export const LINER = {
   mass: 62000,
   thrust: 240000,         // N, both engines at full throttle
-  wing: 130,
-  clAlpha: 5.0, cl0: 0.8,
-  stall: 14,
-  cd0: 0.024, k: 0.045, gearCd: 0.012, brakeCd: 0.04,
+  wing: 155,
+  clAlpha: 5.0, cl0: 1.0,
+  stall: 15,
+  cd0: 0.02, k: 0.04, gearCd: 0.012, brakeCd: 0.04,
   vCrit: 240, waveK: 2e-5,
-  alphaMax: 12,
-  pitchRate: 0.35, rollRate: 0.75, yawRate: 0.15,
-  groundPitchRate: 0.12,  // rad/s nose up/down on the wheels (about 7 degrees a second)
+  alphaMax: 11,
+  maxBank: 0.62,        // rad: airliner bank cap holding A/D (r15)
+  pitchRate: 0.45, rollRate: 0.95, yawRate: 0.25,
+  groundPitchRate: 0.16,  // rad/s nose up/down on the wheels (about 7 degrees a second)
   groundPitchMax: 9.5,    // degrees: the nose goes no higher while the wheels are on the ground
   // wheel bottoms from the physics centre (the fuselage axis, 3.05 m up): nose, right main, left main
   gear: [[0, -3.05, 15.2], [3.6, -3.05, -0.5], [-3.6, -3.05, -0.5]],   // mains just behind the centre of mass
@@ -112,8 +114,8 @@ export const LINER = {
   // runway past about 11 degrees nose up on the wheels
   hull: [[0, 0, 17, 1.8], [0, 0, 8, 2], [0, 0, 0, 2], [0, 0.4, -6, 1.7], [0, 1.0, -13, 1.1], [0, 1.8, -19, 0.7],
     [16.5, 0.1, -6.8, 0.6], [-16.5, 0.1, -6.8, 0.6], [5.8, -1.9, 3.4, 0.9], [-5.8, -1.9, 3.4, 0.9]],
-  crashSpeed: 5,
-  vRotate: 80,
+  crashSpeed: 7.5,       // r15: forgiving touchdown (was 5)
+  vRotate: 62,          // r15: 223 km/h (was 80 m/s = 288 km/h)
 };
 
 // Ching Chuan Kang air base (清泉崗, RCMQ), Taichung. Positions in game metres

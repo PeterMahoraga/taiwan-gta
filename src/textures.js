@@ -218,8 +218,14 @@ export function concreteTexture(){ return canvasTex(256,256,(g,w,h)=>{
   g.beginPath(); g.moveTo(0,1); g.lineTo(w,1); g.moveTo(1,0); g.lineTo(1,h); g.stroke();
 }); }
 export function sidewalkTexture(){ return canvasTex(256,256,(g,w,h)=>{
-  srand(66); g.fillStyle='#a8a49b'; g.fillRect(0,0,w,h); grime(g,w,h,300,0.16);
-  g.strokeStyle='rgba(0,0,0,0.3)'; for(let i=0;i<=4;i++){ g.beginPath();g.moveTo(i*64,0);g.lineTo(i*64,h);g.stroke();
+  // r15: warm mid-grey slabs (was #a8a49b, washed white at noon under
+  // the paving tint); aggregate speckle + darker joints keep the
+  // hand-painted SA read instead of a flat sheet
+  srand(66); g.fillStyle='#847f73'; g.fillRect(0,0,w,h); grime(g,w,h,420,0.22);
+  for(let i=0;i<5200;i++){ const v=86+rnd()*74|0;
+    g.fillStyle=`rgba(${v},${v-3},${v-9},0.5)`; g.fillRect(rnd()*w,rnd()*h,1+rnd()*2,1+rnd()*2); }
+  g.strokeStyle='rgba(38,36,32,0.55)'; g.lineWidth=2;
+  for(let i=0;i<=4;i++){ g.beginPath();g.moveTo(i*64,0);g.lineTo(i*64,h);g.stroke();
     g.beginPath();g.moveTo(0,i*64);g.lineTo(w,i*64);g.stroke(); }
 });}
 export function grassTexture(){ return canvasTex(256,256,(g,w,h)=>{

@@ -3,10 +3,19 @@
 export const fmtKm = km => km < 10 ? km.toFixed(1) + ' km' : Math.round(km) + ' km';
 export const landmarkLine = (name, km) => `${name} ${fmtKm(km)}`;
 // Wanted stars: 20% opacity + white when clean, bright yellow when wanted.
-export function wantedStyle(wanted){
+// r15 SA-style: while stars are being lost (police cannot see you, or the
+// current star is mostly decayed) they FLASH -- pass {flashing:true, t}
+// with t in seconds; solid yellow means police can see you right now.
+export function wantedStyle(wanted, opts = {}){
   const w = Math.max(0, Math.min(5, Math.round(wanted)));
-  return { text: '★'.repeat(w) + '☆'.repeat(5 - w),
-           opacity: w ? 1 : 0.2, color: w ? '#ffd83d' : '#ffffff' };
+  const text = '★'.repeat(w) + '☆'.repeat(5 - w);
+  if (!w) return { text, opacity: 0.2, color: '#ffffff', flashing: false };
+  if (opts.flashing){
+    const on = Math.floor((opts.t || 0) * 2.4) % 2 === 0;
+    return { text, opacity: on ? 1 : 0.22,
+             color: on ? '#ffd83d' : '#ffffff', flashing: true };
+  }
+  return { text, opacity: 1, color: '#ffd83d', flashing: false };
 }
 // Tutorial banner fades after 15 s or after the player moves 50 m.
 export const tutorialShouldFade = (elapsedMs, movedM) => elapsedMs > 15000 || movedM > 50;

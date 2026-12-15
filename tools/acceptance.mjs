@@ -141,7 +141,7 @@ check('HUD protagonist two lines',
     if (!hero.setState(st)) ok = false;
     for (let i = 0; i < 40; i++) hero.animate(1 / 60, 3, true, false, { state: st });
   }
-  check('character 16 anim states (incl. climb, aimwalk, punch) + blend', ok && ANIM_STATES.length === 16,
+  check('character anim states (incl. climb, aimwalk, punch, phone, chat, wait, vendor, browse) + blend', ok && ANIM_STATES.length === 21 && ['phone','chat','wait','vendor','browse'].every(st=>ANIM_STATES.includes(st)),
     `hero ${hero.triangles} tris`);
   const sigs = new Set(NPC_STYLES.map(s => JSON.stringify(s)));
   const npcTris = NPC_STYLES.map(s => buildCharacter(s).triangles);
@@ -420,6 +420,23 @@ await RAPIER.init();
   catch (e) { ok = false; out = (e.stdout || '').toString(); }
   const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
   check('traffic: cars drive up the ramps, along the elevated roads on the deck surface and back down', ok, `${n}/${t} cases`);
+}
+
+// 27. SA wanted stars + police behaviour (tools/test-police.mjs, r15)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-police.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('wanted: minor crash no star, stars decay/flash, 5 stars stay, boxed-in arrest only', ok, `${n}/${t} cases`);
+}
+// 28. rideable scooter steering (tools/test-scooter.mjs, r15)
+{
+  let out = '', ok = true;
+  try { out = execSync('node tools/test-scooter.mjs', { cwd: root, stdio: 'pipe' }).toString(); }
+  catch (e) { ok = false; out = (e.stdout || '').toString(); }
+  const n = (out.match(/^PASS /gm) || []).length, t = (out.match(/^(PASS|FAIL) /gm) || []).length;
+  check('scooter: A/D turn with lean, U-turn, high-speed stability, brake/reverse', ok, `${n}/${t} cases`);
 }
 
 console.log(`\n${pass} PASS, ${fail} FAIL`);

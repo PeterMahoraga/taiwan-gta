@@ -828,8 +828,9 @@ export class StreetFurniture {
               const ib0 = [i0[0], y0 - SF.sidewalk.lift - 0.04, i0[2]];
               const ib1 = [i1[0], y1 - SF.sidewalk.lift - 0.04, i1[2]];
               const ob0 = [o0[0], y0 - 0.5, o0[2]], ob1 = [o1[0], y1 - 0.5, o1[2]];
-              // subtle per-slab shade so the pavement reads as slabs, not a ramp
-              const shade = 0.94 + hash2(Math.round(pmx), Math.round(pmz) + side) * 0.1;
+              // per-slab shade so the pavement reads as slabs, not a ramp
+              // (r15: widened with the darker top colour, hand-painted feel)
+              const shade = 0.88 + hash2(Math.round(pmx), Math.round(pmz) + side) * 0.2;
               const top = SF.sidewalk.topColor.map(v => v * shade);
               // winding (x east, z south): top up, kerb toward road, outer out
               if (side > 0) {

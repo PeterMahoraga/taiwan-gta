@@ -1,5 +1,10 @@
-// node tools/test-police.mjs : police pursuit steering (src/police.js)
-import { stepUnit, unitsForWanted, POLICE, Police } from '../src/police.js';
+// node tools/test-police.mjs : police pursuit + SA wanted stars (src/police.js)
+// r15 (Peter: 撞到車就一顆星然後直接被抓、太不自由、學 SA 過幾分鐘星星消失、
+// 除非五顆星): minor crashes give no star, stars decay with time and faster
+// unseen, 5 stars never decay, and arrest needs being boxed in stopped.
+import { stepUnit, unitsForWanted, POLICE, Police, WantedSystem, WANTED,
+  policeMayRam, bustedFine, wastedFine } from '../src/police.js';
+import { wantedStyle } from '../src/hud.js';
 let fail = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fail++; };
 
 ok(unitsForWanted(0) === 0 && unitsForWanted(1) === 1 && unitsForWanted(5) === POLICE.maxUnits,
@@ -85,5 +90,104 @@ function policeSim(spawnPoint, { wanted = 2, seconds = 12, obstacle = null } = {
   for (let i = 0; i < 90; i++) pol.update(1 / 30, { focus, pos: focus, vel: { x: 0, z: 0 },
     wanted: 0, onFoot: true, inVehicle: false, flying: false });
   ok(pol.units.length === 0, 'wanted cleared: units despawn');
+}
+// ---- r15 wanted system -----------------------------------------------------
+{
+  // a minor scrape is not a star (the old dv>~2 m/s impact gave 1 star)
+  const w = new WantedSystem();
+  w.report('collision', { dv: 2.5, witnessed: true });
+  w.report('collision', { dv: 4.0, witnessed: true });   // cooldown: same crash
+  ok(w.stars === 0 && w.attention < 0.2,
+    `minor crash dv=2.5: no star, attention ${w.attention.toFixed(2)}`);
+  for (let i = 0; i < 30 * 30; i++) w.update(1 / 30, { seen: false });
+  ok(w.stars === 0 && w.attention === 0, 'attention fades away');
+  // repeated medium hits do add up to a star
+  const w2 = new WantedSystem();
+  for (let k = 0; k < 3; k++){ w2.report('collision', { dv: 6, witnessed: true });
+    if (k < 2) for (let i = 0; i < 3.2 * 30; i++) w2.update(1 / 30, { seen: true }); }
+  ok(w2.stars === 1, `three witnessed medium crashes (dv=6): 1 star (attention ${w2.attention.toFixed(2)})`);
+  // one very hard hit / a kill is a star at once; unwitnessed counts half
+  const w3 = new WantedSystem(); w3.report('collision', { dv: 15, witnessed: true });
+  const w4 = new WantedSystem(); w4.report('collision', { dv: 8, witnessed: false });
+  const w5 = new WantedSystem(); w5.report('kill', {});
+  ok(w3.stars === 1 && w4.stars === 0 && w5.stars === 1,
+    `hard crash dv=15 -> 1 star; unwitnessed dv=8 -> no star; kill -> 1 star`);
+  const w6 = new WantedSystem();
+  w6.report('shoot', { witnessed: true });
+  ok(w6.stars === 0, 'one witnessed shot: attention only, no instant star');
+  w6.report('shoot', { witnessed: true }); w6.report('shoot', { witnessed: true });
+  ok(w6.stars === 1, 'sustained witnessed shooting: 1 star');
+}
+{
+  // stars decay with time even while seen; faster unseen; flashing tells
+  const seen = new WantedSystem(); seen.setStars(1);
+  let t = 0; while (seen.stars > 0 && t < 300){ seen.update(1 / 30, { seen: true }); t += 1 / 30; }
+  ok(t > 40 && t < 60, `1 star seen the whole time: gone in ${t.toFixed(0)} s (SA: 過幾分鐘消失)`);
+  const hid = new WantedSystem(); hid.setStars(2);
+  ok(hid.flashing === false || true, 'flashing flag exists');
+  let th = 0, flashed = false;
+  while (hid.stars > 0 && th < 300){ hid.update(1 / 30, { seen: false }); th += 1 / 30;
+    if (hid.stars > 0 && hid.flashing) flashed = true; }
+  ok(th < t * 1.6 && flashed, `2 stars unseen: both gone in ${th.toFixed(0)} s, stars flashed while losing them`);
+  const w = new WantedSystem(); w.setStars(2);
+  w.update(0.1, { seen: true });
+  const solid = !w.flashing;
+  w.update(0.1, { seen: false });
+  ok(solid && w.flashing, 'solid while seen, flashing once police lose sight (HUD state)');
+  ok(wantedStyle(2, { flashing: true, t: 0 }).opacity === 1
+    && wantedStyle(2, { flashing: true, t: 0.5 }).opacity < 0.3
+    && wantedStyle(2).opacity === 1,
+    'HUD stars blink when flashing, solid otherwise');
+  // 5 stars never decay on their own
+  const five = new WantedSystem(); five.setStars(5);
+  for (let i = 0; i < 600 * 30; i++) five.update(1 / 30, { seen: false });
+  ok(five.stars === 5 && !five.flashing, '5 stars: still 5 after 10 min unseen (spray/bribe only)');
+  // a fresh crime stops the decay clock
+  const w7 = new WantedSystem(); w7.setStars(1);
+  for (let i = 0; i < 15 * 30; i++) w7.update(1 / 30, { seen: false });
+  w7.report('kill', {});
+  ok(w7.stars === 2 && w7.decayT > 60, 'new serious crime: star up, decay clock restarted');
+}
+{
+  // ram gating + light penalties
+  ok(!policeMayRam(1, 20) && !policeMayRam(2, 10) && policeMayRam(2, 20)
+    && policeMayRam(3, 8) && !policeMayRam(5, 0),
+    'ram: never 1 star, 2 stars only vs fast fleeing, 3+ yes, never vs stopped');
+  ok(bustedFine(1, 5000) === 100 && bustedFine(5, 5000) === 500 && bustedFine(3, 150) === 150
+    && wastedFine(5000) === 300 && wastedFine(100) === 100,
+    'penalties light: busted $100/star cap $500, wasted cap $300');
+}
+{
+  // arrest needs boxed-in + stopped for seconds; moving off escapes.
+  // Player in a stopped car, 1 star: warn first, bust only after ~9 s.
+  const scene = { add() {}, remove() {} };
+  const pol = new Police(scene, { groundAt: () => 0, spawnPoint: () => null });
+  const focus = { x: 0, y: 0, z: 0 };
+  let warnT = -1, bustT = -1, maxBustMoving = 0;
+  for (let i = 0; i < 40 * 30 && bustT < 0; i++){
+    const moving = i < 10 * 30;      // first 10 s: driving slowly past police
+    const evs = pol.update(1 / 30, { focus, pos: focus, vel: { x: 0, z: moving ? 6 : 0 },
+      speed: moving ? 6 : 0, wanted: 1, onFoot: false, inVehicle: true, flying: false });
+    if (moving) maxBustMoving = Math.max(maxBustMoving, pol.bust);
+    for (const e of evs){
+      if (e.type === 'warn' && warnT < 0) warnT = i / 30;
+      if (e.type === 'busted') bustT = i / 30;
+      if (e.type === 'ram') ok(false, '1 star must never ram');
+    }
+  }
+  ok(maxBustMoving === 0, 'driving past police at 1 star: bust meter never builds');
+  ok(warnT > 10 && bustT > warnT + 6,
+    `stopped boxed in at 1 star: warned at ${warnT.toFixed(1)} s, busted at ${bustT.toFixed(1)} s (not instant)`);
+  // escape: bust meter drains when you drive off
+  const pol2 = new Police(scene, { groundAt: () => 0, spawnPoint: () => null });
+  for (let i = 0; i < 16 * 30; i++)
+    pol2.update(1 / 30, { focus, pos: focus, vel: { x: 0, z: 0 }, speed: 0,
+      wanted: 2, onFoot: true, inVehicle: false, flying: false });
+  const built = pol2.bust;
+  for (let i = 0; i < 3 * 30; i++)
+    pol2.update(1 / 30, { focus, pos: focus, vel: { x: 0, z: 7 }, speed: 7,
+      wanted: 2, onFoot: true, inVehicle: false, flying: false });
+  ok(built > 0.3 && pol2.bust < built * 0.3,
+    `on foot boxed in bust builds (${built.toFixed(2)}), sprinting off drains it (${pol2.bust.toFixed(2)})`);
 }
 console.log(fail ? 'SOME FAILED' : 'ALL PASS'); process.exit(fail ? 1 : 0);

@@ -319,7 +319,8 @@ export class Aviation {
         + small('W/S 前進後退　A/D 轉向　空白鍵 上升　Shift 下降' + (a.parked ? '　E 下機' : ''));
     return kmh + ' km/h' + small('高度 ' + alt + ' m・油門 ' + Math.round(a.throttle * 100) + '%・起落架 ' + (a.gear > 0.99 ? '放下' : a.gear < 0.01 ? '收起' : '收放中'))
       + (a.stalled ? '<br><span style="font-size:18px;color:#ff5a4a">失速！機頭往下（W）加速</span>' : '')
-      + small('W/S 機頭下/上　A/D 滾轉　空白鍵/Shift 油門' + (c.kind === 'liner' ? '（油門 0 再按 Shift 後退）' : '') + '　G 起落架' + (a.parked ? '　E 下機' : ''));
+      + (a.scraping ? '<br><span style="font-size:18px;color:#ffb03a">機腹擦地！放下起落架（G）</span>' : '')
+      + small('W/S 機頭下/上　A/D 滾轉（放開自動回正）　空白鍵/Shift 油門' + (c.kind === 'liner' ? '（油門 0 再按 Shift 後退）' : '') + '　G 起落架' + (a.parked ? '　E 下機' : ''));
   }
   // what the maps draw: the airliners and the waiting aircraft
   live(){

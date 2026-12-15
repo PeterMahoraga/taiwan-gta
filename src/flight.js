@@ -20,6 +20,11 @@ import { HELI, JET, LINER } from './config/aviation.js';
 // still pull it past the stall), A/D roll, Space/Shift throttle, G gear.
 // Touching the ground with anything but the skids or the gear, hitting a
 // wall, or landing too hard wrecks it (spec: 撞到地形或建築必定墜毀).
+// r15 novice-friendly (Peter: 「飛機也是很難開」): auto-trim holds level
+// flight hands-off, releasing A/D rolls back to level, turns are
+// coordinated (yaw into the bank), the stall is soft, rotate speeds are
+// far lower (config/aviation.js), touchdown tolerance is higher, and a
+// gentle gear-up arrival scrapes along the belly instead of exploding.
 const RHO = 1.225, G = 9.81, D2R = Math.PI / 180;
 const _v = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _q = new THREE.Quaternion();
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -35,6 +40,7 @@ export class Aircraft {
     this.engine = false; this.rpm = 0; this.throttle = 0; this.gear = 1; this.gearDown = true;
     this.crashed = false; this.crashReason = ''; this.contacts = 0; this.t = 0;
     this.alpha = 0; this.stalled = false; this.agl = 0; this.collective = 0;
+    this.bank = 0; this.scraping = false;
   }
   // body axes in world space
   axes(){
@@ -154,7 +160,7 @@ export class Aircraft {
       auth.set(a, a, a);
     } else {
       const C = this.cfg;
-      this.throttle = this.engine ? clamp(this.throttle + (input.thr || 0) * 0.55 * dt, 0, 1) : 0;
+      this.throttle = this.engine ? clamp(this.throttle + (input.thr || 0) * 0.85 * dt, 0, 1) : 0;
       if(input.gear && this.contacts === 0) this.gearDown = !this.gearDown;
       this.gear = clamp(this.gear + (this.gearDown ? 1 : -1) * dt / C.gearDown, 0, 1);
       F.addScaledVector(Z, this.throttle * C.thrust);
@@ -172,7 +178,9 @@ export class Aircraft {
       if(V > 1){
         alpha = Math.atan2(-vb.y, vb.z); beta = Math.asin(clamp(vb.x / V, -1, 1));
         const st = C.stall * D2R, aa = Math.abs(alpha);
-        const cl = (C.cl0 || 0) * Math.max(0, 1 - aa / (2 * st)) + (aa < st ? C.clAlpha * alpha : Math.sign(alpha) * C.clAlpha * st * Math.max(0.35, 1 - (aa - st) / st * 1.3));
+        // r15 soft stall: lift fades gently past the stall angle instead
+        // of dropping off a cliff, so the nose drops and it recovers
+        const cl = (C.cl0 || 0) * Math.max(0, 1 - aa / (2 * st)) + (aa < st ? C.clAlpha * alpha : Math.sign(alpha) * C.clAlpha * st * Math.max(0.55, 1 - (aa - st) / st * 0.75));
         this.stalled = aa > st && V > 15;
         const vh = _v.copy(this.v).divideScalar(V);
         const liftDir = vh.clone().cross(X).normalize();
@@ -185,23 +193,45 @@ export class Aircraft {
       this.alpha = alpha;
       const a = clamp(qd / (0.5 * RHO * 85 * 85), 0.04, 1);
       const air = this.contacts === 0;
-      // pitch: the stick asks for an angle of attack once flying, a pitch rate on the ground
+      // pitch: the stick asks for an angle of attack once flying, a pitch rate on the ground.
+      // r15 auto-trim: hands off, the commanded alpha is whatever makes
+      // lift = weight at this speed, so the plane holds altitude by itself
+      // instead of ballooning or sinking while the player finds the keys.
       let wx;
+      const clNeed = qd > 1 ? m * G / (qd * C.wing) : 0;
+      const alphaTrim = clamp((clNeed - (C.cl0 || 0)) / C.clAlpha, -2 * D2R, (C.alphaMax - 3) * D2R);
       if(air && V > 35){
-        const aCmd = (input.pitch || 0) > 0 ? 2 * D2R - input.pitch * 12 * D2R : 2 * D2R - (input.pitch || 0) * (C.alphaMax - 2) * D2R;
+        const pIn = input.pitch || 0;
+        const aCmd = pIn > 0 ? alphaTrim - pIn * 11 * D2R
+          : alphaTrim - pIn * Math.max(4 * D2R, C.alphaMax * D2R - alphaTrim);
         wx = clamp(-(aCmd - alpha) * 2.6, -C.pitchRate, C.pitchRate);
-        if(this.stalled) wx += (Math.abs(alpha) - C.stall * D2R) * 1.6 * Math.sign(alpha);
+        if(this.stalled) wx += (Math.abs(alpha) - C.stall * D2R) * 1.2 * Math.sign(alpha);
       } else {
         wx = (input.pitch || 0) * (C.groundPitchRate || 0.7);
         // on the wheels the nose stops at groundPitchMax (the airliner's tail stays off the runway)
         if(C.groundPitchMax && wx < 0 && Math.asin(clamp(Z.y, -1, 1)) > C.groundPitchMax * D2R) wx = 0;
       }
-      const wz = (input.roll || 0) * C.rollRate;
-      const wy = clamp(beta * 3, -C.yawRate, C.yawRate);
+      // roll: A/D banks; releasing them rolls back to level (r15), so a
+      // turn is "hold D, let go" instead of "hold D, then hold A exactly
+      // as long, overshoot, correct..."
+      const bank = Math.asin(clamp(X.y, -1, 1));   // >0 = right wing down
+      this.bank = bank;
+      // holding A/D banks up to maxBank and holds it there (no barrel
+      // roll from a held key); releasing rolls back to level
+      const rIn = input.roll || 0;
+      const wz = rIn !== 0
+        ? rIn * C.rollRate * clamp(1 - bank * rIn / (C.maxBank || 1.2), 0, 1)
+          - bank * 0.25 * clamp(Math.abs(bank) / (C.maxBank || 1.2), 0, 1)
+        : clamp(-bank * 1.5, -0.75, 0.75);
+      // coordinated turn: yaw into the bank at g·tan(bank)/V, plus the
+      // weathervane term; without this the nose lagged and turns wallowed
+      const wy = clamp(beta * 3 - 1.35 * G * Math.tan(clamp(bank, -1.1, 1.1)) / Math.max(V, 35),
+        -C.yawRate, C.yawRate);
       wt.set(wx, air ? wy : 0, air ? wz : 0);
       auth.set(a, air ? a : 0, air ? a : 0);
     }
-    const steer = this.kind !== 'heli' ? -(input.roll || 0) * 0.6 * clamp(1 - this.v.length() / 45, 0.08, 1) : 0;
+    // nose-wheel steering on the ground (A/D): generous at taxi speed
+    const steer = this.kind !== 'heli' ? -(input.roll || 0) * 0.85 * clamp(1 - this.v.length() / 55, 0.15, 1) : 0;
     const brake = this.kind !== 'heli' && !this.pushing ? (this.throttle < 0.02 || input.brake ? 1 : 0) : 0;
     const hardest = this.contactForces(env, F, T, dt, { steer, brake });
     if(hardest < -this.cfg.crashSpeed) this.wreck('落地太重');
@@ -221,7 +251,28 @@ export class Aircraft {
     const ang = this.w.length();
     if(ang > 1e-9){ _q.setFromAxisAngle(_a.copy(this.w).divideScalar(ang), ang * dt); this.q.multiply(_q).normalize(); }
     // anything but the skids or wheels touching the world
-    if(!this.crashed && env.hit(this.spheres()) && before > 2.2) this.wreck('撞到東西');
+    this.scraping = false;
+    if(!this.crashed && env.hit(this.spheres())){
+      const { X, Z } = this.axes();
+      const bank = Math.abs(Math.asin(clamp(X.y, -1, 1)));
+      const pitch = Math.abs(Math.asin(clamp(Z.y, -1, 1)));
+      // r15 forgiving arrival: near the ground, roughly level, gentle
+      // sink -- a gear-up / belly landing scrapes and slows instead of
+      // exploding (SA-like). Fast, steep, banked, or into a building at
+      // altitude still wrecks it.
+      if(this.kind !== 'heli' && this.agl < 3.4 && bank < 0.5 && pitch < 0.45
+          && this.v.y > -this.cfg.crashSpeed * 0.8 && before < 140){
+        this.scraping = true;
+        this.v.multiplyScalar(Math.exp(-dt * 1.1));
+        this.v.y = clamp(this.v.y, -0.5, 0.2);   // stay on the belly, no bounce back into flight
+        const rest = this.kind === 'liner' ? 2.0 : 1.15;
+        const gd = env.ray(this.p.x, this.p.y + 2, this.p.z, 12);
+        const aglNow = gd === null ? 99 : gd - 2;
+        if(aglNow < rest){ this.p.y += rest - aglNow; if(this.v.y < 0) this.v.y = 0; }
+        this.w.multiplyScalar(Math.exp(-dt * 6));
+        if(this.speed < 3) this.contacts = Math.max(this.contacts, 3); // may get out
+      } else if(before > (this.agl < 3.4 ? 3.5 : 2.2)) this.wreck('撞到東西');
+    }
     return this;
   }
   // on the ground and nearly still: the player may get out

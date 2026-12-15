@@ -29,7 +29,10 @@
  *     學校/醫院範圍、area:highway、place=square（給遊戲鋪草地或鋪面用）
  *   - 鐵路：railway=subway/rail/light_rail 路線（捷運、台鐵，給全圖顯示）
  *   - POI：shop=convenience、amenity=school/university、
- *          railway=subway_entrance/station、public_transport
+ *          railway=subway_entrance/station、public_transport、
+ *          amenity=restaurant/pharmacy/bank（r15 新增；目前 shipped 資料
+ *          還沒有這三種 POI，需重抓 + build-chunks 才會進 chunk，
+ *          在那之前遊戲 runtime 以程序化 cell 選點，見 src/config/poi.js）
  *
  * 資料授權：© OpenStreetMap contributors，ODbL 1.0
  *   https://www.openstreetmap.org/copyright
@@ -124,6 +127,9 @@ export const queryFor = (b) => { const BBOX_STR = `${b.south},${b.west},${b.nort
   relation["place"="square"](${BBOX_STR});
   node["shop"="convenience"](${BBOX_STR});
   way["shop"="convenience"](${BBOX_STR});
+  node["amenity"~"^(restaurant|pharmacy|bank)$"](${BBOX_STR});
+  way["amenity"~"^(restaurant|pharmacy|bank)$"](${BBOX_STR});
+  relation["amenity"~"^(restaurant|pharmacy|bank)$"](${BBOX_STR});
   node["amenity"~"^(school|university)$"](${BBOX_STR});
   way["amenity"~"^(school|university)$"](${BBOX_STR});
   relation["amenity"~"^(school|university)$"](${BBOX_STR});
@@ -154,6 +160,9 @@ export function categorize(tags = {}, type = 'way') {
   }
   if (
     tags.shop === 'convenience' ||
+    tags.amenity === 'restaurant' ||
+    tags.amenity === 'pharmacy' ||
+    tags.amenity === 'bank' ||
     tags.amenity === 'school' ||
     tags.amenity === 'university' ||
     tags.railway === 'subway_entrance' ||
@@ -257,6 +266,9 @@ async function main() {
   const counts = { buildings: 0, roads: 0, water: 0, green: 0, pois: 0 };
   const poiBreakdown = {
     'shop=convenience': 0,
+    'amenity=restaurant': 0,
+    'amenity=pharmacy': 0,
+    'amenity=bank': 0,
     'amenity=school': 0,
     'amenity=university': 0,
     'railway=subway_entrance': 0,
@@ -269,6 +281,9 @@ async function main() {
     const tags = el.tags ?? {};
     for (const cat of categorize(tags, el.type)) counts[cat] += 1;
     if (tags.shop === 'convenience') poiBreakdown['shop=convenience'] += 1;
+    if (tags.amenity === 'restaurant') poiBreakdown['amenity=restaurant'] += 1;
+    if (tags.amenity === 'pharmacy') poiBreakdown['amenity=pharmacy'] += 1;
+    if (tags.amenity === 'bank') poiBreakdown['amenity=bank'] += 1;
     if (tags.amenity === 'school') poiBreakdown['amenity=school'] += 1;
     if (tags.amenity === 'university') poiBreakdown['amenity=university'] += 1;
     if (tags.railway === 'subway_entrance') poiBreakdown['railway=subway_entrance'] += 1;

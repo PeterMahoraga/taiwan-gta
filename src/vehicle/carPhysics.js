@@ -187,9 +187,15 @@ export class CarPhysics {
     throttle *= this.enginePower;
 
     // ---- steering: lock shrinks with speed, input smoothed ----
+    // r15: asymmetric smoothing -- turn in briskly, self-centre faster
+    // still when the key is released (or crossed to the other side), so
+    // the car goes where you point it and then straightens itself (SA)
     const lock = h.steeringLock * Math.PI / 180;
     const target = clamp(input.steer, -1, 1) * lock * (1 - Math.abs(vF) / (Math.abs(vF) + h.steerSpeedScale));
-    this.steerAngle += (target - this.steerAngle) * Math.min(1, dt / h.steerSmoothing);
+    const returning = Math.abs(target) < Math.abs(this.steerAngle)
+      || (target !== 0 && Math.sign(target) !== Math.sign(this.steerAngle));
+    const tau = returning ? (h.steerReturn ?? h.steerSmoothing) : h.steerSmoothing;
+    this.steerAngle += (target - this.steerAngle) * Math.min(1, dt / tau);
 
     // ---- engine rpm and automatic gearbox ----
     const ratio = this.gear > 0 ? h.gearRatios[this.gear - 1] : h.reverseRatio;
@@ -320,6 +326,13 @@ export class CarPhysics {
       const lift = dot(sub(comW, w.point), up);
       body.addForceAtPoint(mul(fG, Fx), add(w.point, mul(up, lift * h.antiDive * (brake > 0 ? 1 : 0))), true);
       body.addForceAtPoint(mul(sG, Fy), add(w.point, mul(up, lift * h.rollInfluence)), true);
+    }
+    // ---- yaw stability (r15): damp yaw rate at speed so a lane change
+    // settles instead of fishtailing; the handbrake is exempt (that is
+    // how you drift), and parking-speed agility is untouched
+    if (this.grounded && !input.handbrake && h.yawDamp) {
+      const k = h.yawDamp * clamp(Math.abs(vF) / 9, 0, 1);
+      if (k > 0) body.addTorque(mul(up, -dot(ang, up) * h.turnMass * k), true);
     }
     // ---- air drag at the centre of mass ----
     const sp = len(vel);

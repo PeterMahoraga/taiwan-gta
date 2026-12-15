@@ -2,7 +2,7 @@
 // src/config/economy.js) and weapon reserve ammo (src/weapons.js).
 // Missions are driven through the public update(dt, snapshot) API with a
 // seeded RNG and a fake scene; the snapshot must never be mutated.
-import { Economy, applyEconomyEvents } from '../src/economy.js';
+import { Economy, applyEconomyEvents, sprayShopMesh } from '../src/economy.js';
 import { ECONOMY, SPRAY_SHOPS, taxiFare, missionReward, sprayCost } from '../src/config/economy.js';
 import { PlayerWeapons } from '../src/weapons.js';
 import { buildCharacter } from '../src/character.js';
@@ -37,6 +37,17 @@ ok(sprayCost(3, 50) > sprayCost(0, 100) && sprayCost(0, 100) === ECONOMY.spray.b
   'spray cost = base + stars + repair share ($' + sprayCost(3, 50) + ' at 3 stars/50% car)');
 ok(SPRAY_SHOPS.length === 3 && SPRAY_SHOPS.every(s => isFinite(s.x) && isFinite(s.z)),
   'three spray shops projected: ' + SPRAY_SHOPS.map(s => s.city + '(' + Math.round(s.x) + ',' + Math.round(s.z) + ')').join(' '));
+// r15: readable exterior signs on every spray bay (were blank trim boards)
+for (const shop of SPRAY_SHOPS){
+  const mesh = sprayShopMesh(shop), signs = [];
+  mesh.traverse(o => { if (o.name === 'spray-sign') signs.push(o); });
+  const texts = signs.map(o => o.userData.sign || '');
+  ok(signs.length === 4 && texts.filter(t => t.includes('噴漆廠 PAINT & SPRAY')).length === 2 &&
+     texts.filter(t => t.includes('$' + ECONOMY.spray.baseCost) && t.includes('消星')).length === 2,
+    shop.city + '噴漆廠 signs: ' + texts.join(' / '));
+  ok(signs.every(o => o.material && o.material.emissiveIntensity >= 0.8),
+    shop.city + '噴漆廠 signs emissive (readable at night)');
+}
 
 // ---- taxi: auto-start, board, deliver, get paid, next passenger -------------
 {

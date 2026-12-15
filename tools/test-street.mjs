@@ -22,6 +22,21 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
   if (!ok) fail++;
 };
+// r15 noon wash-out guard: sidewalk colours are LINEAR vertex colours;
+// ~0.34-0.62 linear read near-white under the noon sun in screenshots.
+// Warm mid-grey pavement sits at ~0.17-0.21 linear albedo.
+{
+  const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  check('sidewalk top colour not noon-pale (linear lum < 0.24)',
+    lum(SF.sidewalk.topColor) < 0.24 && lum(SF.sidewalk.topColor) > 0.1,
+    'topColor lum ' + lum(SF.sidewalk.topColor).toFixed(3) + ' (was 0.332)');
+  check('island walk band not noon-pale (linear lum < 0.26)',
+    lum(ISLAND_LOOK.roadEdge.walkCol) < 0.26 && lum(ISLAND_LOOK.roadEdge.walkCol) > 0.12,
+    'walkCol lum ' + lum(ISLAND_LOOK.roadEdge.walkCol).toFixed(3) + ' (was 0.605)');
+  check('kerb colours darker than sidewalk tops',
+    lum(SF.sidewalk.kerbColor) < lum(SF.sidewalk.topColor) &&
+    lum(ISLAND_LOOK.roadEdge.kerbCol) < lum(ISLAND_LOOK.roadEdge.walkCol), '');
+}
 const proj = (lat, lon) => ({
   x: (lon - 121.53535) * 111320 * Math.cos(25.04216 * Math.PI / 180),
   z: -(lat - 25.04216) * 110574,

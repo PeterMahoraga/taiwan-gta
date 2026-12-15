@@ -52,7 +52,9 @@
     "test-street": "node tools/test-street.mjs",
     "test-economy": "node tools/test-economy.mjs",
     "test-airport": "node tools/test-airport.mjs",
-    "test-poi": "node tools/test-poi.mjs"
+    "test-poi": "node tools/test-poi.mjs",
+    "test-life": "node tools/test-life.mjs",
+    "test-scooter": "node tools/test-scooter.mjs"
   },
   "type": "module",
   "version": "0.1.0",

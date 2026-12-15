@@ -7,7 +7,12 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // aim shoot hit fall climb aimwalk punch. One-shots (land/shoot/hit/enterVehicle/punch) play for a
 // fixed duration then blend back to the locomotion state.
 export const ANIM_STATES=['idle','walk','run','sprint','jump','land','swim',
-  'enterVehicle','ride','aim','shoot','hit','fall','climb','aimwalk','punch'];
+  'enterVehicle','ride','aim','shoot','hit','fall','climb','aimwalk','punch',
+  // street-life stationary poses (src/life.js / src/ambient.js behaviour):
+  // phone = head down scrolling, chat = face-to-face gesturing, wait = arms
+  // crossed looking for the bus, vendor = working a stall counter,
+  // browse = customer leaning in at a stall
+  'phone','chat','wait','vendor','browse'];
 const mat=(c,r=0.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
 // shared vertex-colour materials, one per roughness bucket (see mergeRigid)
 const BUCKET_MATS={};
@@ -119,6 +124,18 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
   };
   // the figure faces +z, so its own right side is -x
   const armL=mkArm(1),armR=mkArm(-1),legL=mkLeg(1),legR=mkLeg(-1);
+  // phone in the right hand, shown only in the phone pose (no draw call
+  // otherwise); screen emissive so it reads at night
+  const phone=new THREE.Group();
+  const phoneBody=new THREE.Mesh(new THREE.BoxGeometry(0.085,0.17,0.018),
+    mat(0x14181c,0.4));
+  const phoneScreen=new THREE.Mesh(new THREE.PlaneGeometry(0.07,0.15),
+    new THREE.MeshStandardMaterial({color:0xbfd9e8,emissive:0x9fc4de,
+      emissiveIntensity:0.85,roughness:0.3}));
+  phoneScreen.position.z=0.011;
+  phone.add(phoneBody,phoneScreen);
+  phone.position.set(0,-0.4,0.05); phone.rotation.x=-0.5;
+  phone.visible=false;
   root.scale.setScalar(height);
   // Merge the meshes that move as one rigid piece (chest+backpack,
   // head+hair+hat+glasses, forearm+hand, shin+shoe) into vertex-coloured
@@ -131,17 +148,18 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
   mergeRigid(neck,[]);
   mergeRigid(armL.el,[]); mergeRigid(armR.el,[]);
   mergeRigid(legL.knee,[]); mergeRigid(legR.knee,[]);
-  let phase=0, state='idle', prevState='idle', blendT=1;
+  armR.el.add(phone);   // after the merges, so it stays its own toggleable mesh
+  let phase=Math.random()*20, state='idle', prevState='idle', blendT=1;
   let oneShot=null, oneShotT=0;
   let climbPhase='reach', climbP=0;   // climb progress from src/climb.js
   const cur={};
   const KEYS=['hipLx','hipRx','kneeL','kneeR','shLx','shRx','shLz','shRz',
-    'elL','elR','torsoX','torsoY','hipsY','hipsX','neckX'];
+    'elL','elR','torsoX','torsoY','hipsY','hipsX','neckX','neckY'];
   for(const k of KEYS) cur[k]=0;
   cur.hipsY=0.96;
   function poseFor(name){
     const p={hipLx:0,hipRx:0,kneeL:0.04,kneeR:0.04,shLx:0,shRx:0,shLz:0.08,
-      shRz:-0.08,elL:-0.25,elR:-0.25,torsoX:0,torsoY:0,hipsY:0.96,hipsX:0,neckX:0};
+      shRz:-0.08,elL:-0.25,elR:-0.25,torsoX:0,torsoY:0,hipsY:0.96,hipsX:0,neckX:0,neckY:0};
     const s=Math.sin(phase), c=Math.cos(phase);
     switch(name){
       case 'idle':
@@ -230,6 +248,63 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
           p.hipsY=0.91+0.05*e;
         }
         break; }
+      case 'phone': {
+        // stopped, head down at the phone in both hands, thumb scrolling,
+        // weight shifting foot to foot
+        const scroll=Math.sin(phase*2.6);
+        p.neckX=0.52+Math.sin(phase*0.8)*0.05; p.torsoX=0.14;
+        p.shLx=-0.62; p.shRx=-0.66; p.shLz=0.34; p.shRz=-0.34;
+        p.elL=-1.55; p.elR=-1.6+scroll*0.08;
+        p.hipLx=0.1; p.hipRx=-0.12; p.kneeL=0.14; p.kneeR=0.06;
+        p.hipsY=0.945+Math.sin(phase*0.55)*0.006; p.torsoY=Math.sin(phase*0.55)*0.05;
+        break; }
+      case 'chat': {
+        // face-to-face conversation: alternating hand gestures, nods, the
+        // odd laugh lean-back; phase seed desyncs the two speakers
+        const g=Math.sin(phase*1.9), g2=Math.sin(phase*1.9+2.4);
+        p.shRx=-0.55+g*0.38; p.elR=-0.85-Math.max(0,g)*0.55;
+        p.shLx=-0.35+g2*0.3; p.elL=-0.7-Math.max(0,g2)*0.45;
+        p.shLz=0.22; p.shRz=-0.22;
+        p.neckX=0.08+Math.sin(phase*3.1)*0.07; p.neckY=Math.sin(phase*0.9)*0.14;
+        p.torsoX=0.05+Math.max(0,Math.sin(phase*0.47))*0.04;
+        p.torsoY=Math.sin(phase*0.95)*0.1;
+        p.hipLx=0.08; p.hipRx=-0.08; p.kneeL=0.1; p.kneeR=0.08;
+        p.hipsY=0.95+Math.abs(Math.sin(phase*1.9))*0.008;
+        break; }
+      case 'wait': {
+        // waiting for the bus: arms crossed, head turning to look up the
+        // road, occasional glance down (at a watch / phone in pocket)
+        const look=Math.sin(phase*0.42);
+        p.shLx=-0.5; p.shRx=-0.55; p.shLz=0.5; p.shRz=-0.5;
+        p.elL=-2.05; p.elR=-2.1;
+        p.neckY=look*0.75; p.neckX=Math.max(0,Math.sin(phase*0.21+1.2))*0.4-0.05;
+        p.torsoY=look*0.16; p.torsoX=0.03;
+        p.hipLx=0.06; p.hipRx=-0.1; p.kneeL=0.08; p.kneeR=0.12;
+        p.hipsY=0.95+Math.sin(phase*0.8)*0.005;
+        break; }
+      case 'vendor': {
+        // behind a stall counter: both arms working in front (scooping,
+        // bagging, handing over), leaning over the counter, head up to
+        // call to customers between motions
+        const work=Math.sin(phase*2.2), work2=Math.cos(phase*2.2);
+        p.torsoX=0.24+work2*0.05;
+        p.shLx=-0.95+work*0.3; p.elL=-0.55-Math.max(0,work)*0.5;
+        p.shRx=-0.95-work*0.3; p.elR=-0.55-Math.max(0,-work)*0.5;
+        p.shLz=0.3; p.shRz=-0.3;
+        p.neckX=-0.12+Math.sin(phase*0.6)*0.1; p.neckY=Math.sin(phase*0.53)*0.3;
+        p.hipLx=0.05; p.hipRx=-0.05; p.kneeL=0.09; p.kneeR=0.09;
+        p.hipsY=0.945;
+        break; }
+      case 'browse': {
+        // customer at a stall: leaning in, one hand pointing / picking,
+        // head scanning the goods
+        const pick=Math.sin(phase*1.3);
+        p.torsoX=0.3; p.neckX=0.3+pick*0.08; p.neckY=Math.sin(phase*0.7)*0.35;
+        p.shRx=-1.05+pick*0.18; p.elR=-0.35-Math.max(0,pick)*0.4; p.shRz=-0.15;
+        p.shLx=-0.25; p.elL=-0.9; p.shLz=0.25;
+        p.hipLx=0.12; p.hipRx=-0.14; p.kneeL=0.16; p.kneeR=0.07;
+        p.hipsY=0.94;
+        break; }
       case 'fall':
         p.hipsX=-Math.PI/2+0.12; p.hipsY=0.28;
         p.shLz=1.25; p.shRz=-0.9; p.shLx=0.4; p.shRx=-0.3;
@@ -279,7 +354,8 @@ export function buildCharacter({skin=0xc98d64,shirt=0x2e5f8a,pants=0x333a44,
     armL.el.rotation.x=cur.elL; armR.el.rotation.x=cur.elR;
     torso.rotation.x=cur.torsoX; torso.rotation.y=cur.torsoY;
     hips.position.y=cur.hipsY; hips.rotation.x=cur.hipsX;
-    neck.rotation.x=cur.neckX;
+    neck.rotation.x=cur.neckX; neck.rotation.y=cur.neckY;
+    phone.visible=(oneShot||state)==='phone';
   }
   let tris=0; root.traverse(o=>{ if(o.geometry){ const g=o.geometry;
     tris+=(g.index?g.index.count:g.attributes.position.count)/3; }});

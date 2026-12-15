@@ -100,5 +100,58 @@ function turn(hand) {
   for (let i = 0; i < 180; i++) { car.phys.step(DT, IDLE); world.step(); }
   check(upY(car) > 0.98 && car.phys.wheels.every(w => w.contact), `drop from 2 m: lands upright on 4 wheels (y ${car.body.translation().y.toFixed(2)})`);
 }
+// 7. r15 steering feel (Peter: 車輛有點難控制方向): city agility, fast
+// self-centring, high-speed stability
+{
+  // 40 km/h city corner: 90 degrees promptly, no spin
+  const { car, step } = setup();
+  while (kmh(car) < 40) step({ ...IDLE, throttle: 1 });
+  let head = 0, t = null;
+  for (let i = 0; i < 600 && t === null; i++){
+    step({ throttle: 0.25, brake: 0, steer: 1, handbrake: false });
+    head += yawRate(car) * DT; if (head > Math.PI / 2) t = (i + 1) * DT;
+  }
+  check(t !== null && t < 3, `40 km/h full lock: 90° corner in ${t?.toFixed(2)} s`);
+}
+{
+  // release the key at 60 km/h: wheel centres fast, car straightens
+  const { car, step } = setup();
+  while (kmh(car) < 60) step({ ...IDLE, throttle: 1 });
+  for (let i = 0; i < 90; i++) step({ throttle: 0.3, brake: 0, steer: 1, handbrake: false });
+  const held = car.phys.steerAngle * 180 / Math.PI;
+  let tRet = null;
+  for (let i = 0; i < 180; i++){
+    step({ throttle: 0.3, brake: 0, steer: 0, handbrake: false });
+    if (tRet === null && Math.abs(car.phys.steerAngle) < 0.02) tRet = (i + 1) * DT;
+  }
+  check(held > 8 && held < 19 && tRet !== null && tRet < 0.3,
+    `60 km/h held steer ${held.toFixed(1)}° (was 20°), centres in ${tRet?.toFixed(2)} s on release (was 0.42 s)`);
+}
+{
+  // 100 km/h lane change: A 0.6 s, D 0.6 s, release -- settles, no fishtail
+  const { car, step } = setup();
+  while (kmh(car) < 100) step({ ...IDLE, throttle: 1 });
+  let head = 0, peak = 0;
+  for (let i = 0; i < 300; i++){
+    step({ throttle: 0.4, brake: 0, steer: i < 36 ? 1 : i < 72 ? -1 : 0, handbrake: false });
+    head += yawRate(car) * DT; peak = Math.max(peak, Math.abs(yawRate(car)));
+  }
+  check(Math.abs(head * 180 / Math.PI) < 24 && Math.abs(yawRate(car)) < 0.08,
+    `100 km/h lane change: heading error ${(head * 180 / Math.PI).toFixed(1)}° after 5 s (was -34°), peak yaw ${peak.toFixed(2)} rad/s, settled`);
+}
+{
+  // parking pace: full lock circle stays tight
+  const { car, step } = setup();
+  while (kmh(car) < 15) step({ ...IDLE, throttle: 1 });
+  const pts = [];
+  for (let i = 0; i < 360; i++){
+    step({ throttle: 0.22, brake: 0, steer: 1, handbrake: false });
+    const p = car.body.translation(); pts.push([p.x, p.z]);
+  }
+  const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const cz = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const r = pts.reduce((s, p) => s + Math.hypot(p[0] - cx, p[1] - cz), 0) / pts.length;
+  check(r < 7.5, `low-speed full-lock circle radius ~${r.toFixed(1)} m at ${(kmh(car)).toFixed(0)} km/h`);
+}
 console.log(fail ? `${fail} FAILED` : 'all PASS');
 process.exit(fail ? 1 : 0);

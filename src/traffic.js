@@ -198,8 +198,10 @@ function trafficBus(i){
   box('glass',W-0.2,1.45,0.06,0,1.85,L/2+0.01);             // windscreen
   box('glass',W-0.4,0.8,0.06,0,2.1,-L/2-0.01);              // rear window
   box('sign',W-0.6,0.26,0.07,0,2.78,L/2+0.02);              // destination LED
-  box('dark',0.05,2.1,1.1,W/2+0.01,1.4,L/2-1.6);            // front door (right side)
-  box('dark',0.05,2.1,1.1,W/2+0.01,1.4,0.2);                // middle door
+  // doors on the bus's own right: it faces +z, so right is -x (the kerb
+  // side in right-hand traffic; r15 the service bus opens this door)
+  box('dark',0.05,2.1,1.1,-W/2-0.01,1.4,L/2-1.6);           // front door
+  box('dark',0.05,2.1,1.1,-W/2-0.01,1.4,0.2);               // middle door
   box('dark',W+0.03,0.35,0.2,0,0.42,L/2);                   // bumpers
   box('dark',W+0.03,0.35,0.2,0,0.42,-L/2);
   box('base',W*0.7,0.3,2.2,0,H+0.12,-1.5);                  // roof air conditioner

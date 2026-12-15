@@ -114,11 +114,13 @@ function THREEV(a){ const { Z } = a.axes(); return Z; }
   const j = new Aircraft('jet', 400, 60, 0, 0); j.engine = true; j.throttle = 0.6; j.v.set(0, 0, 100);
   run(j, 10, { pitch: 1 });
   check(j.crashed, `jet: diving into the ground wrecks it (${j.crashReason})`);
+  // r15 forgiving: a gentle gear-up arrival scrapes on the belly and
+  // stops; it does not explode (steep/banked/fast still wrecks, above)
   const b = new Aircraft('jet', 600, 30, 0, 0); b.engine = true; b.throttle = 0.25; b.v.set(0, -2, 80); b.gearDown = false; b.gear = 0;
-  run(b, 40, a => ({ pitch: clamp((a.v.y + 1.5) * 0.25, -1, 1) }));
-  check(b.crashed, `jet: landing with the gear up wrecks it (${b.crashReason})`);
-  for (let i = 0; i < 12 / DT; i++) b.step(DT, {}, env);
-  check(b.p.y > 0.6 && b.p.y < 2.5 && b.speed < 1.5, `jet: the gear-up wreck slides to a stop on the ground, not through it (${b.p.y.toFixed(2)} m, ${b.speed.toFixed(2)} m/s)`);
+  let scraped = false;
+  run(b, 60, a => { scraped ||= a.scraping; return scraped ? { pitch: 0, thr: -1 } : { pitch: clamp((a.v.y + 1.5) * 0.25, -1, 1), thr: 0 }; });
+  check(!b.crashed && scraped, `jet: gentle gear-up landing scrapes on the belly, no explosion (crashed: ${b.crashed})`);
+  check(b.p.y > 0.6 && b.p.y < 2.5 && b.speed < 1.5 && b.parked, `jet: belly landing slides to a stop and the pilot may get out (${b.p.y.toFixed(2)} m, ${b.speed.toFixed(2)} m/s)`);
   const t = new Aircraft('jet', 0, 30, 400, 0); t.engine = true; t.throttle = 0.6; t.v.set(0, 0, 90);
   run(t, 10, a => ({ pitch: clamp((a.v.y) * 0.2, -1, 1) }));
   check(t.crashed, `jet: flying into the tower wrecks it (${t.crashReason})`);
@@ -145,9 +147,9 @@ function THREEV(a){ const { Z } = a.axes(); return Z; }
   run(L, DT, { gear: true }); run(L, 10, a => ({ pitch: clamp(a.v.y * 0.1, -1, 1), thr: 0.7 }));
   check(L.gear < 0.05, 'liner: G raises the gear');
   const hd0 = L.heading;
-  run(L, 12, a => ({ roll: deg(Math.asin(clamp(a.axes().X.y, -1, 1))) < 25 ? 1 : 0, thr: 0.7, pitch: clamp(a.v.y * 0.1, -1, 1) - 0.3 }));
+  run(L, 12, a => ({ roll: 1, thr: 0.7, pitch: clamp(a.v.y * 0.1, -1, 1) - 0.3 })); // novice: just hold D
   let dh = deg(L.heading - hd0); dh = ((dh + 540) % 360) - 180;
-  check(!L.crashed && dh < -15, `liner: D banks and it turns right (${dh.toFixed(0)} deg in 12 s)`);
+  check(!L.crashed && dh < -14, `liner: holding D banks (capped) and it turns right (${dh.toFixed(0)} deg in 12 s, bank ${deg(Math.asin(clamp(L.axes().X.y, -1, 1))).toFixed(0)} deg)`);
 }
 {
   const L = new Aircraft('liner', 0, 45, -3200, 0); L.engine = true; L.throttle = 0.35; L.v.set(0, -3.5, 78); L.gearDown = true; L.gear = 1;
@@ -159,6 +161,56 @@ function THREEV(a){ const { Z } = a.axes(); return Z; }
   });
   check(!L.crashed && touch !== null, `liner: lands on its wheels (touch-down at ${vsTouch.toFixed(2)} m/s vertical; ${L.crashReason})`);
   check(L.speed < 1 && touch !== null && L.p.z - touch < 2400, `liner: brakes to a stop (${(L.p.z - (touch ?? 0)).toFixed(0)} m after touch-down)`);
+}
+// ---- r15 novice handling (Peter: 飛機很難開) --------------------------------
+// Hands-off level flight, release-to-level, and a full novice circuit for
+// jet + liner using only key-style inputs judged from the instruments.
+{
+  const j = new Aircraft('jet', -800, 500, 0, 0); j.engine = true; j.throttle = 0.55;
+  j.gear = 0; j.gearDown = false; j.v.set(0, 0, 110);
+  run(j, 20, { thr: 0 });   // no pitch/roll keys at all
+  check(!j.crashed && Math.abs(j.p.y - 500) < 45,
+    `jet hands-off 20 s: auto-trim holds altitude (${j.p.y.toFixed(0)} m, vy ${j.v.y.toFixed(1)})`);
+  // bank with D, then let go: it levels itself
+  run(j, 2.5, { roll: 1, thr: 0 });
+  const banked = deg(Math.asin(clamp(j.axes().X.y, -1, 1)));
+  run(j, 5, { thr: 0 });
+  const levelled = deg(Math.asin(clamp(j.axes().X.y, -1, 1)));
+  check(banked > 25 && Math.abs(levelled) < 9 && !j.crashed,
+    `jet hold D banks ${banked.toFixed(0)}°, releasing A/D levels to ${levelled.toFixed(0)}° by itself`);
+}
+for (const [kind, y0, vRot, label] of [['jet', 1.95, JET.vRotate, 'jet'], ['liner', 3.05, LINER.vRotate, 'liner']]){
+  const a = new Aircraft(kind, kind === 'jet' ? 900 : -900, y0, -2600, 0); a.engine = true;
+  let lift = null;
+  // novice takeoff: hold Space, pull S past rotate speed, then hands off
+  run(a, 45, x => {
+    if (!lift && x.contacts === 0 && x.p.y > y0 + 4) lift = x.p.z + 2600;
+    if (x.contacts) return { thr: 1, pitch: x.speed > vRot ? -0.7 : 0 };
+    return { thr: x.p.y < 260 ? 1 : 0, pitch: x.p.y < 200 ? -0.45 : 0 };
+  });
+  check(!a.crashed && lift !== null && a.p.y > 180,
+    `${label} novice takeoff: lifts off in ${lift?.toFixed(0)} m, climbs to ${a.p.y.toFixed(0)} m`);
+  const hd0 = a.heading;
+  run(a, kind === 'jet' ? 7 : 14, { roll: 1, thr: 0.2, pitch: -0.25 });  // hold D
+  let dh = deg(a.heading - hd0); dh = ((dh + 540) % 360) - 180;
+  run(a, 6, { thr: 0 });                                                 // let go
+  const bankAfter = deg(Math.asin(clamp(a.axes().X.y, -1, 1)));
+  check(!a.crashed && dh < -25 && Math.abs(bankAfter) < 12,
+    `${label} novice turn: hold D -> ${dh.toFixed(0)}°, release -> bank ${bankAfter.toFixed(0)}°`);
+  // novice landing from a fresh approach, deliberately firm touchdown
+  const b = new Aircraft(kind, kind === 'jet' ? 1200 : -1200, 55, -3200, 0);
+  b.engine = true; b.throttle = 0.3; b.v.set(0, -4, kind === 'jet' ? 72 : 70);
+  b.gearDown = true; b.gear = 1;
+  let touchVs = null;
+  run(b, 110, x => {
+    if (touchVs === null && x.contacts > 0) touchVs = x.v.y;
+    const sink = x.agl > 14 ? -4.2 : -2.2;    // firmer than a careful flare
+    return { pitch: x.contacts ? 0 : clamp((x.v.y - sink) * 0.22, -1, 1),
+      thr: x.contacts ? -1 : (x.speed < (kind === 'jet' ? 66 : 64) ? 1 : -1),
+      roll: clamp(-x.axes().X.y * 3, -1, 1), brake: x.contacts > 0 };
+  });
+  check(!b.crashed && touchVs !== null && b.speed < 1.5,
+    `${label} novice landing: firm touchdown ${touchVs?.toFixed(1)} m/s, stops, no wreck`);
 }
 console.log(fail ? `${fail} FAILED` : 'ALL PASS');
 process.exit(fail ? 1 : 0);

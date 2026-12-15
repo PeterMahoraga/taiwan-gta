@@ -26,10 +26,13 @@ export const AMBIENT = {
   npcDeadTime: 25,      // dead pedestrian stays at least this long
   // pool vehicle mix (types from src/traffic.js MIX; scooters ~27%, a little
   // under the Taipei share, because each scooter visual costs more meshes)
-  carTypes: ['scooter', 'sedan', 'taxi', 'scooter2', 'suv', 'hatch', 'scooter',
+  // 'bus' sits early in the pool: it is the scheduled service bus (r15,
+  // src/life.js stops + ambient bus service), so even the low-quality
+  // 16-car target includes it
+  carTypes: ['scooter', 'sedan', 'taxi', 'scooter2', 'suv', 'bus', 'scooter',
     'van', 'sedan', 'delivery', 'scooter', 'taxi', 'lux', 'pickup', 'scooter2',
     'sedan', 'truck', 'suv', 'scooter', 'flatbed', 'sport', 'taxi', 'garbage',
-    'scooter', 'police', 'bus', 'sedan', 'scooter2', 'hatch', 'taxi',
+    'scooter', 'police', 'hatch', 'sedan', 'scooter2', 'hatch', 'taxi',
     'suv', 'scooter'],
   parkedTypes: ['scooter', 'sedan', 'scooter', 'hatch', 'suv',
     'sedan', 'van', 'taxi', 'scooter', 'pickup', 'scooter2', 'sedan'],

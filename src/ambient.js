@@ -5,6 +5,7 @@ import { buildCharacter, NPC_STYLES } from './character.js';
 import { HIGHWAY_TYPES } from './chunkbin.js';
 import { ISLAND_LOOK } from './config/island.js';
 import { AMBIENT } from './config/ambient.js';
+import { LIFE } from './config/life.js';
 
 // Ambient population for the whole island: traffic, pedestrians and kerbside
 // parking that follow the player, built only from the island tiles already
@@ -23,7 +24,12 @@ import { AMBIENT } from './config/ambient.js';
 // signal poles with the same phase timing as the Taipei traffic; minor
 // junctions use priority/yield slowdowns. Pedestrians walk the road edge
 // (about 1.25 m outside the carriageway, the island's stand-in for a
-// pavement), occasionally cross, and flee a fast player vehicle.
+// pavement), occasionally cross, and flee a fast player vehicle. r15 street
+// life: pedestrians also stop to scroll a phone, chat face-to-face in
+// pairs, wait at bus stops, and work/browse night-market stalls (anchors
+// supplied by src/life.js); the pooled 'bus' car is a scheduled service
+// bus that brakes into generated stops, opens its door, exchanges
+// passengers and can carry the player.
 //
 // Interface (mirrors Traffic / main.js NPCs so combat and the vehicle
 // candidate logic can read these the same way):
@@ -130,7 +136,18 @@ export class AmbientPopulation {
     this.lastFocus = null; this.fill = true; this.fillT = 0; this.visT = 0;
     this.visualCache = new Map(); this.parkedCache = new Map();
     this.stats = { cars: 0, npcs: 0, parked: 0, segments: 0, active: 0,
-      junctions: 0, signals: 0, urban: 0, targetCars: 0, targetNpcs: 0, targetParked: 0 };
+      junctions: 0, signals: 0, urban: 0, targetCars: 0, targetNpcs: 0, targetParked: 0,
+      behavior: { walk: 0, phone: 0, chat: 0, wait: 0, vendor: 0, browse: 0 },
+      bus: { state: 'none', door: 0, boarded: 0, alighted: 0, stop: null } };
+    // street life (src/life.js feeds these; empty = plain walking city)
+    this.busStops = [];                 // [{id,edge,dir,s,x,z,y,yaw,name,off}]
+    this.lifeAnchors = { wait: [], vendor: [], browse: [] };
+    this.lifeAnchorIds = null;          // Set of live anchor ids, or null
+    this.claimedAnchors = new Set();
+    this.crowdBoost = 1;                // night-market crowd multiplier
+    this.busTargetStop = null;          // stop the player is waiting at
+    this.playerRidingBus = false;
+    this._busRouteCache = new Map();
     // pooled entities: visuals are built once and reused; a slot beyond the
     // current target / quality cap is gone (hidden, skipped by combat)
     this.cars = AMBIENT.carTypes.map((type, i) => {
@@ -144,7 +161,19 @@ export class AmbientPopulation {
       if (scene && scene.add) scene.add(car.v.group);
       return car;
     });
-    this.npcs = Array.from({ length: AMBIENT.quality.high.npcs }, (_, i) => {
+    // the scheduled service bus: one pooled slot, always a bus, stops at
+    // generated bus stops (see updateBusService)
+    const svc = this.cars.find(c => c.type === 'bus');
+    if (svc) {
+      svc.service = true;
+      svc.bus = { state: 'drive', stop: null, nextStop: null, dwellT: 0,
+        door: 0, exchanged: false, lastStopId: null, cool: 0,
+        boarded: 0, alighted: 0 };
+    }
+    // pool is larger than the high target so a night-market crowd boost
+    // (and bus alighting passengers) has bodies without raising the
+    // everyday target; hidden slots cost no draw calls
+    this.npcs = Array.from({ length: Math.max(AMBIENT.quality.high.npcs, 32) }, (_, i) => {
       const c = buildCharacter(NPC_STYLES[i % NPC_STYLES.length]);
       // merge the rigid headgear and hands by material (~18 -> ~14 meshes);
       // the animated groups themselves are untouched
@@ -166,7 +195,12 @@ export class AmbientPopulation {
       const n = { id: i, c, edge: null, dir: 1, s: 0, off: 0, cross: null,
         speed: 1.05 + (i % 4) * 0.18, flee: 0, hp: 100, dead: false, deadT: 0,
         gone: true, x: 0, z: 0, y: -1000, hx: 1, hz: 0, checkT: this.random(), retryT: 0,
-        crossT: 35 + this.random() * 55 };
+        crossT: 35 + this.random() * 55,
+        // behaviour state machine: walk | phone | chat | wait | vendor |
+        // browse | board | alight (board/alight are bus-exchange transients)
+        mode: 'walk', modeT: 0, modeDur: 0, anchor: null, partner: null,
+        chatSeek: false, walkT: 10 + this.random() * 30, moveTarget: null,
+        boardDelay: 0, anchorGoneT: 0 };
       c.group.visible = false;
       c.group.position.y = -1000;
       c.group.userData.owner = { kind: 'npc', ref: n };
@@ -336,6 +370,7 @@ export class AmbientPopulation {
     }
     this.edges = edges;
     this.edgeCache = newCache;
+    this._busRouteCache.clear();
     this._edgeSet = new Set(edges);
     // spatial index of edge ends (junction connections) + edge samples (remap)
     this.endGrid = new Map(); this.edgeGrid = new Map();
@@ -603,6 +638,7 @@ export class AmbientPopulation {
     };
     for (const car of this.cars) {
       if (car.gone) continue;
+      if (car.service && car.bus && car.bus.state === 'dwell') continue;
       if (car.next && car.next !== 'none' && !this._edgeSet.has(car.next.e)) car.next = null;
       if (car.edge && this._edgeSet.has(car.edge)) continue;
       const m = find(car.x, car.z, car.hx, car.hz, null);
@@ -612,6 +648,7 @@ export class AmbientPopulation {
     }
     for (const n of this.npcs) {
       if (n.gone) continue;
+      if (n.mode !== 'walk' && n.anchor) continue;   // anchored life pose
       if (n.edge && this._edgeSet.has(n.edge)) continue;
       const m = find(n.x, n.z, n.hx, n.hz, null);
       if (m && AMBIENT.npcWeight[m.e.hw] > 0) {
@@ -630,6 +667,8 @@ export class AmbientPopulation {
     let npcTarget = Math.round(caps.npcs * (0.18 + 0.82 * npcUrban));
     if (this.buildingsNear === 0 && this.streetLen < 800) npcTarget = Math.min(npcTarget, 4);
     if (this.pathLen > 200) npcTarget = Math.max(npcTarget, Math.min(4, caps.npcs));
+    if (this.crowdBoost > 1)
+      npcTarget = Math.min(this.npcs.length, Math.round(npcTarget * this.crowdBoost));
     this.targets = {
       cars: this.carEdges.length ? Math.max(6, Math.round(caps.cars * (0.32 + 0.68 * this.urban))) : 0,
       npcs: this.npcEdges.length ? npcTarget : 0,
@@ -677,6 +716,7 @@ export class AmbientPopulation {
     car.v.group.visible = false; car.v.group.position.y = -1000;
   }
   hideNpc(n) {
+    this.clearBehavior(n);
     n.gone = true; n.edge = null; n.y = -1000;
     n.c.group.visible = false; n.c.group.position.y = -1000;
   }
@@ -849,8 +889,9 @@ export class AmbientPopulation {
     return { near, active };
   }
   spawnCar(car, focus, heading, spawnOpts = {}) {
-    // occasional type refresh on recycle, through the visual pool
-    if (this.random() < 0.2) {
+    // occasional type refresh on recycle, through the visual pool (the
+    // service bus always stays a bus)
+    if (!car.service && this.random() < 0.2) {
       const type = this.randomKind();
       if (type !== car.type) {
         this.retireVisual(car.v, car.type);
@@ -870,9 +911,14 @@ export class AmbientPopulation {
       (near > AMBIENT.nearCar || active < 4));
     const base = {
       heading, margin: 16,
-      ok: e => this.carEdgeOk(e, car.type),
+      // the service bus runs major roads only, so generated stops (also
+      // major-road) are on its route
+      ok: car.service
+        ? e => this.carEdgeOk(e, 'bus') && e.rank >= 2 && e.w >= 7 && !e.bridge && !e.link
+        : e => this.carEdgeOk(e, car.type),
       // player up on a viaduct: traffic belongs on the deck, not under it
-      weightFn: onDeck ? e => e.bridge ? 4 : 0.35 : null,
+      weightFn: onDeck ? e => e.bridge ? 4 : 0.35
+        : car.service ? e => 0.4 + e.rank * 0.55 : null,
       pointOk: (pt, e) => {
         const o = this.laneOffset(e, car.type, 0);
         const sides = e.oneway ? [1] : [1, -1];
@@ -913,6 +959,10 @@ export class AmbientPopulation {
     car.speed = car.cruise * 0.8;
     car.hp = 100; car.panic = 0; car.dead = false; car.deadT = 0; car.pop = null;
     car.gone = false; car.next = null; car.yieldT = 0; car.stuckT = 0;
+    if (car.service && car.bus) {
+      car.bus.state = 'drive'; car.bus.stop = null; car.bus.nextStop = null;
+      car.bus.door = 0; car.bus.dwellT = 0;
+    }
     car.v.group.visible = true;
     car.v.group.rotation.set(0, 0, 0);
     this.placeCar(car, 0, true);
@@ -968,7 +1018,9 @@ export class AmbientPopulation {
     n.hp = 100; n.dead = false; n.deadT = 0; n.flee = 0; n.gone = false;
     n.c.group.visible = true;
     this.placeNpc(n);
-    n.c.animate(0.016, n.speed, true);
+    this.assignBehavior(n, focus);
+    n.c.animate(0.016, n.mode === 'walk' ? n.speed : 0, true, false,
+      n.mode === 'walk' ? {} : { state: n.mode });
     return true;
   }
   spawnParked(p, focus, heading, spawnOpts = {}) {
@@ -1048,6 +1100,15 @@ export class AmbientPopulation {
     if (!car.dead) g.rotation.z = 0;
   }
   placeNpc(n) {
+    if (n.anchor && n.mode !== 'walk' && n.mode !== 'board' && n.mode !== 'alight') {
+      const a = n.anchor;
+      n.x = a.x; n.z = a.z;
+      n.y = a.y !== undefined ? a.y : this.groundY(a.x, a.z);
+      n.hx = Math.sin(a.yaw); n.hz = Math.cos(a.yaw);
+      n.c.group.position.set(n.x, n.y + 0.02, n.z);
+      n.c.group.rotation.y = a.yaw;
+      return;
+    }
     const e = n.edge, p = this.pointAt(e, n.s);
     n.x = p.x - p.dz * n.off;
     n.z = p.z + p.dx * n.off;
@@ -1198,6 +1259,16 @@ export class AmbientPopulation {
     this.stats.npcs = count(this.npcs);
     this.stats.parked = count(this.parked);
     this.stats.active = this.stats.cars + this.stats.npcs + this.stats.parked;
+    this.stats.behavior = this.behaviorCounts();
+    const svc = this.busCar();
+    this.stats.bus = svc && !svc.gone && svc.bus
+      ? { state: svc.bus.state, door: Math.round(svc.bus.door * 100) / 100,
+          boarded: svc.bus.boarded, alighted: svc.bus.alighted,
+          stop: svc.bus.stop ? svc.bus.stop.name : null,
+          nextStop: svc.bus.nextStop ? svc.bus.nextStop.name : null,
+          x: Math.round(svc.x), z: Math.round(svc.z),
+          speed: Math.round(svc.speed * 10) / 10 }
+      : { state: 'none', door: 0, boarded: 0, alighted: 0, stop: null };
   }
 
   // Visibility guarantee: in a built-up area the player must always have a
@@ -1226,6 +1297,7 @@ export class AmbientPopulation {
       let far = null, fd = radius + 25;
       for (const e of list) {
         if (e.gone || e.dead) continue;
+        if (e.service && e.bus && (e.bus.state === 'dwell' || this.playerRidingBus)) continue;
         const d = Math.hypot(e.x - focus.x, e.z - focus.z) + (prefer && prefer(e) ? 40 : 0);
         if (d > fd) { fd = d; far = e; }
       }
@@ -1240,7 +1312,8 @@ export class AmbientPopulation {
     if (!cooled('cars')) fix('cars', this.cars, this.carEdges, this.targets.cars,
       AMBIENT.nearCar, (c, f, h, o) => this.spawnCar(c, f, h, o));
     if (!cooled('npcs')) fix('npcs', this.npcs, this.npcEdges, this.targets.npcs,
-      AMBIENT.nearNpc, (n, f, h, o) => this.spawnNpc(n, f, h, o));
+      AMBIENT.nearNpc, (n, f, h, o) => this.spawnNpc(n, f, h, o),
+      n => n.mode === 'walk');   // relocate walkers, not anchored life
     if (!cooled('parked')) fix('parked', this.parked, this.parkEdges, this.targets.parked,
       AMBIENT.nearParked, (p, f, h, o) => this.spawnParked(p, f, h, o),
       p => p.kind === 'scooter');
@@ -1268,9 +1341,16 @@ export class AmbientPopulation {
         continue;
       }
       if (car.panic > 0) car.panic -= dt;
+      // scheduled service: dwell at stops, brake into the next one
+      let busCap = null;
+      if (car.service && car.bus && car.edge) {
+        busCap = this.updateBusService(car, dt, focus);
+        if (busCap === 'dwell') continue;
+      }
       const e = car.edge;
       car.cruise = this.cruiseFor(e, car);
       let target = car.cruise * (car.panic > 0 ? 1.9 : 1);
+      if (busCap !== null && car.panic <= 0) target = Math.min(target, busCap);
       const ahead = car.dir > 0 ? e.len - car.s : car.s;
       const endDeg = car.dir > 0 ? e.degB : e.degA;
       const endSignal = car.dir > 0 ? e.signalB : e.signalA;
@@ -1282,8 +1362,13 @@ export class AmbientPopulation {
       const curveDot = pNow.dx * pAhead.dx + pNow.dz * pAhead.dz;
       if (curveDot < 0.92) target = Math.min(target, 4 + 9 * Math.max(0, curveDot));
       // choose the next edge early so turns and dead ends are known
-      if (ahead < 38 && !car.next)
-        car.next = this.chooseNext(e, car.dir, car.hx, car.hz, c => this.carEdgeOk(c, car.type)) || 'none';
+      if (ahead < 38 && !car.next) {
+        // the service bus routes to the stop the player is waiting at
+        const routed = car.service && this.busTargetStop
+          ? this.routeNextBus(car, this.busTargetStop) : null;
+        car.next = routed || this.chooseNext(e, car.dir, car.hx, car.hz,
+          c => this.carEdgeOk(c, car.type)) || 'none';
+      }
       if (car.next && car.next !== 'none' && ahead < 20 && car.next.dot < 0.75)
         target = Math.min(target, 3.5 + 6 * Math.max(0, car.next.dot));
       // signals at major junctions
@@ -1344,7 +1429,11 @@ export class AmbientPopulation {
           else target = Math.min(target, 3.5);
         }
       }
-      if (focus && Math.abs((focus.y || 0) - car.y - 1) < 4.5) {
+      // a service bus pulling into the stop the player is waiting at must
+      // not yield-creep behind them at the kerb (it never dwells)
+      const servingPlayer = car.service && car.bus && car.bus.nextStop && focus &&
+        Math.hypot(car.bus.nextStop.x - focus.x, car.bus.nextStop.z - focus.z) < 25;
+      if (focus && !servingPlayer && Math.abs((focus.y || 0) - car.y - 1) < 4.5) {
         const dx = focus.x - car.x, dz = focus.z - car.z;
         const f = dx * car.hx + dz * car.hz, lat = Math.abs(dx * -car.hz + dz * car.hx);
         if (f > 2 && f < 20 && lat < 2.3) {
@@ -1388,20 +1477,98 @@ export class AmbientPopulation {
         if (distFocus > AMBIENT.recycle) { this.hideNpc(n); continue; }
       }
       if (n.dead) {
+        if (n.mode !== 'walk') this.clearBehavior(n);
         n.deadT = (n.deadT || 0) + dt;
         n.c.animate(dt, 0, true, false, { state: 'fall' });
         if ((n.deadT > AMBIENT.npcDeadTime && distFocus > 50) || n.deadT > 45)
           this.spawnNpc(n, focus, null);
         continue;
       }
-      let sp = n.speed;
+      // frightened (fast player vehicle, gunfire via combat): drop whatever
+      // they were doing and run, exactly as a walker does
       if (opts2.playerInVehicle && (opts2.playerSpeed || 0) > 7 && distFocus < 9) {
         n.flee = Math.max(n.flee, 1.2);
-        // run away from the player along the pavement
         const p = this.pointAt(n.edge, n.s);
         if ((n.x - focus.x) * p.dx * n.dir + (n.z - focus.z) * p.dz * n.dir < 0) n.dir = -n.dir;
       }
+      if (n.flee > 0 && n.mode !== 'walk') this.resumeWalk(n);
+      // bus passenger exchange / walking to a life anchor (stall, stop)
+      if (n.mode === 'board' || n.mode === 'alight' || n.mode === 'goto') {
+        if (n.boardDelay > 0) {
+          n.boardDelay -= dt;
+          this.placeNpc(n);
+          n.c.animate(dt, 0, true, false, { state: 'wait' });
+          continue;
+        }
+        const t = n.moveTarget;
+        const dx = t.x - n.x, dz = t.z - n.z, d = Math.hypot(dx, dz);
+        if (d < 0.45) {
+          if (n.mode === 'goto') {
+            const thenMode = n.thenMode, thenAnchor = n.thenAnchor;
+            const thenPartner = n.thenPartner;
+            n.thenMode = null; n.thenAnchor = null; n.thenPartner = null;
+            n.moveTarget = null;
+            if (thenAnchor) {
+              this.setAnchorMode(n, thenMode, thenAnchor);
+              if (thenPartner && !thenPartner.gone && thenPartner.mode === 'chat') {
+                n.partner = thenPartner; thenPartner.partner = n;
+                thenPartner.chatSeek = false;
+                n.modeDur = Math.max(6, thenPartner.modeDur - thenPartner.modeT);
+              }
+            } else this.resumeWalk(n);
+          } else if (n.mode === 'board') {
+            const svc = this.busCar();
+            if (svc && svc.bus) svc.bus.boarded++;
+            this.hideNpc(n);
+            n.retryT = 7;   // replacement does not pop in beside the bus
+          } else this.resumeWalk(n);
+          continue;
+        }
+        const sp = n.mode === 'goto' ? 2.25 : 1.75;
+        n.x += dx / d * sp * dt; n.z += dz / d * sp * dt;
+        n.y = t.y !== undefined ? t.y : this.groundY(n.x, n.z);
+        n.hx = dx / d; n.hz = dz / d;
+        n.c.group.position.set(n.x, n.y + 0.02, n.z);
+        n.c.group.rotation.y = Math.atan2(n.hx, n.hz);
+        n.c.animate(dt, sp, true);
+        continue;
+      }
+      // stationary life: phone / chat / wait / vendor / browse
+      if (n.mode !== 'walk') {
+        n.modeT += dt;
+        if (n.chatSeek && n.modeT > 12) {
+          // nobody joined the conversation: phone instead
+          n.mode = 'phone'; n.chatSeek = false; n.modeT = 0;
+          n.modeDur = this.behaviorDuration('phone');
+        }
+        if (n.anchor && n.anchor.id && this.lifeAnchorIds &&
+            !this.lifeAnchorIds.has(n.anchor.id)) {
+          n.anchorGoneT += dt;   // stop/stall streamed out: finish up, walk on
+          if (n.anchorGoneT > 6) { this.resumeWalk(n); }
+        } else n.anchorGoneT = 0;
+        if (n.mode !== 'walk' && n.modeT < n.modeDur) {
+          this.placeNpc(n);
+          if (distFocus < 280) n.c.animate(dt, 0, true, false, { state: n.mode });
+          continue;
+        }
+        if (n.mode !== 'walk') this.resumeWalk(n);
+      }
+      let sp = n.speed;
       if (n.flee > 0) { n.flee -= dt; sp *= 2.6; }
+      // walking spell over: sometimes stop for the phone / a chat
+      if (n.flee <= 0 && !n.cross) {
+        n.walkT -= dt;
+        if (n.walkT <= 0) {
+          if (this.random() < LIFE.behavior.stopChance && distFocus < 190) {
+            this.tryStop(n);
+            this.placeNpc(n);
+            n.c.animate(dt, 0, true, false, { state: n.mode });
+            continue;
+          }
+          const [a, b] = LIFE.behavior.walkBetween;
+          n.walkT = a + this.random() * (b - a);
+        }
+      }
       // occasional mid-block crossing on quiet streets
       n.crossT -= dt;
       if (!n.cross && n.crossT <= 0) {
@@ -1460,6 +1627,410 @@ export class AmbientPopulation {
     }
   }
 
+  // ---- pedestrian behaviour (r15 street life) --------------------------------
+  // Modes: walk, phone (stopped scrolling), chat (face-to-face pair), wait
+  // (at a bus stop), vendor / browse (night-market stall), board / alight
+  // (bus passenger exchange transients). Stationary modes are anchored to
+  // a pavement point; fleeing, dying or recycling cancels them cleanly
+  // (partner released, anchor claim freed).
+  behaviorDuration(mode) {
+    const [a, b] = LIFE.behavior.duration[mode] || [8, 16];
+    return a + this.random() * (b - a);
+  }
+  setAnchorMode(n, mode, anchor) {
+    if (n.anchor && n.anchor.id) this.claimedAnchors.delete(n.anchor.id);
+    n.mode = mode; n.modeT = 0; n.modeDur = this.behaviorDuration(mode);
+    n.anchor = anchor; n.chatSeek = false; n.anchorGoneT = 0;
+    if (anchor && anchor.id) this.claimedAnchors.add(anchor.id);
+    if (anchor && anchor.edge) {
+      n.edge = anchor.edge; n.s = anchor.s; n.off = anchor.off;
+      if (anchor.dir) n.dir = anchor.dir;
+      n.cross = null;
+    }
+    this.placeNpc(n);
+  }
+  clearBehavior(n) {
+    if (n.anchor && n.anchor.id) this.claimedAnchors.delete(n.anchor.id);
+    if (n.partner) {
+      const p = n.partner; n.partner = null;
+      if (p.partner === n) {
+        p.partner = null;
+        if (!p.gone && p.mode === 'chat') this.resumeWalk(p);
+      }
+    }
+    if (n.thenAnchor && n.thenAnchor.id) this.claimedAnchors.delete(n.thenAnchor.id);
+    n.mode = 'walk'; n.modeT = 0; n.anchor = null; n.chatSeek = false;
+    n.moveTarget = null; n.thenMode = null; n.thenAnchor = null; n.thenPartner = null;
+  }
+  resumeWalk(n) {
+    this.clearBehavior(n);
+    const [a, b] = LIFE.behavior.walkBetween;
+    n.walkT = a + this.random() * (b - a);
+    n.cross = null;
+    if (n.edge) {
+      n.s = clamp(n.s, 0, n.edge.len);
+      n.off = Math.sign(n.off || 1) * this.npcOffset(n.edge);
+    }
+  }
+  // facing the carriageway from the pavement point the NPC stands on
+  roadFacingYaw(n) {
+    if (!n.edge) return Math.atan2(n.hx, n.hz);
+    const p = this.pointAt(n.edge, n.s);
+    const side = Math.sign(n.off || 1);
+    return Math.atan2(p.dz * side, -p.dx * side);
+  }
+  assignBehavior(n, focus) {
+    this.clearBehavior(n);
+    n.walkT = 10 + this.random() * 35;
+    const anchors = this.lifeAnchors || { wait: [], vendor: [], browse: [] };
+    const free = a => !this.claimedAnchors.has(a.id) &&
+      Math.hypot(a.x - focus.x, a.z - focus.z) < 230;
+    const countMode = m => this.npcs.filter(o => o !== n && !o.gone && o.mode === m).length;
+    // night-market stalls first: an unmanned stall row reads as scenery,
+    // a vendor behind every counter reads as a market
+    const vendors = (anchors.vendor || []).filter(free);
+    if (vendors.length && countMode('vendor') < Math.min(vendors.length, 10) &&
+        this.random() < 0.92) {
+      vendors.sort((a, b) => Math.hypot(a.x - focus.x, a.z - focus.z) -
+        Math.hypot(b.x - focus.x, b.z - focus.z));
+      this.setAnchorMode(n, 'vendor', vendors[Math.floor(this.random() * Math.min(4, vendors.length))]);
+      return;
+    }
+    const browsers = (anchors.browse || []).filter(free);
+    if (browsers.length && countMode('browse') < Math.min(browsers.length, 8) &&
+        this.random() < 0.6) {
+      this.setAnchorMode(n, 'browse',
+        browsers[Math.floor(this.random() * browsers.length)]);
+      return;
+    }
+    // join a chat seeker: stand in front of them, face to face
+    const seeker = this.npcs.find(o => o !== n && !o.gone && o.chatSeek &&
+      o.mode === 'chat' && !o.partner && o.anchor);
+    if (seeker && this.random() < 0.88) {
+      const a = seeker.anchor;
+      const anchor = { id: 'chat-partner-' + seeker.id,
+        x: a.x + Math.sin(a.yaw) * 0.95, z: a.z + Math.cos(a.yaw) * 0.95,
+        y: a.y, yaw: a.yaw + Math.PI,
+        edge: seeker.edge, s: seeker.s, off: seeker.off, dir: seeker.dir };
+      this.setAnchorMode(n, 'chat', anchor);
+      n.modeDur = Math.max(4, seeker.modeDur - seeker.modeT);
+      n.partner = seeker; seeker.partner = n; seeker.chatSeek = false;
+      return;
+    }
+    const sh = LIFE.behavior.shares;
+    const roll = this.random();
+    if (roll < sh.walk) return;   // plain walking
+    if (roll < sh.walk + sh.phone) {
+      this.setAnchorMode(n, 'phone', { id: null, x: n.x, z: n.z, y: n.y,
+        yaw: this.roadFacingYaw(n) + (this.random() - 0.5) * 0.7 });
+      return;
+    }
+    if (roll < sh.walk + sh.phone + sh.chat) {
+      // start a conversation spot; the next spawns fill the partner slot,
+      // and a lone seeker gives up to phone after a few seconds
+      const yaw = this.roadFacingYaw(n) + (this.random() - 0.5) * 1.2;
+      this.setAnchorMode(n, 'chat', { id: null, x: n.x, z: n.z, y: n.y, yaw });
+      n.chatSeek = true;
+      return;
+    }
+    // wait at a bus stop (prefer one in clear view of the focus)
+    const waits = (anchors.wait || []).filter(free);
+    if (waits.length) {
+      waits.sort((a, b) => Math.abs(Math.hypot(a.x - focus.x, a.z - focus.z) - 55) -
+        Math.abs(Math.hypot(b.x - focus.x, b.z - focus.z) - 55));
+      this.setAnchorMode(n, 'wait', waits[0]);
+      return;
+    }
+    this.setAnchorMode(n, 'phone', { id: null, x: n.x, z: n.z, y: n.y,
+      yaw: this.roadFacingYaw(n) });
+  }
+  // a walking NPC decides to stop where they are (phone, or chat if a
+  // walking neighbour is right there)
+  tryStop(n) {
+    if (this.random() < 0.5) {
+      let partner = null, pd = 9;
+      for (const o of this.npcs) {
+        if (o === n || o.gone || o.dead || o.mode !== 'walk' || o.flee > 0) continue;
+        const d = Math.hypot(o.x - n.x, o.z - n.z);
+        if (d < pd) { pd = d; partner = o; }
+      }
+      if (partner) {
+        const yaw = Math.atan2(partner.x - n.x, partner.z - n.z);
+        this.setAnchorMode(n, 'chat', { id: null, x: n.x, z: n.z, y: n.y, yaw });
+        n.chatSeek = true;
+        const anchor = { id: null,
+          x: n.x + Math.sin(yaw) * 0.95, z: n.z + Math.cos(yaw) * 0.95,
+          y: n.y, yaw: yaw + Math.PI,
+          edge: n.edge, s: n.s, off: n.off, dir: n.dir };
+        if (pd < 1.6) {
+          this.setAnchorMode(partner, 'chat', anchor);
+          partner.modeDur = n.modeDur;
+          n.partner = partner; partner.partner = n; n.chatSeek = false;
+        } else {
+          partner.mode = 'goto'; partner.thenMode = 'chat';
+          partner.thenAnchor = anchor; partner.thenPartner = n;
+          partner.moveTarget = { x: anchor.x, z: anchor.z, y: anchor.y };
+          partner.boardDelay = 0;
+        }
+        return true;
+      }
+    }
+    this.setAnchorMode(n, 'phone', { id: null, x: n.x, z: n.z, y: n.y,
+      yaw: this.roadFacingYaw(n) + (this.random() - 0.5) * 0.7 });
+    return true;
+  }
+  behaviorCounts() {
+    const c = { walk: 0, phone: 0, chat: 0, wait: 0, vendor: 0, browse: 0, goto: 0 };
+    for (const n of this.npcs) if (!n.gone && !n.dead && c[n.mode] !== undefined) c[n.mode]++;
+    return c;
+  }
+
+  // Anchors (bus stops, market stalls) stream in after the first NPC fill,
+  // and deficits open as people finish a role: send nearby walkers to fill
+  // vendor / browse / wait slots. They walk there (mode 'goto'), so nobody
+  // teleports in view.
+  fillLifeRoles(focus) {
+    const anchors = this.lifeAnchors || { wait: [], vendor: [], browse: [] };
+    const countMode = m => this.npcs.filter(o => !o.gone && o.mode === m).length;
+    const jobs = [
+      ['vendor', anchors.vendor || [], 10],
+      ['browse', anchors.browse || [], 8],
+      ['wait', anchors.wait || [], 3],
+    ];
+    for (const [mode, list, cap] of jobs) {
+      const near = list.filter(a => !this.claimedAnchors.has(a.id) &&
+        Math.hypot(a.x - focus.x, a.z - focus.z) < 230)
+        .sort((a, b) => Math.hypot(a.x - focus.x, a.z - focus.z) -
+          Math.hypot(b.x - focus.x, b.z - focus.z));
+      let deficit = Math.min(near.length, cap) - countMode(mode) -
+        this.npcs.filter(o => !o.gone && o.mode === 'goto' && o.thenMode === mode).length;
+      for (const anchor of near) {
+        if (deficit <= 0) break;
+        if (this.claimedAnchors.has(anchor.id)) continue;
+        let best = null, bd = Infinity;
+        for (const n of this.npcs) {
+          if (n.gone || n.dead || n.mode !== 'walk' || n.flee > 0) continue;
+          const d = Math.hypot(n.x - anchor.x, n.z - anchor.z);
+          if (d < bd) { bd = d; best = n; }
+        }
+        if (!best) continue;
+        const anchorD = Math.hypot(anchor.x - focus.x, anchor.z - focus.z);
+        if (anchorD > 75) {
+          // out of the player's view: man the stall/stop at once, so it is
+          // already alive when they arrive
+          this.setAnchorMode(best, mode, anchor);
+        } else if (bd < 55) {
+          best.mode = 'goto'; best.thenMode = mode; best.thenAnchor = anchor;
+          best.thenPartner = null;
+          best.moveTarget = { x: anchor.x, z: anchor.z, y: anchor.y };
+          best.boardDelay = 0;
+          this.claimedAnchors.add(anchor.id);
+        } else continue;   // leave it for a future spawn near the anchor
+        deficit--;
+      }
+    }
+    // keep a couple of face-to-face conversations going: pair up the
+    // closest walking neighbours and walk one over to the other
+    let pairs = Math.floor(countMode('chat') / 2) +
+      this.npcs.filter(o => !o.gone && o.mode === 'goto' && o.thenMode === 'chat').length;
+    while (pairs < 2) {
+      let best = null, bd = 30;
+      const walkers = this.npcs.filter(n => !n.gone && !n.dead &&
+        n.mode === 'walk' && n.flee <= 0 &&
+        Math.hypot(n.x - focus.x, n.z - focus.z) < 150);
+      for (let i = 0; i < walkers.length; i++)
+        for (let j = i + 1; j < walkers.length; j++) {
+          const d = Math.hypot(walkers[i].x - walkers[j].x,
+            walkers[i].z - walkers[j].z);
+          if (d < bd) { bd = d; best = [walkers[i], walkers[j]]; }
+        }
+      if (!best) break;
+      const [a, b] = best;
+      const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+      this.setAnchorMode(a, 'chat', { id: null, x: a.x, z: a.z, y: a.y, yaw });
+      a.chatSeek = true;
+      const anchor = { id: null, x: a.x + Math.sin(yaw) * 0.95,
+        z: a.z + Math.cos(yaw) * 0.95, y: a.y, yaw: yaw + Math.PI,
+        edge: a.edge, s: a.s, off: a.off, dir: a.dir };
+      b.mode = 'goto'; b.thenMode = 'chat'; b.thenAnchor = anchor;
+      b.thenPartner = a;
+      b.moveTarget = { x: anchor.x, z: anchor.z, y: anchor.y };
+      b.boardDelay = 0;
+      pairs++;
+    }
+  }
+
+  // ---- scheduled bus service ---------------------------------------------------
+  busCar() { return this.cars.find(c => c.service) || null; }
+  busDoorPos(car) {
+    // front door: right side of travel, 4.0 m ahead of the bus centre
+    const rx = -car.hz, rz = car.hx;
+    return { x: car.x + rx * 1.45 + car.hx * 4.0,
+      z: car.z + rz * 1.45 + car.hz * 4.0, y: car.y, rx, rz };
+  }
+  ensureBusDoor(car) {
+    if (car.doorMesh && car.doorMesh.group.parent === car.v.group) return;
+    const group = new THREE.Group();
+    group.position.set(0, 0, 4.0);   // front-door bay, bus local axes
+    // lit interior behind the opening (visible only while the door is open)
+    const interior = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 2.0),
+      new THREE.MeshStandardMaterial({ color: 0xffe2b0,
+        emissive: 0xffc978, emissiveIntensity: 0, roughness: 0.8,
+        side: THREE.DoubleSide }));
+    interior.rotation.y = -Math.PI / 2;
+    interior.position.set(-1.24, 1.35, 0);
+    interior.visible = false;
+    // sliding door panel on the right side (-x local: the figure/bus faces
+    // +z, so its own right is -x)
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.05, 1.08),
+      new THREE.MeshStandardMaterial({ color: 0xdfe6ea, roughness: 0.35,
+        metalness: 0.25 }));
+    panel.position.set(-1.29, 1.35, 0);
+    const step = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 1.05),
+      new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.8 }));
+    step.position.set(-1.42, 0.32, 0);
+    group.add(interior, panel, step);
+    car.v.group.add(group);
+    car.doorMesh = { group, panel, interior };
+  }
+  applyBusDoor(car) {
+    this.ensureBusDoor(car);
+    const d = car.bus ? car.bus.door : 0;
+    car.doorMesh.panel.position.z = -d * 1.02;   // slides rearward
+    car.doorMesh.interior.visible = d > 0.04;
+    car.doorMesh.interior.material.emissiveIntensity = d * 1.35;
+  }
+  // returns 'dwell' while stopped at a stop, a speed cap while braking
+  // into one, or null for normal driving
+  updateBusService(car, dt, focus) {
+    const b = car.bus;
+    if (!b) return null;
+    if (b.cool > 0) b.cool -= dt;
+    if (b.state === 'dwell') {
+      car.speed = 0;
+      b.dwellT -= dt;
+      const opening = b.dwellT > LIFE.bus.doorTime + 0.15;
+      b.door = clamp(b.door + (opening ? dt : -dt) / LIFE.bus.doorTime, 0, 1);
+      if (!b.exchanged && b.door > 0.72) {
+        b.exchanged = true;
+        this.exchangePassengers(car, b.stop);
+      }
+      this.applyBusDoor(car);
+      this.placeCar(car, dt);
+      if (b.dwellT <= 0 && b.door <= 0.01) {
+        b.state = 'drive'; b.lastStopId = b.stop ? b.stop.id : null;
+        b.cool = 25; b.stop = null; b.nextStop = null;
+      }
+      return 'dwell';
+    }
+    // next generated stop ahead on this edge, in the travel direction
+    let best = null, bd = Infinity;
+    for (const stop of this.busStops) {
+      if (stop.edge !== car.edge || stop.dir !== car.dir) continue;
+      if (stop.id === b.lastStopId && b.cool > 0) continue;
+      const dist = (stop.s - car.s) * car.dir;
+      if (dist > -2.5 && dist < LIFE.bus.approach && dist < bd) {
+        bd = dist; best = stop;
+      }
+    }
+    b.nextStop = best;
+    if (!best) { if (b.door > 0) { b.door = 0; this.applyBusDoor(car); } return null; }
+    if (bd < 2.3 && car.speed < 1.6) {
+      b.state = 'dwell'; b.stop = best; b.exchanged = false;
+      const playerHere = this.playerRidingBus ||
+        (this.busTargetStop && this.busTargetStop.id === best.id);
+      b.dwellT = playerHere ? LIFE.bus.dwellPlayer : LIFE.bus.dwell;
+      car.speed = 0;
+      return this.updateBusService(car, dt, focus);
+    }
+    return Math.max(0, (bd - 1.4) * 0.42);   // brake into the stop point
+  }
+  exchangePassengers(car, stop) {
+    if (!stop) return;
+    const b = car.bus, door = this.busDoorPos(car);
+    // waiting NPCs at this shelter walk to the door and board
+    const waiters = this.npcs.filter(n => !n.gone && !n.dead &&
+      n.mode === 'wait' && n.anchor && n.anchor.stopId === stop.id);
+    waiters.forEach((n, i) => {
+      if (n.anchor.id) this.claimedAnchors.delete(n.anchor.id);
+      n.mode = 'board'; n.anchor = null; n.partner = null;
+      n.moveTarget = { x: door.x, z: door.z, y: door.y };
+      n.boardDelay = i * 0.8;
+    });
+    // and a couple of passengers get off onto the pavement
+    const alightN = waiters.length ? 1 + (this.random() < 0.6 ? 1 : 0)
+      : (this.random() < 0.55 ? 1 : 0);
+    const slots = this.npcs.filter(n => n.gone && n.retryT <= 0).slice(0, alightN);
+    slots.forEach((n, i) => {
+      n.gone = false; n.dead = false; n.hp = 100; n.flee = 0;
+      n.edge = stop.edge; n.s = stop.s; n.off = stop.off; n.dir = stop.dir;
+      n.x = door.x; n.z = door.z; n.y = door.y;
+      n.mode = 'alight'; n.anchor = null; n.partner = null;
+      n.moveTarget = { x: stop.x + (i - 0.5) * 1.6, z: stop.z, y: stop.y };
+      n.boardDelay = 0.5 + i * 0.8;
+      n.c.group.visible = true;
+      n.c.group.position.set(n.x, n.y + 0.02, n.z);
+    });
+    b.alighted += slots.length;
+  }
+  boardableBus(focus) {
+    const car = this.busCar();
+    if (!car || car.gone || car.dead || !car.bus ||
+        car.bus.state !== 'dwell' || car.bus.door < 0.55) return null;
+    const door = this.busDoorPos(car);
+    const d = Math.hypot(door.x - focus.x, door.z - focus.z);
+    return d < 5.5 ? { car, stop: car.bus.stop, door, d } : null;
+  }
+  busAlightPoint() {
+    const car = this.busCar();
+    if (!car) return null;
+    const door = this.busDoorPos(car);
+    return { x: door.x + door.rx * 1.5, z: door.z + door.rz * 1.5,
+      y: this.groundY(door.x + door.rx * 1.5, door.z + door.rz * 1.5),
+      yaw: Math.atan2(door.rx, door.rz) };
+  }
+  // route the service bus to the stop the player waits at: BFS over
+  // (edge, dir) states on the ambient graph, first turn only
+  routeNextBus(car, stop) {
+    if (!stop || !car.edge || (car.edge === stop.edge && car.dir === stop.dir))
+      return null;
+    const key = car.edge.id + ':' + car.dir + '>' + stop.id;
+    if (this._busRouteCache.has(key)) return this._busRouteCache.get(key);
+    const visited = new Map([[car.edge.id + ':' + car.dir, 0]]);
+    const queue = [{ e: car.edge, dir: car.dir, first: null, cost: 0 }];
+    let result = null;
+    while (queue.length && visited.size < 700) {
+      queue.sort((a, b2) => a.cost - b2.cost);
+      const cur = queue.shift();
+      const end = cur.dir > 0 ? 1 : 0;
+      const nx = end ? cur.e.bx : cur.e.ax, nz = end ? cur.e.bz : cur.e.az;
+      const ny = end ? cur.e.by : cur.e.ay;
+      const hx = (end ? cur.e.bx - cur.e.ax : cur.e.ax - cur.e.bx);
+      const hz = (end ? cur.e.bz - cur.e.az : cur.e.az - cur.e.bz);
+      const hl = Math.hypot(hx, hz) || 1;
+      for (const o of this.endsNear(nx, nz, 7)) {
+        if (o.e === cur.e || Math.abs(o.y - ny) > 4.5) continue;
+        const dir2 = o.end === 0 ? 1 : -1;
+        if (o.e.oneway && dir2 < 0) continue;
+        if (!this.carEdgeOk(o.e, 'bus')) continue;
+        const probe = this.pointAt(o.e, dir2 > 0 ? Math.min(10, o.e.len) : o.e.len - Math.min(10, o.e.len));
+        if (this.exclude(probe.x, probe.z)) continue;
+        const p = this.pointAt(o.e, dir2 > 0 ? Math.min(6, o.e.len) : o.e.len - Math.min(6, o.e.len));
+        const dot = (p.dx * dir2) * (hx / hl) + (p.dz * dir2) * (hz / hl);
+        if (dot < -0.55) continue;
+        const first = cur.first || { e: o.e, dir: dir2, dot };
+        if (o.e === stop.edge && dir2 === stop.dir) { result = first; queue.length = 0; break; }
+        const k2 = o.e.id + ':' + dir2;
+        const cost = cur.cost + o.e.len;
+        if (visited.has(k2) && visited.get(k2) <= cost) continue;
+        visited.set(k2, cost);
+        queue.push({ e: o.e, dir: dir2, first, cost });
+      }
+    }
+    this._busRouteCache.set(key, result);
+    return result;
+  }
+
   // ---- taking vehicles ----------------------------------------------------------
   // the player takes this car: its body becomes the player's, a replacement
   // spawns elsewhere. Returns the old visual (old.type = the taken type;
@@ -1470,11 +2041,15 @@ export class AmbientPopulation {
     if (old.group.parent) old.group.parent.remove(old.group);
     old.group.userData.owner = null;
     old.group.visible = true;
-    car.type = this.randomKind();
+    car.type = car.service ? 'bus' : this.randomKind();
     car.v = this.getVisual(car.type);
     car.v.group.userData.owner = { kind: 'traffic', ref: car };
     if (this.scene && this.scene.add) this.scene.add(car.v.group);
     car.dead = false; car.deadT = 0; car.pop = null; car.hp = 100; car.panic = 0;
+    if (car.service && car.bus) {
+      car.bus.state = 'drive'; car.bus.stop = null; car.bus.door = 0;
+      this.playerRidingBus = false;
+    }
     this.fill = true;
     if (!this.spawnCar(car, focus || this.lastFocus || { x: car.x, z: car.z }, null,
         { noNear: true, minD: 45, maxD: 175 }))

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { signMesh } from './airport.js';
 import { decodeChunk, BUILDING_TYPES } from './chunkbin.js';
-import { LABEL_KINDS } from './config/island.js';
+import { LABEL_KINDS, AERO_KINDS } from './config/island.js';
 import { POI, FACADE_TYPES, FACADE_LABEL, AIRPORT_TERMINALS, poiHash } from './config/poi.js';
 
 // Enterable POI facilities + entrance facades, streamed around the player
@@ -19,6 +19,12 @@ import { POI, FACADE_TYPES, FACADE_LABEL, AIRPORT_TERMINALS, poiHash } from './c
 //                roadside unit at the POI's street, never carved into it.
 //   gas          canopy + pump islands + price totem + enterable mini
 //                shop, drive-through lanes; F = fuel, H = repair.
+//   restaurant / enterable roadside shops (r15). No shipped data has
+//   pharmacy /   these POIs, so they are sited procedurally on hash cells
+//   bank         island-wide (Taipei included, spaced clear of the real
+//                convenience stores); if a future OSM re-fetch puts real
+//                POIs in the chunks those are preferred. F = meal /
+//                medicine / deposit at the counter, ATM withdraws.
 //   hospital /   entrance annex attached to a real OSM footprint of that
 //   school /     type (island tiles island-wide, city chunks in Taipei):
 //   temple /     canopy, big canvas sign, steps/plaza, night lights and,
@@ -37,6 +43,9 @@ import { POI, FACADE_TYPES, FACADE_LABEL, AIRPORT_TERMINALS, poiHash } from './c
 // the facilities. Money/health/repair go out as economy-style events
 // (applyEconomyEvents in src/economy.js consumes them); fuel has no
 // system in the game yet, so it is an event + onEvent callback for main.
+// Bank balance lives in state.bankBalance via {type:'bank', balance}
+// events (snapshot may pass bankBalance in; the module also tracks it
+// internally so it works before main wires the field).
 //
 //   const poi = new PoiFacilities(scene, {
 //     islandData,                              // tiles: buildings/labels/cover
@@ -259,6 +268,177 @@ export function buildConvenienceStore({ brand = POI.brands.convenience[0], varia
   const zones = [{ kind: 'buy', x: -hw + 2.0, z: hd - 3.4, r: 2.6, label: '買飲料和食物' }];
   return finishFacility('convenience', brand, group, B, G, glow, nightGlow, cols, doors, zones, signs,
     { shelves: 4, fridges: 7, counters: 1 }, { interior: { x: 0, z: 0 } });
+}
+
+
+// ---- restaurant / pharmacy / bank (r15) -----------------------------------
+// Same roadside-unit idea as the convenience store (glass front, real door
+// opening, stocked interior, lightbox + blade sign), sited procedurally at
+// runtime because the shipped data has no such POIs (see config/poi.js).
+// Fictional brands only. Each kind has its own interior and F interaction:
+// restaurant counter buys a meal, pharmacy counter buys medicine, bank
+// counter deposits cash and the ATM row withdraws it.
+export const SHOP_KINDS = ['restaurant', 'pharmacy', 'bank'];
+const SHOP_STYLE = {
+  restaurant: [
+    { band: '#a8261c', trim: 0xe8a13a, wall: 0xf2e6d4 },
+    { band: '#1d6a4a', trim: 0xe8c832, wall: 0xeee8d8 },
+    { band: '#7a3a6e', trim: 0xf2d492, wall: 0xf0e4dc },
+    { band: '#24506e', trim: 0xe86a2a, wall: 0xece6da },
+  ],
+  pharmacy: [
+    { band: '#0a7a4a', trim: 0x2a9a5a, wall: 0xf0f4ee },
+    { band: '#146a8a', trim: 0x3ab8c8, wall: 0xeef2f0 },
+    { band: '#2e7a3a', trim: 0xe8c832, wall: 0xf2f2e6 },
+    { band: '#0a5a6e', trim: 0x7ac8a8, wall: 0xecefe8 },
+  ],
+  bank: [
+    { band: '#14365e', trim: 0xc8a84a, wall: 0xe8ecf0 },
+    { band: '#5e1a24', trim: 0xd8b86a, wall: 0xf0e9e2 },
+    { band: '#1a4a3a', trim: 0xc8a84a, wall: 0xe9efe9 },
+    { band: '#2a2a4e', trim: 0xb8c8dc, wall: 0xe6e8ee },
+  ],
+};
+// shared shell: slab, forecourt, glass front with the door, solid
+// sides/back, roof + brand band + lightbox sign, blade sign readable
+// along the street, ceiling lights, night light spill. The caller fills
+// the interior and returns finishFacility(...). doorC = door centre x.
+function shopShell(kind, brand, variant, bladeText, doorC){
+  const { w, d, h, doorW } = POI.shop[kind], hw = w / 2, hd = d / 2;
+  const st = SHOP_STYLE[kind][variant % SHOP_STYLE[kind].length];
+  const group = new THREE.Group(), B = new Batch(), G = new Batch(),
+        glow = new Batch(), nightGlow = new Batch();
+  const cols = [], doors = [], signs = [];
+  B.box(-hw - 0.4, hw + 0.4, -0.7, 0.06, -hd - 0.4, hd + 0.4, 0xd8d2c4);
+  B.box(-hw - 1.6, hw + 1.6, -0.55, 0.02, hd + 0.4, hd + 3.0, 0xbdb6a6);   // 騎樓/門口鋪面
+  // glass front: panes either side of the door opening
+  const ops = [{ c: doorC, w: doorW, h: 2.55 }];
+  const leftW = (doorC - doorW / 2) + hw, rightW = hw - (doorC + doorW / 2);
+  if (leftW > 1.6) ops.push({ c: -hw + leftW / 2, w: leftW - 0.7, h: 2.75, glass: true });
+  if (rightW > 1.6) ops.push({ c: hw - rightW / 2, w: rightW - 0.7, h: 2.75, glass: true });
+  wallRun(B, G, cols, { axis: 'x', at: hd, from: -hw, to: hw, h, color: st.wall, doors, openings: ops });
+  wallRun(B, G, cols, { axis: 'x', at: -hd, from: -hw, to: hw, h, color: st.wall });
+  wallRun(B, G, cols, { axis: 'z', at: -hw, from: -hd, to: hd, h, color: st.wall });
+  wallRun(B, G, cols, { axis: 'z', at: hw, from: -hd, to: hd, h, color: st.wall });
+  B.box(-hw - 0.25, hw + 0.25, h, h + 0.28, -hd - 0.25, hd + 0.25, 0x9aa0a4);
+  B.box(-hw, hw, h - 0.95, h, hd, hd + 0.32, st.trim);
+  addSign(group, signs, brand, w - 0.6, 0.92, 0, h - 0.47, hd + 0.34, 0,
+    { bg: st.band, color: '#ffffff' });
+  B.box(hw - 0.5, hw - 0.18, 2.2, 4.6, hd + 0.3, hd + 1.5, st.trim);
+  addSign(group, signs, bladeText, 1.15, 2.3, hw - 0.16, 3.4, hd + 0.9, Math.PI / 2, { bg: st.band });
+  addSign(group, signs, bladeText, 1.15, 2.3, hw - 0.52, 3.4, hd + 0.9, -Math.PI / 2, { bg: st.band });
+  B.box(-hw + 0.2, hw - 0.2, 0.06, 0.1, -hd + 0.2, hd - 0.2, 0xe6e0d0);
+  for (let i = -1; i <= 1; i++) glow.box(i * (w / 3.4) - 1.3, i * (w / 3.4) + 1.3, h - 0.32, h - 0.22, -2.0, 2.0, 0xfff6e0);
+  nightGlow.box(-hw + 0.5, hw - 0.5, 0.03, 0.06, hd + 0.5, hd + 3.2, 0xffe9b8);
+  return { group, B, G, glow, nightGlow, cols, doors, signs, st, w, d, h, hw, hd };
+}
+
+export function buildRestaurant({ brand = POI.brands.restaurant[0], variant = 0 } = {}){
+  const s = shopShell('restaurant', brand, variant, '餐廳', -0.8);
+  const { B, G, glow, cols, signs, st, hw, hd } = s;
+  // counter + kitchen pass along the back-left, menu board over it
+  prop(B, cols, -hw + 0.4, -0.6, 0, 1.08, -hd + 1.6, -hd + 2.6, 0x8a5a3a, 'counter');
+  B.box(-hw + 0.4, -0.6, 1.08, 1.16, -hd + 1.55, -hd + 2.65, st.trim);
+  B.box(-hw + 0.5, -0.7, 1.16, 2.5, -hd + 0.35, -hd + 1.1, 0x4a4238);      // kitchen block
+  glow.box(-hw + 0.8, -1.0, 1.55, 2.15, -hd + 1.1, -hd + 1.16, 0xffd9a0);  // pass window
+  addSign(s.group, signs, '菜單 MENU\n牛肉麵 $120\n滷肉飯 $60\n蚵仔煎 $80\n珍珠奶茶 $55',
+    4.6, 2.0, 2.6, 2.35, -hd + 0.32, 0, { bg: '#2c241c', color: '#ffd98a' });
+  addSign(s.group, signs, '櫃檯點餐', 2.2, 0.55, -3.4, 2.9, -hd + 2.66, 0, { bg: st.band });
+  // dining tables with chairs (keep the door column x=-0.8 clear)
+  let tables = 0;
+  for (const [tx, tz] of [[-4.4, 1.6], [-4.4, -0.9], [2.6, 1.9], [2.6, -0.6], [5.0, 1.9], [5.0, -0.6]]){
+    prop(B, cols, tx - 0.75, tx + 0.75, 0, 0.74, tz - 0.55, tz + 0.55, 0xd8c8ae, 'table');
+    B.box(tx - 0.8, tx + 0.8, 0.74, 0.8, tz - 0.6, tz + 0.6, 0xa8763e);
+    for (const cx of [tx - 0.45, tx + 0.45]) for (const cz of [tz - 0.95, tz + 0.95])
+      B.cyl(cx, cz, 0.24, 0, 0.48, 0x7a4a30, 8);
+    glow.cyl(tx, tz, 0.16, 0.8, 0.92, 0xfff2d8, 8);                        // table lamp / dish glow
+    tables++;
+  }
+  // hanging lanterns + menu A-board outside beside the door
+  for (let i = -2; i <= 2; i++) glow.cyl(i * 2.4, hd - 0.7, 0.3, 2.45, 3.05, 0xff6a3a, 10);
+  prop(B, cols, 1.5, 2.5, 0, 1.15, hd + 1.0, hd + 1.35, 0x3a322a, 'menu-board');
+  addSign(s.group, signs, '今日特餐\n牛肉麵', 0.95, 1.05, 2.0, 0.62, hd + 1.37, 0,
+    { bg: '#f6ecd8', color: '#8a2a1e' });
+  // drinks fridge by the right wall
+  prop(B, cols, hw - 1.3, hw - 0.35, 0, 2.0, -hd + 0.3, -hd + 1.9, 0xdfe6ea, 'fridge');
+  glow.box(hw - 1.32, hw - 1.28, 0.35, 1.8, -hd + 0.45, -hd + 1.75, 0x9ad8e8);
+  const zones = [{ kind: 'meal', x: -3.4, z: -hd + 3.8, r: 2.7, label: '點餐吃飯' }];
+  return finishFacility('restaurant', brand, s.group, B, G, glow, s.nightGlow, cols, s.doors, zones, signs,
+    { tables, counters: 1, menus: 2 }, { interior: { x: 0, z: 0 } });
+}
+
+export function buildPharmacy({ brand = POI.brands.pharmacy[0], variant = 0 } = {}){
+  const s = shopShell('pharmacy', brand, variant, '藥局', -0.6);
+  const { B, G, glow, cols, signs, st, hw, hd } = s;
+  // green cross on the front band, readable from the street
+  glow.box(-hw + 0.7, -hw + 1.9, s.h - 1.75, s.h - 1.35, hd + 0.3, hd + 0.38, 0x2eff7a);
+  glow.box(-hw + 1.1, -hw + 1.5, s.h - 2.15, s.h - 0.95, hd + 0.3, hd + 0.38, 0x2eff7a);
+  // stocked shelves (medicine rows), keep the door column x=-0.6 clear
+  shelf(B, cols, -3.2, 0.2, 5.2, false, variant + 31);
+  shelf(B, cols, 1.6, 0.2, 5.2, false, variant + 37);
+  shelf(B, cols, hw - 0.85, -0.6, 3.6, false, variant + 41);
+  // prescription counter along the back + sign + waiting bench
+  prop(B, cols, -hw + 0.4, 1.8, 0, 1.08, -hd + 0.35, -hd + 1.35, 0xe8f0ea, 'counter');
+  B.box(-hw + 0.4, 1.8, 1.08, 1.16, -hd + 0.3, -hd + 1.4, st.trim);
+  addSign(s.group, signs, '處方箋櫃檯', 3.2, 0.65, -1.7, 2.45, -hd + 0.32, 0, { bg: st.band });
+  addSign(s.group, signs, '健保特約藥局', 3.0, 0.6, 3.4, 2.6, -hd + 0.32, 0, { bg: '#146a8a' });
+  for (let i = 0; i < 3; i++)
+    prop(B, cols, 2.6 + i * 1.05, 3.5 + i * 1.05, 0, 0.55, hd - 1.5, hd - 0.85, 0x3a8a6a, 'chair');
+  // blood-pressure machine + scale by the window
+  prop(B, cols, -hw + 0.5, -hw + 1.4, 0, 1.35, hd - 1.6, hd - 0.8, 0xdfe6ea, 'bp-machine');
+  glow.box(-hw + 0.65, -hw + 1.25, 0.95, 1.3, hd - 0.82, hd - 0.78, 0xbfe8ff);
+  const zones = [{ kind: 'medicine', x: -1.7, z: -hd + 2.6, r: 2.7, label: '買藥' }];
+  return finishFacility('pharmacy', brand, s.group, B, G, glow, s.nightGlow, cols, s.doors, zones, signs,
+    { shelves: 3, counters: 1, chairs: 3 }, { interior: { x: 0, z: 0 } });
+}
+
+export function buildBank({ brand = POI.brands.bank[0], variant = 0 } = {}){
+  const s = shopShell('bank', brand, variant, '銀行', 0);
+  const { B, G, glow, cols, signs, st, hw, hd } = s;
+  // front columns + 營業中 sign
+  for (const cx of [-hw + 1.2, hw - 1.2]){
+    B.cyl(cx, hd + 1.5, 0.3, 0, 3.4, 0xd8d4ca, 10);
+    cols.push({ x: cx, z: hd + 1.5, hx: 0.32, hz: 0.32, y0: 0, y1: 3.4, label: 'column' });
+  }
+  addSign(s.group, signs, '營業中 OPEN', 2.6, 0.6, 3.6, 2.9, hd + 0.16, 0, { bg: '#1d7a3a' });
+  // teller counter row along the back: three windows with glass + numbers
+  prop(B, cols, -hw + 0.6, 2.6, 0, 1.12, -hd + 1.5, -hd + 2.5, 0xd8dee4, 'counter');
+  B.box(-hw + 0.6, 2.6, 1.12, 1.2, -hd + 1.45, -hd + 2.55, st.trim);
+  let tellers = 0;
+  for (let i = 0; i < 3; i++){
+    const cx = -hw + 2.2 + i * 3.1;
+    G.box(cx - 1.25, cx + 1.25, 1.2, 2.7, -hd + 2.02, -hd + 2.1, 0xffffff);
+    tellers++;
+  }
+  addSign(s.group, signs, '櫃檯 1・2・3', 4.6, 0.6, -2.2, 3.05, -hd + 2.12, 0, { bg: st.band });
+  addSign(s.group, signs, '存提款・匯款', 3.4, 0.65, -2.2, 3.75, -hd + 0.32, 0, { bg: st.band });
+  // vault door on the back-right wall
+  B.cyl(5.2, -hd + 0.45, 1.15, 0.25, 2.55, 0x6a7682, 18);
+  B.cyl(5.2, -hd + 0.72, 0.42, 1.0, 1.8, 0xc8a84a, 12);
+  cols.push({ x: 5.2, z: -hd + 0.45, hx: 1.15, hz: 0.45, y0: 0, y1: 2.55, label: 'vault' });
+  // ATM row inside the right wall, screens glowing
+  let atms = 0;
+  for (const az of [0.4, 2.2]){
+    prop(B, cols, hw - 1.25, hw - 0.35, 0, 1.75, az - 0.55, az + 0.55, 0x2a4a6e, 'atm');
+    glow.box(hw - 1.28, hw - 1.24, 1.05, 1.55, az - 0.38, az + 0.38, 0xbfe8ff);
+    atms++;
+  }
+  addSign(s.group, signs, 'ATM 自動櫃員機', 3.0, 0.6, hw - 0.32, 2.5, 1.3, -Math.PI / 2, { bg: st.band });
+  // queue posts + waiting chairs (door column x=0 stays clear)
+  for (const qx of [-3.4, -1.7, 1.7, 3.4]){
+    B.cyl(qx, -0.6, 0.09, 0, 0.95, 0x9aa4ae, 8);
+    cols.push({ x: qx, z: -0.6, hx: 0.11, hz: 0.11, y0: 0, y1: 0.95, label: 'queue-post' });
+  }
+  B.box(-3.4, -1.7, 0.82, 0.92, -0.66, -0.54, 0x8a2a3a);
+  B.box(1.7, 3.4, 0.82, 0.92, -0.66, -0.54, 0x8a2a3a);
+  for (let i = 0; i < 4; i++)
+    prop(B, cols, -5.6 + i * 1.05, -4.75 + i * 1.05, 0, 0.55, hd - 1.6, hd - 0.95, 0x3a5a7a, 'chair');
+  const zones = [
+    { kind: 'bank', x: -2.2, z: -hd + 3.9, r: 2.9, label: '櫃檯存款' },
+    { kind: 'atm', x: hw - 2.3, z: 1.3, r: 2.4, label: 'ATM 提款' },
+  ];
+  return finishFacility('bank', brand, s.group, B, G, glow, s.nightGlow, cols, s.doors, zones, signs,
+    { counters: 1, tellers, atms }, { interior: { x: 0, z: 0 } });
 }
 
 // ---- gas station ----------------------------------------------------------
@@ -494,14 +674,18 @@ export function buildAirportTerminal({ name = '國際機場', sub = '航廈 Term
   const cols = [], doors = [], signs = [];
   B.box(-hw - 2, hw + 2, -0.8, 0.06, -hd - 2, hd + 6, 0xb8b2a4);          // apron-side + forecourt slab
   B.box(-hw - 2, hw + 2, 0.06, 0.1, hd + 4.6, hd + 6, 0xe8c832);          // kerb paint
-  // landside front: glass bays + three entrance doors
+  // landside front: glass bays + three entrance doors. Door widths
+  // shrink with scale (r15 small airfields): fixed 3.6 m doors at
+  // scaled positions overlapped the glass bays and put wall colliders
+  // across the door edges.
+  const doorW = Math.min(3.6, w * 0.082), gateW = Math.min(3.2, w * 0.082);
   const frontOps = [];
-  for (const fx of [-0.36, 0, 0.36]) frontOps.push({ c: fx * w, w: 3.6, h: 3.4 });
+  for (const fx of [-0.36, 0, 0.36]) frontOps.push({ c: fx * w, w: doorW, h: 3.4 });
   for (const fx of [-0.46, -0.18, 0.18, 0.46]) frontOps.push({ c: fx * w, w: w * 0.11, h: 4.6, glass: true });
   wallRun(B, G, cols, { axis: 'x', at: hd, from: -hw, to: hw, h, color: 0xd8dee2, doors, openings: frontOps });
   // airside back: gate doors + glass
   const backOps = [];
-  for (const fx of [-0.3, 0, 0.3]) backOps.push({ c: fx * w, w: 3.2, h: 3.2 });
+  for (const fx of [-0.3, 0, 0.3]) backOps.push({ c: fx * w, w: gateW, h: 3.2 });
   for (const fx of [-0.44, -0.15, 0.15, 0.44]) backOps.push({ c: fx * w, w: w * 0.1, h: 4.4, glass: true });
   wallRun(B, G, cols, { axis: 'x', at: -hd, from: -hw, to: hw, h, color: 0xd8dee2, doors, openings: backOps });
   wallRun(B, G, cols, { axis: 'z', at: -hw, from: -hd, to: hd, h, color: 0xcdd6da });
@@ -519,42 +703,53 @@ export function buildAirportTerminal({ name = '國際機場', sub = '航廈 Term
     cols.push({ x: cx, z: hd + 4.7, hx: 0.32, hz: 0.32, y0: 0, y1: 4.7, label: 'column' });
   }
   glow.box(-hw * 0.7, hw * 0.7, 4.58, 4.68, hd + 1.2, hd + 4.2, 0xfff2d8);
-  addSign(group, signs, '出發 Departures', 9, 1.0, -hw * 0.45, 4.05, hd + 0.16, 0, { bg: '#1f4f9a' });
-  addSign(group, signs, '入境 Arrivals', 9, 1.0, hw * 0.45, 4.05, hd + 0.16, 0, { bg: '#1d7a3a' });
+  addSign(group, signs, '出發 Departures', Math.min(9, hw * 0.7), 1.0, -hw * 0.45, 4.05, hd + 0.16, 0, { bg: '#1f4f9a' });
+  addSign(group, signs, '入境 Arrivals', Math.min(9, hw * 0.7), 1.0, hw * 0.45, 4.05, hd + 0.16, 0, { bg: '#1d7a3a' });
   // hall: check-in counters, flight board, seating, columns, security arch
   B.box(-hw + 0.3, hw - 0.3, 0.06, 0.12, -hd + 0.3, hd - 0.3, 0xe2ddd0);
   for (let i = -2; i <= 2; i++)
     glow.box(i * w * 0.17 - 2.4, i * w * 0.17 + 2.4, h - 1.1, h - 0.95, -3.5, 3.5, 0xfff6e0);
+  // interior props scale with the module (r15): fixed-size counters at
+  // scaled spacing merged into a wall across the centre through-route
+  const k = scale;
+  // fewer counters in a small terminal: six scaled counters put the end
+  // ones squarely on the side-door walk lines
+  const nCounters = scale < 0.7 ? 4 : 6;
+  const counterSpread = nCounters === 4 ? 0.54 : 0.72;
+  const counterW = Math.min(5.2, hw * counterSpread * 2 / (nCounters - 1) * 0.8);
   let counters = 0;
-  for (let i = 0; i < 6; i++){
-    const cx = -hw * 0.72 + i * (hw * 1.44 / 5);
-    prop(B, cols, cx - 2.6, cx + 2.6, 0, 1.12, hd - 6.4, hd - 5.2, 0xdfe6ea, 'checkin-counter');
-    B.box(cx - 2.6, cx + 2.6, 1.12, 1.2, hd - 6.45, hd - 5.15, 0x1f4f9a);
-    addSign(group, signs, '報到 Check-in ' + (i + 1), 4.6, 0.72, cx, 2.75, hd - 5.1, 0, { bg: '#1f4f9a' });
+  for (let i = 0; i < nCounters; i++){
+    const cx = -hw * counterSpread + i * (hw * counterSpread * 2 / (nCounters - 1));
+    prop(B, cols, cx - counterW / 2, cx + counterW / 2, 0, 1.12, hd - 6.4 * k, hd - 5.2 * k, 0xdfe6ea, 'checkin-counter');
+    B.box(cx - counterW / 2, cx + counterW / 2, 1.12, 1.2, hd - 6.45 * k, hd - 5.15 * k, 0x1f4f9a);
+    addSign(group, signs, '報到 Check-in ' + (i + 1), Math.min(4.6, counterW + 0.6), 0.72, cx, 2.75, hd - 5.1 * k, 0, { bg: '#1f4f9a' });
     counters++;
   }
   addSign(group, signs, '航班資訊 FLIGHTS\nBR872 東京羽田 登機中\nCI220 首爾 準時\nAE391 高雄 準時',
-    11, 3.1, 0, 5.6, hd - 8.6, 0, { bg: '#10151c', color: '#ffd75e' });
+    Math.min(11, w * 0.4), 3.1, 0, 5.6, hd - 8.6 * k, 0, { bg: '#10151c', color: '#ffd75e' });
+  const seatW = Math.min(3.4, hw * 1.24 / 5 * 0.8);
   for (let r = 0; r < 2; r++) for (let i = 0; i < 6; i++){
     const cx = -hw * 0.62 + i * (hw * 1.24 / 5);
-    prop(B, cols, cx - 1.7, cx + 1.7, 0, 0.58, -1.5 + r * 3.4, -0.7 + r * 3.4, 0x3a5a7a, 'seat-row');
+    prop(B, cols, cx - seatW / 2, cx + seatW / 2, 0, 0.58, (-1.5 + r * 3.4) * k, (-0.7 + r * 3.4) * k, 0x3a5a7a, 'seat-row');
   }
-  for (const cx of [-hw * 0.62, -hw * 0.28, hw * 0.28, hw * 0.62]) for (const cz of [-hd * 0.45, hd * 0.35]){
+  // columns between the door lines, never on a door walk-through line
+  for (const cx of [-hw * 0.48, -hw * 0.16, hw * 0.16, hw * 0.48]) for (const cz of [-hd * 0.45, hd * 0.35]){
     B.cyl(cx, cz, 0.42, 0, h - 0.4, 0xc8ccd0, 10);
     cols.push({ x: cx, z: cz, hx: 0.44, hz: 0.44, y0: 0, y1: h - 0.4, label: 'column' });
   }
   // security arch row before the airside doors (walk through the arches)
+  const archGap = Math.min(1.5, w * 0.045);
   for (const ax of [-0.3, 0, 0.3]){
     const cx = ax * w;
     for (const s of [-1, 1])
-      prop(B, cols, cx + s * 1.5 - 0.28, cx + s * 1.5 + 0.28, 0, 2.6, -hd + 4.6, -hd + 5.4, 0x9fb2bc, 'security-arch');
-    B.box(cx - 1.8, cx + 1.8, 2.6, 2.95, -hd + 4.6, -hd + 5.4, 0x9fb2bc);
-    glow.box(cx - 1.2, cx + 1.2, 2.95, 3.05, -hd + 4.85, -hd + 5.15, 0x3cff6a);
+      prop(B, cols, cx + s * archGap - 0.28, cx + s * archGap + 0.28, 0, 2.6, -hd + 4.6 * k, -hd + 5.4 * k, 0x9fb2bc, 'security-arch');
+    B.box(cx - archGap - 0.3, cx + archGap + 0.3, 2.6, 2.95, -hd + 4.6 * k, -hd + 5.4 * k, 0x9fb2bc);
+    glow.box(cx - archGap * 0.8, cx + archGap * 0.8, 2.95, 3.05, -hd + 4.85 * k, -hd + 5.15 * k, 0x3cff6a);
   }
-  addSign(group, signs, '安檢 Security', 7, 0.9, 0, 3.7, -hd + 5.5, 0, { bg: '#33404c' });
+  addSign(group, signs, '安檢 Security', Math.min(7, w * 0.3), 0.9, 0, 3.7, -hd + 5.5 * k, 0, { bg: '#33404c' });
   for (const [i, fx] of [-0.3, 0, 0.3].entries())
-    addSign(group, signs, '登機門 Gate ' + (i + 1), 6.4, 0.95, fx * w, 4.1, -hd + 0.16, 0, { bg: '#1d7a3a' });
-  addSign(group, signs, '往停機坪 To Apron', 8.5, 0.95, 0, 4.1, -hd - 0.16, Math.PI, { bg: '#1d7a3a' });
+    addSign(group, signs, '登機門 Gate ' + (i + 1), Math.min(6.4, w * 0.22), 0.95, fx * w, 4.1, -hd + 0.16, 0, { bg: '#1d7a3a' });
+  addSign(group, signs, '往停機坪 To Apron', Math.min(8.5, w * 0.34), 0.95, 0, 4.1, -hd - 0.16, Math.PI, { bg: '#1d7a3a' });
   nightGlow.box(-hw * 0.8, hw * 0.8, 0.11, 0.14, hd + 0.6, hd + 5.6, 0xffe9b8);
   const zones = [{ kind: 'info', x: 0, z: hd - 3.6, r: 4.2, label: '看報到櫃檯',
     text: name + sub + '：報到櫃檯在左手邊，安檢後往登機門到停機坪' }];
@@ -604,6 +799,9 @@ export class PoiFacilities {
     this._scanT = 0; this._lastScan = null;
     this._snap = null; this._focus = { x: 0, z: 0 };
     this._insideId = null;
+    this.bankBalance = Math.max(0, opts.bankBalance || 0);
+    this._bankPending = false;   // bank event emitted, snapshot not yet caught up
+    this._snapMoney = null; this._cashPending = 0;  // charges since last snapshot
     this._night = false;
     this._chunkIndex = null; this._names = null;
     this._chunks = new Map();      // key -> decoded chunk
@@ -615,8 +813,9 @@ export class PoiFacilities {
       this._light.name = 'poi-interior-light';
       scene.add(this._light);
     }
-    this.stats = { convenience: 0, gas: 0, hospital: 0, school: 0, temple: 0,
-      station: 0, terminal: 0, lobby: 0, facadeOnly: 0, colliders: 0, signs: 0, drawCalls: 0 };
+    this.stats = { convenience: 0, restaurant: 0, pharmacy: 0, bank: 0, gas: 0,
+      hospital: 0, school: 0, temple: 0, station: 0, terminal: 0, lobby: 0,
+      facadeOnly: 0, colliders: 0, signs: 0, drawCalls: 0, bankBalance: 0 };
   }
   // mrt.js / airport.js convention: call once with the physics world;
   // collider bodies then stream in/out with their facilities.
@@ -654,6 +853,9 @@ export class PoiFacilities {
   _caps(){
     const s = POI.stream, k = this.quality === 'low' ? 0.6 : this.quality === 'medium' ? 0.85 : 1;
     return { convenience: Math.max(2, Math.round(s.convenience.cap * k)),
+      restaurant: Math.max(1, Math.round(s.restaurant.cap * k)),
+      pharmacy: Math.max(1, Math.round(s.pharmacy.cap * k)),
+      bank: Math.max(1, Math.round(s.bank.cap * k)),
       gas: Math.max(1, Math.round(s.gas.cap * k)),
       facade: Math.max(3, Math.round(s.facade.cap * k)) };
   }
@@ -697,15 +899,16 @@ export class PoiFacilities {
     }
     this._scanT = 0;   // new data may unlock placements
   }
-  // buildings + labels + convenience POIs near (x,z) from whatever data is
+  // buildings + labels + convenience/shop POIs near (x,z) from whatever data is
   // loaded: city chunks inside Taipei, island tiles outside it.
   _nearbyData(x, z, r){
     const buildings = [], labels = [], pois = [];
     if (this.inCity(x, z, 120)){
       for (const ch of this._chunks.values()){
         for (const p of ch.pois)
-          if (p.kind === 'convenience' && dist(p.point[0], p.point[1], x, z) < r + 200)
-            pois.push({ id: p.id, x: p.point[0], z: p.point[1] });
+          if ((p.kind === 'convenience' || SHOP_KINDS.includes(p.kind)) &&
+              dist(p.point[0], p.point[1], x, z) < r + 200)
+            pois.push({ id: p.id, kind: p.kind, x: p.point[0], z: p.point[1] });
         for (const b of ch.buildings){
           const c = polyCentroid(b.polygon);
           if (dist(c[0], c[1], x, z) > r + 160) continue;
@@ -803,15 +1006,19 @@ export class PoiFacilities {
     const S = POI.stream, caps = this._caps(), want = new Map();
     const taken = [];   // [x,z,spacing] of accepted placements
     const spaced = (px, pz, sp) => taken.every(([tx, tz, ts]) => dist(px, pz, tx, tz) >= Math.max(sp, ts));
+    // cross-kind spacing for the r15 shops: another kind's own spacing
+    // (gas 520 m) must not blanket-ban shops around it; cap it at 110 m,
+    // still far beyond any footprint overlap
+    const spacedShop = (px, pz, sp) => taken.every(([tx, tz, ts]) =>
+      dist(px, pz, tx, tz) >= Math.max(sp, Math.min(ts, 110)));
     const accept = (id, desc, sp) => { want.set(id, desc); taken.push([desc.x, desc.z, sp]); };
     for (const f of this.active.values())
-      if (dist(f.x, f.z, x, z) < (S[f.kind === 'terminal' ? 'terminal' :
-          f.kind === 'gas' ? 'gas' : f.kind === 'convenience' ? 'convenience' : 'facade'].drop))
+      if (dist(f.x, f.z, x, z) < (S[f.kind] || S.facade).drop)
         accept(f.id, { existing: f, x: f.x, z: f.z, kind: f.kind }, 0);
     const data = this._nearbyData(x, z, Math.max(S.facade.build, S.convenience.build));
     // -- convenience: real POIs in Taipei, procedural cells outside --
     let nConv = [...want.values()].filter(d => d.kind === 'convenience').length;
-    const poiStores = data.pois
+    const poiStores = data.pois.filter(p => p.kind === 'convenience')
       .map(p => ({ ...p, d: dist(p.x, p.z, x, z) }))
       .filter(p => p.d < S.convenience.build).sort((a, b) => a.d - b.d);
     for (const p of poiStores){
@@ -910,6 +1117,60 @@ export class PoiFacilities {
       accept(id, { kind: cand.kind, ...site }, S.facade.spacing);
       nFacade++; perKind[cand.kind] = (perKind[cand.kind] || 0) + 1;
     }
+    // -- restaurant / pharmacy / bank: real POIs if a re-fetch ever ships
+    // them, procedural hash cells otherwise (island-wide, Taipei too;
+    // spacing vs already-accepted stores/facades keeps them from
+    // overlapping a real store or entrance; facades site first) --
+    for (const kind of SHOP_KINDS){
+      const cfg = S[kind], size = POI.shop[kind];
+      let n = [...want.values()].filter(d => d.kind === kind).length;
+      const real = data.pois.filter(p => p.kind === kind)
+        .map(p => ({ ...p, d: dist(p.x, p.z, x, z) }))
+        .filter(p => p.d < cfg.build).sort((a, b) => a.d - b.d);
+      for (const p of real){
+        if (n >= caps[kind]) break;
+        const id = kind + '-poi-' + p.id;
+        if (want.has(id)) continue;
+        const rp = this.roadPoint(p.x, p.z, 160);
+        let side = 1;
+        if (rp){ const nn = [Math.cos(rp.yaw), -Math.sin(rp.yaw)];
+          side = Math.sign((p.x - (rp.cx ?? rp.x)) * nn[0] + (p.z - (rp.cz ?? rp.z)) * nn[1]) || 1; }
+        const site = this._siteBesideRoad(p.x, p.z, size.w + 3, size.d + 3.4,
+          { sidePref: side, maxRoad: 160 });
+        if (!site || !spacedShop(site.x, site.z, cfg.spacing)) continue;
+        accept(id, { kind, ...site, variant: Math.floor(poiHash(p.id, 11) * 4),
+          source: 'OSM POI ' + p.id }, cfg.spacing);
+        n++;
+      }
+      const cell = POI.cells[kind].size, cells = [];
+      for (let i = Math.floor((x - cfg.build) / cell); i <= Math.floor((x + cfg.build) / cell); i++)
+      for (let j = Math.floor((z - cfg.build) / cell); j <= Math.floor((z + cfg.build) / cell); j++)
+        cells.push([i, j]);
+      cells.sort((a, b) => dist((a[0] + 0.5) * cell, (a[1] + 0.5) * cell, x, z) -
+                           dist((b[0] + 0.5) * cell, (b[1] + 0.5) * cell, x, z));
+      const seed = kind === 'restaurant' ? 101 : kind === 'pharmacy' ? 211 : 307;
+      for (const [i, j] of cells){
+        if (n >= caps[kind]) break;
+        if (poiHash(i + seed, j - seed) > POI.cells[kind].chance) continue;
+        const id = kind + '-cell-' + i + ',' + j;
+        if (want.has(id)) continue;
+        let site = null;
+        for (let k = 0; k < 8 && !site; k++){
+          const ax = (i + 0.15 + 0.7 * poiHash(i + seed + k * 17, j + 31)) * cell;
+          const az = (j + 0.15 + 0.7 * poiHash(i + 43, j - seed + k * 23)) * cell;
+          if (dist(ax, az, x, z) > cfg.build + cell * 0.5) continue;
+          const cand = this._siteBesideRoad(ax, az, size.w + 3, size.d + 3.4, { maxRoad: 380 });
+          // keep the sited shop inside (roughly) the build ring so a far
+          // road-snap does not eat the cap while nearer cells go unbuilt
+          if (cand && dist(cand.x, cand.z, x, z) <= cfg.build + 140 &&
+              spacedShop(cand.x, cand.z, cfg.spacing)) site = cand;
+        }
+        if (!site) continue;
+        accept(id, { kind, ...site, variant: Math.floor(poiHash(i + seed, j + 3) * 4),
+          source: 'procedural cell' }, cfg.spacing);
+        n++;
+      }
+    }
     // -- airport terminals at verified anchors --
     for (const t of AIRPORT_TERMINALS){
       if (dist(t.x, t.z, x, z) > S.terminal.build) continue;
@@ -992,6 +1253,40 @@ export class PoiFacilities {
         this.islandData.loadTile(tx, tz);
     const probe = this.coverAt(t.x, t.z);
     if (probe === null || probe === undefined) return null;   // tiles not in yet
+    // Apron polygons near the anchor (r15): coverAt only stamps a band
+    // round an apron outline, so the interior of a big apron reads as
+    // free ground and the search below happily sited a terminal in the
+    // middle of it (花蓮）. Reject any footprint whose centre/corners
+    // fall inside an apron/helipad outline; aerodrome is the whole
+    // airport boundary and does not count.
+    const apronPolys = [];
+    if (this.islandData && this.islandData.tiles)
+      for (const tile of this.islandData.tiles.values()){
+        if (Math.hypot(tile.cx - t.x, tile.cz - t.z) > 1600) continue;
+        for (const a of tile.aero){
+          const kind = AERO_KINDS[a.kind];
+          if (kind !== 'apron' && kind !== 'helipad') continue;
+          let x0 = 1e18, x1 = -1e18, z0 = 1e18, z1 = -1e18;
+          for (let k = 0; k < a.pts.length; k += 2){
+            const px = a.pts[k] + tile.cx, pz = a.pts[k + 1] + tile.cz;
+            x0 = Math.min(x0, px); x1 = Math.max(x1, px);
+            z0 = Math.min(z0, pz); z1 = Math.max(z1, pz);
+          }
+          if (x1 < t.x - 500 || x0 > t.x + 500 || z1 < t.z - 500 || z0 > t.z + 500) continue;
+          apronPolys.push({ pts: a.pts, cx: tile.cx, cz: tile.cz, x0, x1, z0, z1 });
+        }
+      }
+    const inApron = (x, z) => apronPolys.some(p => {
+      if (x < p.x0 || x > p.x1 || z < p.z0 || z > p.z1) return false;
+      let inside = false;
+      const q = p.pts;
+      for (let i = 0, j = q.length - 2; i < q.length; j = i, i += 2){
+        const xi = q[i] + p.cx, zi = q[i + 1] + p.cz;
+        const xj = q[j] + p.cx, zj = q[j + 1] + p.cz;
+        if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+      }
+      return inside;
+    });
     let best = null;
     for (const scale of [t.scale, t.scale * 0.8, t.scale * 0.62]){
       const w = POI.terminal.w * scale, d = POI.terminal.d * scale;
@@ -1006,19 +1301,36 @@ export class PoiFacilities {
           for (const [lx, lz] of [[-w / 2, -d / 2], [w / 2, -d / 2], [-w / 2, d / 2], [w / 2, d / 2], [0, 0]]){
             const [wx, wz] = poiLocalToWorld(f, lx, lz);
             const cov = this.coverAt(wx, wz);
-            if (cov === 1 || cov === 2 || cov === 3){ bad = true; break; }
+            if (cov === 1 || cov === 2 || cov === 3 || inApron(wx, wz)){ bad = true; break; }
           }
           if (bad) continue;
           if (!this._freeRect(cx, cz, yaw, w + 3, d + 7, { maxSlope: 3 })) continue;
           const [fx, fz] = poiLocalToWorld(f, 0, d / 2 + 4);
           const rp = this.roadPoint(fx, fz, 220);
           const roadD = rp ? dist(rp.cx ?? rp.x, rp.cz ?? rp.z, fx, fz) : 999;
-          let apron = 0;
+          let apron = 0, airsideBlocked = 0;
           for (const ahead of [35, 80, 140, 210]){
             const [ax, az] = poiLocalToWorld(f, 0, -d / 2 - ahead);
-            if (this.coverAt(ax, az) === 3) apron++;
+            const cov = this.coverAt(ax, az);
+            if (cov === 3) apron++;
+            // a building on the airside walk to the apron (r15 花蓮：
+            // terminal sheds between the doors and the apron) — the
+            // player must be able to walk out to the pavement
+            else if (cov === 2 && !apron) airsideBlocked++;
           }
-          const score = apron * 60 - Math.max(0, roadD - 25) * 0.7 - Math.hypot(ox, oz) * 0.22
+          // landside: the entrance should face the road the player
+          // arrives on, not a shed or the airfield (r15 花蓮/嘉義：
+          // apron probes alone turned entrances away from the street)
+          let landRoad = 0, landBlocked = 0;
+          for (const ahead of [15, 30, 45, 60]){
+            const [lx2, lz2] = poiLocalToWorld(f, 0, d / 2 + ahead);
+            const cov = this.coverAt(lx2, lz2);
+            if (cov === 1) landRoad++;
+            else if ((cov === 2 || cov === 3) && !landRoad) landBlocked++;
+          }
+          const score = apron * 60 - airsideBlocked * 45
+            + landRoad * 18 - landBlocked * 35
+            - Math.max(0, roadD - 25) * 0.7 - Math.hypot(ox, oz) * 0.22
             - (t.scale - scale) * 120;
           if (!best || score > best.score)
             best = { x: cx, z: cz, yaw, scale, score, roadD: Math.round(roadD), apron,
@@ -1036,6 +1348,12 @@ export class PoiFacilities {
     let f;
     if (desc.kind === 'convenience')
       f = buildConvenienceStore({ brand: POI.brands.convenience[desc.variant % 4], variant: desc.variant });
+    else if (desc.kind === 'restaurant')
+      f = buildRestaurant({ brand: POI.brands.restaurant[desc.variant % 4], variant: desc.variant });
+    else if (desc.kind === 'pharmacy')
+      f = buildPharmacy({ brand: POI.brands.pharmacy[desc.variant % 4], variant: desc.variant });
+    else if (desc.kind === 'bank')
+      f = buildBank({ brand: POI.brands.bank[desc.variant % 4], variant: desc.variant });
     else if (desc.kind === 'gas')
       f = buildGasStation({ brand: POI.brands.gas[desc.variant % 3], variant: desc.variant });
     else if (desc.kind === 'terminal')
@@ -1064,8 +1382,9 @@ export class PoiFacilities {
     if (this._insideId === id) this._insideId = null;
   }
   _refreshStats(){
-    const s = { convenience: 0, gas: 0, hospital: 0, school: 0, temple: 0, station: 0,
-      terminal: 0, lobby: 0, facadeOnly: 0, colliders: 0, signs: 0, drawCalls: 0 };
+    const s = { convenience: 0, restaurant: 0, pharmacy: 0, bank: 0, gas: 0,
+      hospital: 0, school: 0, temple: 0, station: 0, terminal: 0, lobby: 0,
+      facadeOnly: 0, colliders: 0, signs: 0, drawCalls: 0, bankBalance: this.bankBalance };
     for (const f of this.active.values()){
       s[f.kind] = (s[f.kind] || 0) + 1;
       if (FACADE_LABEL[f.kind]) (f.lobby ? s.lobby++ : s.facadeOnly++);
@@ -1083,6 +1402,13 @@ export class PoiFacilities {
     if (!focus) return events;
     this._focus = { x: focus.x, z: focus.z };
     this._snap = snap;
+    if (snap.money !== undefined && snap.money !== this._snapMoney){
+      this._snapMoney = snap.money; this._cashPending = 0;
+    }
+    if (snap.bankBalance !== undefined){
+      if (snap.bankBalance === this.bankBalance) this._bankPending = false;
+      else if (!this._bankPending) this.bankBalance = Math.max(0, snap.bankBalance);
+    }
     if (!!snap.night !== this._night) this.setNight(!!snap.night);
     this._ensureData(focus.x, focus.z);
     this._scanT -= dt;
@@ -1109,7 +1435,9 @@ export class PoiFacilities {
       if (d < nd){ nd = d; nearest = f; }
       if (!f.interior || d > 60) continue;
       const [lx, lz] = poiWorldToLocal(f, focus.x, focus.z);
-      const hw = (f.kind === 'terminal' ? POI.terminal.w : f.kind === 'gas' ? 6 : 9);
+      const hw = (f.kind === 'terminal' ? POI.terminal.w / 2
+        : POI.shop[f.kind] ? POI.shop[f.kind].w / 2
+        : f.kind === 'convenience' ? POI.store.w / 2 : f.kind === 'gas' ? 6 : 9);
       if (Math.abs(lx - f.interior.x) < hw && Math.abs(lz - f.interior.z) < 8) inside = f;
     }
     if (inside && this._insideId !== inside.id){
@@ -1156,6 +1484,12 @@ export class PoiFacilities {
         const cost = Math.round(P.repairPerHealth * Math.max(0, 100 - (snap.carHealth ?? 100)));
         return '按 F 加油（$' + P.fuel + '）' + (repair && cost > 0 ? '・按 H 修車保養（$' + cost + '）' : '');
       }
+      case 'meal': return '按 F ' + hit.zone.label + '（$' + P.meal + '，回血 +' + P.mealHealth + '）';
+      case 'medicine': return '按 F ' + hit.zone.label + '（$' + P.medicine + '，回血 +' + P.medicineHealth + '）';
+      case 'bank': return '按 F 存款 $' + Math.min(P.bankStep, Math.max(0, (snap.money ?? 0) + this._cashPending)) +
+        '（存款餘額 $' + this.bankBalance + '）';
+      case 'atm': return '按 F ATM 提款 $' + Math.min(P.bankStep, this.bankBalance) +
+        '（存款餘額 $' + this.bankBalance + '）';
       case 'heal': return '按 F ' + hit.zone.label + '（$' + P.heal + '，回滿血）';
       case 'bless': return '按 F 參拜';
       case 'info': return '按 F ' + hit.zone.label;
@@ -1170,12 +1504,14 @@ export class PoiFacilities {
     const hit = this._zone(action);
     if (!hit) return events;
     const P = POI.prices, snap = this._snap || {};
-    const money = snap.money ?? 0;
+    // cash already committed since the last snapshot counts against the
+    // balance, so mashing F cannot spend/deposit the same money twice
+    const money = (snap.money ?? 0) + this._cashPending;
     const emit = ev => { events.push(ev); if (this.onEvent) this.onEvent(ev); };
     const toast = (text, seconds = 2.6) => emit({ type: 'toast', text, seconds });
     const charge = (cost, reason) => {
       if (money < cost){ toast(hit.f.name + '：需要 $' + cost + '，錢不夠'); return false; }
-      if (cost > 0) emit({ type: 'money', delta: -cost, reason });
+      if (cost > 0){ this._cashPending -= cost; emit({ type: 'money', delta: -cost, reason }); }
       return true;
     };
     switch (hit.zone.kind){
@@ -1199,6 +1535,38 @@ export class PoiFacilities {
         toast(hit.f.name + '：修車保養完成 -$' + cost);
         break;
       }
+      case 'meal':
+        if ((snap.health ?? 100) >= 100){ toast(hit.f.name + '：吃飽了，先逛逛就好'); break; }
+        if (!charge(P.meal, 'restaurant')) break;
+        emit({ type: 'health', delta: P.mealHealth, reason: 'restaurant' });
+        toast(hit.f.name + '：吃了一餐 -$' + P.meal + '，回血 +' + P.mealHealth);
+        break;
+      case 'medicine':
+        if ((snap.health ?? 100) >= 100){ toast(hit.f.name + '：血量已滿，不用買藥'); break; }
+        if (!charge(P.medicine, 'pharmacy')) break;
+        emit({ type: 'health', delta: P.medicineHealth, reason: 'pharmacy' });
+        toast(hit.f.name + '：買了藥 -$' + P.medicine + '，回血 +' + P.medicineHealth);
+        break;
+      case 'bank': {
+        const amount = Math.min(P.bankStep, Math.max(0, money));
+        if (amount <= 0){ toast(hit.f.name + '：身上沒有現金可存（存款餘額 $' + this.bankBalance + '）'); break; }
+        this._cashPending -= amount;
+        this.bankBalance += amount; this._bankPending = true;
+        emit({ type: 'money', delta: -amount, reason: 'bank-deposit' });
+        emit({ type: 'bank', delta: amount, balance: this.bankBalance, reason: 'bank-deposit' });
+        toast(hit.f.name + '：存款 $' + amount + '，存款餘額 $' + this.bankBalance);
+        break;
+      }
+      case 'atm': {
+        const amount = Math.min(P.bankStep, this.bankBalance);
+        if (amount <= 0){ toast(hit.f.name + '：存款餘額 $0，先到櫃檯存款'); break; }
+        this._cashPending += amount;
+        this.bankBalance -= amount; this._bankPending = true;
+        emit({ type: 'money', delta: amount, reason: 'bank-withdraw' });
+        emit({ type: 'bank', delta: -amount, balance: this.bankBalance, reason: 'bank-withdraw' });
+        toast(hit.f.name + '：ATM 提款 $' + amount + '，存款餘額 $' + this.bankBalance);
+        break;
+      }
       case 'heal':
         if ((snap.health ?? 100) >= 100){ toast(hit.f.name + '：目前不用掛號'); break; }
         if (!charge(P.heal, 'hospital')) break;
@@ -1213,12 +1581,14 @@ export class PoiFacilities {
         toast(hit.zone.text || hit.f.name, 3.4);
         break;
     }
+    this.stats.bankBalance = this.bankBalance;
     return events;
   }
   mapPoints(){
-    const icon = { convenience: '商', gas: '油', hospital: '醫', school: '校',
-      temple: '廟', station: '站', terminal: '機' };
-    const color = { convenience: '#2e9a5a', gas: '#e8a13a', hospital: '#e04a4a',
+    const icon = { convenience: '商', restaurant: '食', pharmacy: '藥', bank: '銀',
+      gas: '油', hospital: '醫', school: '校', temple: '廟', station: '站', terminal: '機' };
+    const color = { convenience: '#2e9a5a', restaurant: '#d84a3a', pharmacy: '#2a9a5a',
+      bank: '#c8a84a', gas: '#e8a13a', hospital: '#e04a4a',
       school: '#5a7ac8', temple: '#c86a2a', station: '#3a8ac8', terminal: '#8a6ad8' };
     return [...this.active.values()].map(f => ({ x: f.x, z: f.z, kind: 'poi-' + f.kind,
       label: f.name, color: color[f.kind] || '#ffffff', icon: icon[f.kind] || '・' }));
@@ -1234,7 +1604,7 @@ export class PoiFacilities {
     return out;
   }
   debugState(){
-    return { active: this.active.size, stats: { ...this.stats },
+    return { active: this.active.size, bankBalance: this.bankBalance, stats: { ...this.stats },
       facilities: [...this.active.values()].map(f => ({ id: f.id, kind: f.kind, name: f.name,
         x: Math.round(f.x), z: Math.round(f.z), lobby: f.lobby, placement: f.placement,
         signs: f.signs.length, colliders: f.colliders.length })) };

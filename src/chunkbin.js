@@ -15,6 +15,13 @@ export const BUILDING_TYPES=['yes','apartments','residential','commercial','offi
   'construction','kindergarten','guardhouse','garage','bungalow','sports_hall','other'];
 export const HIGHWAY_TYPES=['motorway','trunk','primary','secondary','tertiary','residential',
   'unclassified','service','living_street','pedestrian','footway','path','cycleway','steps','other'];
+// POI kind codes are indices into this list and are baked into the shipped
+// .bin chunks: never reorder or insert (append-only would also break the
+// code() fallback to the last entry). 'restaurant'/'bank'/'pharmacy' have
+// codes since the format was defined, but the shipped chunks contain none
+// of them (fetch-osm did not query them until r15); they only appear after
+// a re-fetch + build-chunks. Until then poiInteriors sites those shops
+// procedurally at runtime and prefers real POIs when they exist.
 export const POI_KINDS=['convenience','school','university','station','subway_entrance','restaurant',
   'cafe','bank','hospital','pharmacy','parking','park','other'];
 const code=(list,v)=>{ const i=list.indexOf(v); return i<0?list.length-1:i; };

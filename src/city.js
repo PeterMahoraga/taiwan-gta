@@ -153,13 +153,15 @@ export class CityStreamer{
       // raised sidewalks merge into the paving mesh (tint via vertex colour)
     };
     // kind -> [material, y, uv metres per repeat, tint]
+    // r15: tints multiply the concrete photo (mean ~127,116,102); the
+    // old near-white tints washed out at noon like the island sidewalks
     this.surfKinds={
-      paving:  ['paving',-0.09,2.5,0xd6d1c7],
-      campus:  ['paving',-0.08,2.5,0xcac3b6],
-      plaza:   ['paving',-0.07,2.5,0xeee3d2],
+      paving:  ['paving',-0.09,2.5,0xbdb5a4],
+      campus:  ['paving',-0.08,2.5,0xb5ad9c],
+      plaza:   ['paving',-0.07,2.5,0xd3c6ae],
       parking: ['asphalt',-0.06,4,0xc8c8c8],
       grass:   ['grass',-0.05,3,0xffffff],
-      path:    ['paving',-0.03,2,0xd9cfbe],
+      path:    ['paving',-0.03,2,0xc2b49c],
       carriage:['asphalt',0,4,0xffffff],
     };
     this.uvSidewalk=2;
@@ -256,8 +258,8 @@ export class CityStreamer{
     if(surf.sidewalk&&surf.sidewalk.length){
       let g=null; try{ g=raisedSurface(surf.sidewalk,0,0.15,this.uvSidewalk); }catch(e){ console.warn('sidewalk',e); }
       if(g){
-        // merged into the paving mesh, tinted like the old sidewalk material
-        col.set(0xe4ddd0).convertSRGBToLinear();
+        // merged into the paving mesh (r15: darker warm tint, noon wash-out)
+        col.set(0xc9c0ae).convertSRGBToLinear();
         const c=new Float32Array(g.attributes.position.count*3);
         for(let i=0;i<c.length;i+=3){ c[i]=col.r; c[i+1]=col.g; c[i+2]=col.b; }
         g.setAttribute('color',new THREE.BufferAttribute(c,3));
@@ -313,7 +315,7 @@ export class CityStreamer{
   // mid LOD: one untextured mesh, kinds told apart by vertex colour
   buildSurfacesFar(surf,group){
     const geos=[], col=new THREE.Color();
-    const flat={...this.surfKinds,sidewalk:['paving',0.15,1,0xb8b2a6]};
+    const flat={...this.surfKinds,sidewalk:['paving',0.15,1,0x9a9484]};
     const far={asphalt:0x55585c,paving:null,grass:0x5d7f45};
     for(const [k,[mat,y,,tint]] of Object.entries(flat)){
       if(!surf[k]||!surf[k].length) continue;

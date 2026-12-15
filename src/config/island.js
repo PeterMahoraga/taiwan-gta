@@ -48,13 +48,18 @@ export const ISLAND_LOOK = {
   roadWidth: { motorway: 15, trunk: 13, primary: 11, secondary: 9, tertiary: 7.5, residential: 5.5, unclassified: 5,
     service: 3.6, living_street: 4.5, pedestrian: 4, footway: 1.8, path: 1.4, cycleway: 2, steps: 1.6, other: 4 },
   roadRank: { motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, residential: 1, unclassified: 1 },
-  pathColor: 0xb3a284,
+  pathColor: 0x8a7a5e,   // r15: was 0xb3a284, washed pale at noon like the sidewalks
   // road furniture bands drawn under every surface road (src/island.js):
-  // a pale sidewalk/shoulder ribbon `walk` m wider than the carriageway and
+  // a sidewalk/shoulder ribbon `walk` m wider than the carriageway and
   // a dark kerb-shadow ribbon `kerb` m wider, so the asphalt meets the
-  // ground with an edge instead of floating on it. Colours multiply the
-  // paved detail texture. `tint` darkens the asphalt photo itself.
-  roadEdge: { walk: 3.0, walkWide: 1.8, kerb: 0.9, walkCol: [0.62, 0.60, 0.56], kerbCol: [0.30, 0.29, 0.27], tint: 0.84 },
+  // ground with an edge instead of floating on it. Colours are LINEAR
+  // vertex colours multiplying the paved detail texture (~0.8 mean):
+  // r15 noon screenshots were still washed out because walkCol 0.62
+  // linear is sRGB ~0.81 before the texture — a near-white sheet under
+  // the 2.85 noon sun. 0.21 linear x texture ~= 0.17 albedo (warm
+  // mid-grey, SA pavement), still well clear of the asphalt.
+  // `tint` darkens the asphalt photo itself.
+  roadEdge: { walk: 3.0, walkWide: 1.8, kerb: 0.9, walkCol: [0.21, 0.20, 0.175], kerbCol: [0.11, 0.105, 0.095], tint: 0.84 },
   // painted lines on island roads within ISLAND.lod.minor (none on paths and bridges):
   // a two-way road gets a yellow centre line (double above dbl m wide, dashed
   // below), a one-way road at least lane m wide a dashed white lane line, a

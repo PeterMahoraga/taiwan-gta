@@ -443,6 +443,9 @@ function toFeatures(el) {
   }
   if (
     tags.shop === 'convenience' ||
+    tags.amenity === 'restaurant' ||
+    tags.amenity === 'pharmacy' ||
+    tags.amenity === 'bank' ||
     tags.amenity === 'school' ||
     tags.amenity === 'university' ||
     tags.railway === 'subway_entrance' ||

@@ -68,8 +68,12 @@ export const STREET_FURNITURE = {
     step: 5,              // ribbon segment length (corner gaps stay small)
     stepMinor: 7.5,       // minor roads: longer slabs, fewer triangles
     lift: 0.16,           // top above the road surface
-    topColor: [0.34, 0.33, 0.30],
-    kerbColor: [0.22, 0.21, 0.20],
+    // LINEAR vertex colours, no map: r15 noon wash-out — 0.34 linear
+    // is sRGB ~0.62 albedo, near-white under the 2.85 noon sun + ACES.
+    // ~0.18 linear is warm mid-grey pavement (SA hand-painted), matching
+    // the island roadEdge walk band it sits on.
+    topColor: [0.185, 0.175, 0.155],
+    kerbColor: [0.10, 0.095, 0.088],
   },
   // airside clearance: lamps/trees/sidewalks keep this far outside a
   // runway/taxiway edge or an apron/helipad outline, so making airport
