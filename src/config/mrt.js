@@ -38,5 +38,13 @@ export const MRT = {
   passengers: { seated: 10, standing: 6 },   // per car (light rail cars: half)
   fill: 0.35,          // own colour added as light on station and car surfaces (src/mrt.js withFill)
   boardRadius: 32,       // m from a station's street point: E to ride
-  station: { platform: 3.5, roof: 4.2, side: 0.6 },
+  station: { platform: 3.5, roof: 4.2, side: 0.6,
+    stairW: 4.6,         // m: escalator up, stairs, escalator down, side by side
+    slope: 1.6,          // m of run per m of rise (about 32 degrees)
+    escalator: 0.75,     // m/s the escalator carries a walker
+    psd: { under: 2.3, elev: 1.5 },   // platform screen door height (underground, elevated)
+    crowd: 5,            // people per platform side at the nearest stations
+    crowdWithin: 260,    // m from the camera: a station gets its crowd
+    crowdStations: 2,    // that many stations at most
+  },
 };

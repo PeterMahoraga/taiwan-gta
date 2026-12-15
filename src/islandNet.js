@@ -179,6 +179,17 @@ export function sidewalks(net, lcAt, blocked = () => false){
   // (a carriageway beside it, a slip road, the far side of a junction)
   const onRoad = roadTest(net.lines.filter(r => !r.bridge && !r.tunnel), SW.width / 2 + 0.1);
   const clear = (x, z) => blocked(x, z) || onRoad(x, z);
+  // a zebra is drawn only where all of it lies on its own street: not out in
+  // the middle of a wide junction, over a carriageway beside it or over
+  // another zebra (dual carriageways give a junction several nodes)
+  const other = roadTest(net.lines.filter(r => !r.bridge && !r.tunnel).map(r => ({ pts: r.pts, w: r.w, id: net.lines.indexOf(r) })), 0);
+  const zebraOk = (L, a) => {
+    const nx = -a.dz, nz = a.dx, hd = Z.depth / 2 - 0.1, hw = L.w / 2 - 0.4, id = net.lines.indexOf(L);
+    for (const [u, v] of [[0, 0], [-hd, 0], [hd, 0], [-hd, -hw], [-hd, hw], [hd, -hw], [hd, hw]])
+      if (other(a.x + a.dx * u + nx * v, a.z + a.dz * u + nz * v, id)) return false;
+    for (const q of zebras) if (Math.hypot(q.x - a.x, q.z - a.z) < Math.max(Z.depth + 1, (q.w + L.w) / 4)) return false;
+    return true;
+  };
   for (const L of net.lines) {
     if (L.w < SW.minWidth || L.bridge || L.link || L.type === 'motorway' || L.type === 'trunk') continue;
     const m = along(L.pts, L.cum, L.len / 2), lc = lcAt(m.x, m.z);
@@ -190,7 +201,7 @@ export function sidewalks(net, lcAt, blocked = () => false){
       cut.push([c.s - R, c.s + R]);
       if (L.w >= Z.minWidth) for (const dir of [-1, 1]) {
         const s = c.s + dir * (box + Z.depth / 2 + 0.2); if (s < 1 || s > L.len - 1) continue;
-        const a = along(L.pts, L.cum, s); zebras.push({ x: a.x, z: a.z, dx: a.dx, dz: a.dz, w: L.w });
+        const a = along(L.pts, L.cum, s); if (zebraOk(L, a)) zebras.push({ x: a.x, z: a.z, dx: a.dx, dz: a.dz, w: L.w });
       }
     }
     cut.sort((a, b) => a[0] - b[0]);

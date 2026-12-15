@@ -200,8 +200,11 @@ check('HUD protagonist two lines',
 {
   const traffic = new Traffic({ add() {} }, 14);
   const phases = new Set(); let stoppedOnRed = 0, movedOnGreen = 0;
+  // the player stands where the cars start (cars farther than traffic.farAway
+  // from the player are brought back near the player, so a far-away player
+  // would keep every car at the start of its road)
   for (let t = 0; t < 90 * 60; t++) {
-    traffic.update(1 / 60, { x: 0, z: 9999 });
+    traffic.update(1 / 60, { x: 0, z: 0 });
     phases.add(traffic.phase);
     for (const car of traffic.cars) {
       const light = traffic.lightFor(car.horiz ? 'ew' : 'ns');

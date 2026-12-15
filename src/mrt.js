@@ -5,6 +5,7 @@ import { TRAIN } from './config/train.js';
 import { MrtNetwork } from './mrtline.js';
 import { buildCar, buildLeaf, C as CARC, Y as CARY } from './train.js';
 import { Passengers, carLayout } from './passengers.js';
+import { Geo, frame, lbox, COL, lin, LIFT, HW, IN, stationLayout, buildStation, stationColliders, escalatorTexture, toLocal, doorUs } from './mrtStation.js';
 // The island MRT and light rail (data/mrt.json from tools/build-mrt.mjs,
 // trains run by src/mrtline.js): drawing the cars with passengers, the
 // stations (elevated, ground and underground), the viaducts the island tiles
@@ -15,67 +16,17 @@ import { Passengers, carLayout } from './passengers.js';
 // calls. Stations are built when the camera comes within MRT.stationWithin
 // and dropped past 1.5 times that.
 //
-// Riding: E within MRT.boardRadius of a station's street door (the stair tower
-// of an elevated station, the entrance of an underground one, the platform of
-// a ground one) waits on the platform for the next train either way and gets
-// on it; W/A/S/D walk in the car; E while the doors are open gets off at that
-// station's street door. In a tunnel a tunnel shell is drawn round the train
-// and the outside goes dark.
+// Stations are walkable (src/mrtStation.js): from the street exits by
+// escalator or stairs to the platform. A walker on the platform steps into a
+// standing train through an open door; W/A/S/D walk in the car; walking out of
+// an open door, or E while the doors are open, gets off onto the platform.
+// E within MRT.boardRadius of a station's street door still works as a shortcut:
+// it waits on the platform for the next train and gets on it. In a tunnel a
+// tunnel shell is drawn round the train and the outside goes dark.
 
-const LIFT = 1.25;                 // car floor above the line height (rail and deck)
-const HW = TRAIN.width / 2, IN = HW - 0.08;
 const STATION_WITHIN = 1700;
-const _c = new THREE.Color();
-const lin = h => { _c.setHex(h); return [_c.r, _c.g, _c.b]; };
-const COL = {
-  concrete: lin(0xb9b6ae), slab: lin(0xa4a29b), floor: lin(0x8d8f91), edge: lin(0xe3be2a), roof: lin(0xd7d9db), steel: lin(0x6b7178),
-  dark: lin(0x24272b), wall: lin(0xe9e6df), tile: lin(0xc9cdd0), glass: lin(0x9db4c0), door: lin(0x30353b), black: lin(0x101214),
-  tunnel: lin(0x4a4d50), tunnelFloor: lin(0x35373a), lamp: [2.2, 2.1, 1.9],
-};
-
-// ---- a geometry builder: quads in world space with vertex colours ----------
-class Geo {
-  constructor(){ this.p = new Map(); }
-  part(k){ let p = this.p.get(k); if (!p) { p = { pos: [], col: [], uv: [], idx: [] }; this.p.set(k, p); } return p; }
-  quad(k, a, b, c, d, col, uv){
-    const p = this.part(k), i = p.pos.length / 3;
-    p.pos.push(...a, ...b, ...c, ...d);
-    for (let j = 0; j < 4; j++) p.col.push(col[0], col[1], col[2]);
-    if (uv) p.uv.push(...uv); else p.uv.push(0, 0, 0, 0, 0, 0, 0, 0);
-    p.idx.push(i, i + 1, i + 2, i, i + 2, i + 3);
-  }
-  meshes(mats){
-    const out = [];
-    for (const [k, p] of this.p) {
-      if (!p.idx.length || !mats[k]) continue;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(p.pos, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(p.col, 3));
-      g.setAttribute('uv', new THREE.Float32BufferAttribute(p.uv, 2));
-      g.setIndex(p.idx); g.computeVertexNormals(); g.computeBoundingSphere();
-      const m = new THREE.Mesh(g, mats[k]); m.name = 'mrt-' + k; out.push(m);
-    }
-    return out;
-  }
-}
-// a local frame at a station: u along the line, v across (right of +u), y up
-function frame(px, pz, dx, dz){
-  const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
-  return (u, v, y) => [px + dx * u - dz * v, y, pz + dz * u + dx * v];
-}
-// box in a local frame, faces outward (inward = true: inside faces, for halls)
-function lbox(G, k, F, u0, u1, v0, v1, y0, y1, col, inward = false, skip = {}){
-  const P = (u, v, y) => F(u, v, y);
-  const sh = (c, s) => [c[0] * s, c[1] * s, c[2] * s];
-  const q = (a, b, c, d, s) => inward ? G.quad(k, d, c, b, a, sh(col, s)) : G.quad(k, a, b, c, d, sh(col, s));
-  if (!skip.top) q(P(u0, v0, y1), P(u0, v1, y1), P(u1, v1, y1), P(u1, v0, y1), 1);
-  if (!skip.bottom) q(P(u0, v0, y0), P(u1, v0, y0), P(u1, v1, y0), P(u0, v1, y0), 0.6);
-  if (!skip.v0) q(P(u0, v0, y0), P(u0, v0, y1), P(u1, v0, y1), P(u1, v0, y0), 0.85);
-  if (!skip.v1) q(P(u1, v1, y0), P(u1, v1, y1), P(u0, v1, y1), P(u0, v1, y0), 0.85);
-  if (!skip.u0) q(P(u0, v1, y0), P(u0, v1, y1), P(u0, v0, y1), P(u0, v0, y0), 0.75);
-  if (!skip.u1) q(P(u1, v0, y0), P(u1, v0, y1), P(u1, v1, y1), P(u1, v1, y0), 0.75);
-}
-
+// the line as people say it: the system's name only where the line's name lacks it
+const lineName = L => L.name.startsWith(L.sys) ? L.name : L.sys + L.name;
 // ---- station name boards: one atlas for all stations -----------------------
 const CELL_W = 256, CELL_H = 64, COLS = 8;
 function nameAtlas(entries){
@@ -98,9 +49,9 @@ function nameAtlas(entries){
 export class Mrt {
   // groundAt(x,z): the game's ground; cityRect(x,z): where the island tiles
   // draw no viaducts; skipStation(line, st, x, z): stations another system covers
-  constructor(data, { groundAt, cityRect = () => false, skipStation = () => false } = {}){
+  constructor(data, { groundAt, groundReady = () => true, cityRect = () => false, skipStation = () => false } = {}){
     this.net = new MrtNetwork(data, groundAt);
-    this.groundAt = groundAt; this.cityRect = cityRect;
+    this.groundAt = groundAt; this.groundReady = groundReady; this.cityRect = cityRect;
     this.group = new THREE.Group(); this.group.name = 'mrt';
     this.ride = null; this.wait = null; this.inTunnel = false;
     // stations, each with its street door
@@ -119,6 +70,10 @@ export class Mrt {
       s: lam(), lit: new THREE.MeshBasicMaterial({ vertexColors: true }),
       glass: new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }),
     };
+    const et = escalatorTexture();
+    this.mats.esc = withFill(new THREE.MeshLambertMaterial({ vertexColors: true, map: et }), MRT.fill);
+    this.mats.escLit = new THREE.MeshBasicMaterial({ vertexColors: true, map: et });
+    this.escTex = et;
     const atlas = nameAtlas(this.stations.map(s => ({ name: s.st.name, color: s.line.color })));
     this.atlas = atlas;
     if (atlas) this.mats.sign = new THREE.MeshBasicMaterial({ map: atlas.tex, vertexColors: true });
@@ -173,7 +128,7 @@ export class Mrt {
         const dd = (mid.x - cam.x) ** 2 + (mid.z - cam.z) ** 2, ridden = R && R.tr === tr;
         if (!ridden && dd > (MRT.drawWithin + half) ** 2) continue;
         // in a tunnel: only drawn while riding (the tunnel shell is round the ridden train)
-        if (!ridden && mid.tunnel && !(this.inTunnel && dd < 400 * 400)) continue;
+        if (!ridden && mid.tunnel && !((this.inTunnel || this.underCam) && dd < 500 * 500)) continue;
         const poses = L.carPoses(tr, tr._poses || (tr._poses = []));
         const close = dd < 420 * 420;
         for (let k = 0; k < poses.length; k++) {
@@ -235,100 +190,179 @@ export class Mrt {
     for (const m of G.meshes({ s: this.mats.s })) this.group.add(m);
   }
   // ---- stations ----------------------------------------------------------------
-  buildStation(S){
-    const { line: L, p } = S, G = new Geo(), F = frame(p.x, p.z, p.dx, p.dz);
-    const top = p.y + LIFT - 0.05, len = L.cars * L.carLen + 8, u0 = -len / 2, u1 = len / 2;
-    const vi = MRT.gauge / 2 + HW + 0.06, P = MRT.station.platform, vo = vi + P, g0 = p.ground;
-    const uv = this.atlas ? this.atlas.uv(S.idx) : null;
-    // a name board facing direction n (+1: towards +v), centred at (u,v), bottom y
-    const board = (u, v, y, n, w = 3.2, h = 0.8) => {
-      if (!uv) return; const [a, b, c, d] = uv, q = [F(u - n * w / 2, v, y), F(u + n * w / 2, v, y), F(u + n * w / 2, v, y + h), F(u - n * w / 2, v, y + h)];
-      G.quad('sign', ...q, [1, 1, 1], [a, b, c, b, c, d, a, d]);
-    };
-    const boardU = (u, v, y, n, w = 3.2, h = 0.8) => {     // facing along u
-      if (!uv) return; const [a, b, c, d] = uv, q = [F(u, v + n * w / 2, y), F(u, v - n * w / 2, y), F(u, v - n * w / 2, y + h), F(u, v + n * w / 2, y + h)];
-      G.quad('sign', ...q, [1, 1, 1], [a, b, c, b, c, d, a, d]);
-    };
-    const platforms = (k, roof) => {
-      for (const s of [-1, 1]) {
-        const a = s > 0 ? vi : -vo, b = s > 0 ? vo : -vi;
-        lbox(G, k, F, u0, u1, a, b, top - 1.2, top, COL.floor);
-        const e0 = s > 0 ? vi : -vi - 0.45, e1 = s > 0 ? vi + 0.45 : -vi;
-        lbox(G, k, F, u0, u1, e0, e1, top, top + 0.01, COL.edge, false, { bottom: true });
-        for (let u = u0 + 12; u < u1 - 6; u += 30) board(u, s * (vi + 0.6), top + 2.4, -s);
-        if (roof) {
-          // outer wall (glass above a low wall), posts and a roof
-          const w0 = s > 0 ? vo - 0.15 : -vo, w1 = s > 0 ? vo : -vo + 0.15;
-          // light rail stops at street level are open at the back: a rail, no wall
-          if (L.light && p.kind === 'ground') lbox(G, k, F, u0, u1, w0, w1, top + 0.95, top + 1.05, COL.steel, false, { bottom: true });
-          else {
-            lbox(G, k, F, u0, u1, w0, w1, top, top + 1.0, COL.slab, false, { bottom: true });
-            lbox(G, 'glass', F, u0, u1, w0 + 0.05, w1 - 0.05, top + 1.0, top + MRT.station.roof - 0.2, COL.glass, false, { bottom: true, top: true });
-          }
-          for (let u = u0; u <= u1 + 0.1; u += 10) lbox(G, k, F, u - 0.15, u + 0.15, w0, w1, top, top + MRT.station.roof, COL.steel, false, { bottom: true });
-        }
-      }
-      if (roof) lbox(G, k, F, u0 - 1, u1 + 1, -vo - 0.8, vo + 0.8, top + MRT.station.roof, top + MRT.station.roof + 0.35, COL.roof);
-    };
-    let door;
-    if (p.kind === 'elevated') {
-      platforms('s', true);
-      // track deck between the platforms (the island deck may be narrower)
-      lbox(G, 's', F, u0, u1, -vi, vi, p.y - 1.4, p.y + 0.12, COL.concrete);
-      // concourse slab under the platforms and columns to the ground
-      lbox(G, 's', F, u0 + 10, u1 - 10, -vo, vo, top - 6.2, top - 5.6, COL.slab);
-      for (let u = u0 + 6; u < u1; u += 18) for (const v of [-vo + 1.2, vo - 1.2]) lbox(G, 's', F, u - 0.6, u + 0.6, v - 0.6, v + 0.6, g0 - 0.5, top - 1.2, COL.concrete, false, { top: true });
-      // stair tower on the right side, door at the street
-      const tv0 = vo + 0.2, tv1 = vo + 5.2;
-      lbox(G, 's', F, -4, 4, tv0, tv1, g0 - 0.5, top + 3, COL.wall, false, { bottom: true });
-      lbox(G, 's', F, -4.6, 4.6, tv0 - 0.4, tv1 + 0.6, top + 3, top + 3.4, COL.roof);
-      lbox(G, 's', F, -1.6, 1.6, tv1, tv1 + 0.02, g0, g0 + 2.6, COL.door, false, { bottom: true });
-      for (let y = g0 + 4; y < top; y += 3.2) lbox(G, 'glass', F, -3.2, 3.2, tv1, tv1 + 0.03, y, y + 1.6, COL.glass);
-      board(0, tv1 + 0.05, g0 + 2.8, 1, 3.4, 0.85);
-      door = F(0, tv1 + 3, g0);
-    } else if (p.kind === 'underground') {
-      // platform hall round the tracks (seen from the train), lit
-      const hy0 = p.y - 0.5, hy1 = top + 4.2;
-      lbox(G, 'lit', F, u0 - 4, u1 + 4, -vo - 0.3, vo + 0.3, hy0, hy1, COL.wall, true, { u0: true, u1: true });
-      lbox(G, 'lit', F, u0 - 4, u1 + 4, -vi + 0.02, vi - 0.02, hy0, hy0 + 0.02, COL.tunnelFloor, false, { bottom: true });
-      platforms('lit', false);
-      for (let u = u0; u < u1; u += 6) for (const v of [-vo - 0.25, vo + 0.25]) lbox(G, 'lit', F, u, u + 2.4, v - 0.02, v + 0.02, hy1 - 0.6, hy1 - 0.5, COL.lamp);
-      for (let u = u0 + 8; u < u1 - 4; u += 24) for (const s of [-1, 1]) board(u, s * (vo + 0.26), top + 1.6, -s, 3.6, 0.9);
-      // street entrance on the right side
-      const kv0 = vo + 6, kv1 = kv0 + 3.2;
-      lbox(G, 's', F, -3.5, 3.5, kv0, kv1, g0 - 0.3, g0 + 2.9, COL.wall, false, { bottom: true });
-      lbox(G, 's', F, -3.9, 3.9, kv0 - 0.4, kv1 + 0.4, g0 + 2.9, g0 + 3.2, (() => { _c.setHex(L.color); return [_c.r, _c.g, _c.b]; })());
-      lbox(G, 's', F, -1.4, 1.4, kv1, kv1 + 0.02, g0, g0 + 2.4, COL.black, false, { bottom: true });
-      boardU(-3.52, (kv0 + kv1) / 2, g0 + 2.0, -1, 3.0, 0.75); boardU(3.52, (kv0 + kv1) / 2, g0 + 2.0, 1, 3.0, 0.75);
-      board(0, kv1 + 0.42, g0 + 3.25, 1, 3.6, 0.9);
-      door = F(0, kv1 + 3, g0);
-    } else {
-      platforms('s', true);
-      lbox(G, 's', F, u0 - 3, u0, vo - 3, vo, g0 - 0.3, top, COL.slab);   // ramp block at the start of the right platform
-      board(u0 + 6, vo + 0.9, top + 2.2, 1, 3.2, 0.8);
-      door = F(u0 - 4, vo + 2, g0);
-    }
-    const group = new THREE.Group(); group.name = 'mrt-station-' + S.st.name;
-    for (const m of G.meshes(this.mats)) group.add(m);
-    return group;
+  // Station layout, meshes and colliders: src/mrtStation.js. Built within
+  // STATION_WITHIN of the camera, dropped past 1.5 times that.
+  setPhysics(RAPIER, world){ this.RAPIER = RAPIER; this.world = world; }
+  // The layout takes the street heights where the island tiles have them; laid
+  // out on the coarse overview before, it is laid out again (not while built)
+  // once the tiles round the station are in.
+  layout(S){
+    if (S.lay && !S.lay.exact && !S.built && this.exactGround(S)) { S.lay = null; S.p.ground = undefined; S.door = null; }
+    if (S.p.ground === undefined) S.p.ground = this.groundAt(S.p.x, S.p.z);
+    if (!S.lay) { const lay = stationLayout(S, this.groundAt); lay.exact = this.exactGround(S); }
+    return S.lay;
   }
-  // street door of a station (computed without building it)
+  exactGround(S){
+    const l = Math.hypot(S.p.dx, S.p.dz) || 1, dx = S.p.dx / l, dz = S.p.dz / l;
+    for (const u of [-160, 0, 160]) for (const v of [-25, 25]) if (!this.groundReady(S.p.x + dx * u - dz * v, S.p.z + dz * u + dx * v)) return false;
+    return true;
+  }
+  buildStationMeshes(S){
+    const lay = this.layout(S);
+    const b = buildStation(S, { uv: this.atlas ? this.atlas.uv(S.idx) : null, color: S.line.color, mats: this.mats });
+    const group = new THREE.Group(); group.name = 'mrt-station-' + S.st.name;
+    for (const m of b.meshes) group.add(m);
+    for (const q of b.psd) { q.group = new THREE.Group(); for (const m of q.meshes) q.group.add(m); group.add(q.group); }
+    if (this.world) b.phys = stationColliders(this.RAPIER, this.world, lay, b);
+    b.group = group; b.doorUs = doorUs(S.line);
+    return b;
+  }
+  dropStation(S){
+    const b = S.built; this.group.remove(b.group); b.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    if (b.phys) { for (const c of b.phys.list) this.world.removeCollider(c, false); this.world.removeRigidBody(b.phys.body); }
+    this.crowdDrop(S); S.built = null;
+  }
+  // street door of a station (where its entrance meets the street; known without building it)
   doorOf(S){
     if (S.door) return S.door;
-    const { line: L, p } = S, F = frame(p.x, p.z, p.dx, p.dz), vo = MRT.gauge / 2 + HW + 0.06 + MRT.station.platform, len = L.cars * L.carLen + 8;
-    const d = p.kind === 'elevated' ? F(0, vo + 8.2, 0) : p.kind === 'underground' ? F(0, vo + 12.2, 0) : F(-len / 2 - 4, vo + 2, 0);
-    const o = F(0, vo, 0);
-    S.door = { x: d[0], y: this.groundAt(d[0], d[2]), z: d[2], yaw: Math.atan2(d[0] - o[0], d[2] - o[2]) };
+    const lay = this.layout(S), e = lay.exits.find(x => x.s === 1) || lay.exits[0], P = e.path;
+    const d = lay.F(e.door[0], e.door[1], 0), a = lay.F(...P[P.length - 2]), b = lay.F(...P[P.length - 1]);
+    S.door = { x: d[0], y: this.groundAt(d[0], d[2]), z: d[2], yaw: Math.atan2(b[0] - a[0], b[2] - a[2]) };
     return S.door;
   }
   updateStations(cam){
     for (const S of this.stations) {
       const d = Math.hypot(S.p.x - cam.x, S.p.z - cam.z);
-      if (!S.built && d < STATION_WITHIN) { S.p.ground = this.groundAt(S.p.x, S.p.z); S.built = this.buildStation(S); this.group.add(S.built); }
-      else if (S.built && d > STATION_WITHIN * 1.5) {
-        this.group.remove(S.built); S.built.traverse(o => { if (o.geometry) o.geometry.dispose(); }); S.built = null; S.door = null;
+      if (!S.built && d < STATION_WITHIN) { S.built = this.buildStationMeshes(S); this.group.add(S.built.group); this.holesDirty = true; }
+      else if (S.built && d > STATION_WITHIN * 1.5) { this.dropStation(S); this.holesDirty = true; }
+      // built on the overview heights: again once the tiles are in (not while riding into it)
+      else if (S.built && !S.lay.exact && !(this.ride && this.ride.S === S) && this.exactGround(S)) {
+        this.dropStation(S); S.built = this.buildStationMeshes(S); this.group.add(S.built.group); this.holesDirty = true;
       }
     }
+    // built stations near the camera (walker, escalators, screen doors, platforms)
+    this.near = this.stations.filter(S => S.built && Math.abs(S.p.x - cam.x) < 420 && Math.abs(S.p.z - cam.z) < 420);
+    for (const S of this.near) for (const q of S.built.psd) {
+      let open = false;
+      for (const tr of S.line.trains) if (tr.at && tr.at.st === S.st && tr.doors > 0.3 && S.line.sDir(tr.v)[1] === q.s) open = true;
+      q.group.visible = !open;
+    }
+  }
+  // street holes over the underground entrances of the built stations (src/metro.js punchHoles)
+  holes(){ const out = []; for (const S of this.stations) if (S.built) out.push(...S.built.holes); return out; }
+  // the walker leaves the street ground out in an entrance kiosk and under the street
+  walkerMode(x, y, z){
+    for (const S of this.near || []) {
+      const lay = S.lay; if (lay.kind !== 'underground') continue;
+      const [u, v] = toLocal(lay, x, z), U = lay.under;
+      if (u < U.u0 || u > U.u1 || Math.abs(v) > U.w) continue;
+      for (const e of lay.exits) {
+        const k0 = Math.min(...e.kiosk), k1 = Math.max(...e.kiosk), v0 = Math.min(e.s * e.vs, e.s * (e.vs + lay.W)), v1 = Math.max(e.s * e.vs, e.s * (e.vs + lay.W));
+        if (u > k0 - 0.2 && u < k1 + 0.2 && v > v0 - 0.15 && v < v1 + 0.15 && y < e.g + 3.5 && y > lay.top - 2) return true;
+      }
+      if (y < this.groundAt(x, z) - 1.0 && y > lay.top - 3) return true;
+    }
+    return false;
+  }
+  // highest the camera may go at (x,z) inside an underground station (under the
+  // kiosk roof, the shaft ceiling, the passage and hall ceilings), or null
+  camCap(x, z){
+    let cap = null;
+    const lower = y => { cap = cap === null ? y : Math.min(cap, y); };
+    for (const S of this.near || []) {
+      const lay = S.lay; if (lay.kind !== 'underground') continue;
+      const [u, v] = toLocal(lay, x, z), H = lay.hall;
+      if (u > H.u0 && u < H.u1 && Math.abs(v) < H.w + 0.3) lower(H.y1 - 0.4);
+      for (const e of lay.exits) {
+        const s = e.s, a = Math.min(s * (e.vs - 1), s * (e.vs + lay.W + 1)), b = Math.max(s * (e.vs - 1), s * (e.vs + lay.W + 1));
+        if (v >= Math.min(s * H.w, s * e.vs) - 0.3 && v <= Math.max(s * H.w, s * e.vs) + 0.3 && (u - e.uL) * s >= -0.3 && (u - e.uL) * s <= 4.3) lower(lay.top + 3.0 - 0.4);
+        if (v < a || v > b) continue;
+        const w = (u - e.uH) * s;                      // 0 at the shaft top, R at its foot
+        if (w < -11 || w > e.R + 4.3) continue;
+        if (w >= e.R) lower(lay.top + 3.0 - 0.4);
+        else if (w > (e.uO - e.uH) * s) lower(e.g + (lay.top - e.g) * Math.max(0, w) / e.R + 3.0 - 0.4);
+        else lower(e.g + 3.0 - 1.0);
+      }
+    }
+    return cap;
+  }
+  // the station whose underground part holds (x,y,z): its name for the screen, or null
+  underAt(x, y, z){
+    for (const S of this.near || []) {
+      const lay = S.lay; if (lay.kind !== 'underground') continue;
+      const [u, v] = toLocal(lay, x, z), U = lay.under;
+      if (u > U.u0 && u < U.u1 && Math.abs(v) < U.w && y < this.groundAt(x, z) - 0.5 && y > lay.top - 3) return S;
+    }
+    return null;
+  }
+  // escalator under a walker's feet: the horizontal carry (world m/s), or null
+  escalatorAt(x, y, z){
+    for (const S of this.near || []) {
+      const lay = S.lay; if (lay.kind === 'ground') continue;
+      const [u, v] = toLocal(lay, x, z);
+      for (const l of S.built.lanes) {
+        if (v < l.v0 || v > l.v1) continue;
+        const t = (u - l.ua) / (l.ub - l.ua); if (t < -0.02 || t > 1.02) continue;
+        const yr = l.ya + (l.yb - l.ya) * Math.max(0, Math.min(1, t)); if (Math.abs(y - yr) > 0.7) continue;
+        const k = Math.sign(l.ub - l.ua) * l.dir * MRT.station.escalator;
+        return { x: lay.dx * k, z: lay.dz * k, y: (l.yb - l.ya) / Math.abs(l.ub - l.ua) * l.dir };
+      }
+    }
+    return null;
+  }
+  // the platform under (x,y,z): { S, s (side), u, v } or null
+  platformAt(x, y, z){
+    for (const S of this.near || []) {
+      const lay = S.lay, [u, v] = toLocal(lay, x, z);
+      if (Math.abs(u) < lay.half && Math.abs(v) > lay.vi - 0.05 && Math.abs(v) < lay.vo + 0.35 && Math.abs(y - lay.top) < 0.8) return { S, s: Math.sign(v), u, v };
+    }
+    return null;
+  }
+  // the train standing at a station on one side (doors open more than `doors`)
+  trainAt(S, s, doors = 0.9){
+    for (const tr of S.line.trains) if (tr.at && tr.at.st === S.st && tr.doors > doors && S.line.sDir(tr.v)[1] === s) return tr;
+    return null;
+  }
+  // seconds until the next train stops at a station on one side
+  etaSide(S, s){
+    const L = S.line; let best = Infinity;
+    for (const tr of L.trains) {
+      if (tr.at && tr.at.st === S.st && L.sDir(tr.v)[1] === s) return 0;
+      for (const sp of L.stops) {
+        if (sp.st !== S.st || L.sDir(sp.v)[1] !== s) continue;
+        let d = sp.v - tr.v; if (d < 0) d += L.loop;
+        best = Math.min(best, d / (L.vmax * 0.75) + (tr.wait || 0) + MRT.dwell * Math.floor(d / 1100));
+      }
+    }
+    return best;
+  }
+  destOf(L, s){ return (s > 0 ? L.stations[L.stations.length - 1] : L.stations[0]).name; }
+  // walking into an open door from the platform gets on
+  walkBoard(x, y, z, mx, mz, dt){
+    const P = this.platformAt(x, y, z);
+    if (!P || this.ride) { this.inT = 0; return false; }
+    const tr = this.trainAt(P.S, P.s), lay = P.S.lay;
+    const toward = -(mx * -lay.dz + mz * lay.dx) * P.s;     // speed toward the track
+    if (!tr || Math.abs(P.v) > lay.vi + 0.9 || toward < 0.8) { this.inT = 0; return false; }
+    let near = Infinity; for (const du of P.S.built.doorUs || []) near = Math.min(near, Math.abs(du - P.u));
+    if (near > 1.0) { this.inT = 0; return false; }
+    this.inT = (this.inT || 0) + dt;
+    if (this.inT < 0.15) return false;
+    this.inT = 0; this.boardAt(tr, P.S, P.u); return true;
+  }
+  // E on a platform: on the train standing there; 'none' when no train is in
+  platformBoard(x, y, z){
+    const P = this.platformAt(x, y, z); if (!P) return null;
+    const tr = this.trainAt(P.S, P.s, 0.5); if (!tr) return 'none';
+    let best = P.u, bd = Infinity; for (const du of P.S.built.doorUs || []) if (Math.abs(du - P.u) < bd) { bd = Math.abs(du - P.u); best = du; }
+    this.boardAt(tr, P.S, best); return 'boarded';
+  }
+  boardAt(tr, S, u){
+    const L = tr.line, dir = L.sDir(tr.v)[1], half = L.cars * L.carLen / 2;
+    const k = Math.max(0, Math.min(L.cars - 1, Math.round((half - dir * u) / L.carLen - 0.5)));
+    const uc = dir * (half - (k + 0.5) * L.carLen), hz = (L.carLen - 0.4) / 2 - (k === 0 || k === L.cars - 1 ? 3.2 : 0.6);
+    this.ride = { line: L, tr, k, x: -(IN - 0.5), z: Math.max(-hz, Math.min(hz, (u - uc) * dir)), yawRel: Math.PI / 2, S, camZ: null };
+    this.wait = null; this.wantOut = false; this.outT = 0;
   }
   // ---- tunnel shell round the ridden train -----------------------------------
   buildTunnelShell(){
@@ -357,38 +391,39 @@ export class Mrt {
   }
   // Footprint test for the island tiles' OSM buildings: a building is left out
   // when its centre or any corner lies on a station's footprint (the station
-  // with its stair tower, or the street entrance of an underground station),
+  // with its stair hall, or the entrance kiosks of an underground station),
   // or when its outline covers the middle of that footprint.
   // poly: the building outline in tile coordinates, ox/oz: the tile origin.
   inStation(x, z, poly, ox = 0, oz = 0){
     if (!this._grid) {
       this._grid = new Map();
-      const vo = MRT.gauge / 2 + HW + 0.06 + MRT.station.platform;
       for (const S of this.stations) {
-        const p = S.p, l = Math.hypot(p.dx, p.dz) || 1, half = (S.line.cars * S.line.carLen + 8) / 2;
-        S.foot = p.kind === 'underground'
-          ? { dx: p.dx / l, dz: p.dz / l, u0: -6, u1: 6, v0: vo + 4, v1: vo + 16 }
-          : { dx: p.dx / l, dz: p.dz / l, u0: -half - 4, u1: half + 4, v0: -vo - 4, v1: vo + 9 };
-        const k = Math.floor(p.x / 400) + ',' + Math.floor(p.z / 400);
-        if (!this._grid.has(k)) this._grid.set(k, []); this._grid.get(k).push(S);
+        const lay = this.layout(S);
+        let r = 120; for (const f of lay.foot) r = Math.max(r, 120 + Math.hypot(Math.max(-f.u0, f.u1), Math.max(-f.v0, f.v1)));
+        for (let gx = Math.floor((S.p.x - r) / 400); gx <= Math.floor((S.p.x + r) / 400); gx++)
+          for (let gz = Math.floor((S.p.z - r) / 400); gz <= Math.floor((S.p.z + r) / 400); gz++) {
+            const k = gx + ',' + gz; if (!this._grid.has(k)) this._grid.set(k, []); this._grid.get(k).push(S);
+          }
       }
     }
-    const inF = (S, X, Z) => { const f = S.foot, ex = X - S.p.x, ez = Z - S.p.z, u = ex * f.dx + ez * f.dz, v = -ex * f.dz + ez * f.dx;
-      return u > f.u0 && u < f.u1 && v > f.v0 && v < f.v1; };
-    const gx = Math.floor(x / 400), gz = Math.floor(z / 400);
+    const inF = (S, X, Z) => { const [u, v] = toLocal(S.lay, X, Z);
+      for (const f of S.lay.foot) if (u > f.u0 && u < f.u1 && v > f.v0 && v < f.v1) return true; return false; };
+    const seen = new Set(), gx = Math.floor(x / 400), gz = Math.floor(z / 400);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const S of this._grid.get((gx + i) + ',' + (gz + j)) || []) {
+      if (seen.has(S)) continue; seen.add(S);
       if (inF(S, x, z)) return true;
       if (!poly) continue;
       for (const q of poly) if (inF(S, ox + q[0], oz + q[1])) return true;
       // footprint middle inside the outline (a large building over a small entrance)
-      const f = S.foot, um = (f.u0 + f.u1) / 2, vm = (f.v0 + f.v1) / 2;
-      const px = S.p.x + um * f.dx - vm * f.dz - ox, pz = S.p.z + um * f.dz + vm * f.dx - oz;
-      let inside = false;
-      for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
-        const [xa, za] = poly[a], [xb, zb] = poly[b];
-        if ((za > pz) !== (zb > pz) && px < (xb - xa) * (pz - za) / (zb - za) + xa) inside = !inside;
+      for (const f of S.lay.foot) {
+        const c = S.lay.F((f.u0 + f.u1) / 2, (f.v0 + f.v1) / 2, 0), px = c[0] - ox, pz = c[2] - oz;
+        let inside = false;
+        for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+          const [xa, za] = poly[a], [xb, zb] = poly[b];
+          if ((za > pz) !== (zb > pz) && px < (xb - xa) * (pz - za) / (zb - za) + xa) inside = !inside;
+        }
+        if (inside) return true;
       }
-      if (inside) return true;
     }
     return false;
   }
@@ -438,26 +473,37 @@ export class Mrt {
     const L = R.line, half = (L.carLen - 0.4) / 2 - (R.k === 0 || R.k === L.cars - 1 ? 3.2 : 0.6);
     R.x = Math.max(-IN + 0.5, Math.min(IN - 0.5, R.x + lx * dt));
     R.z = Math.max(-half, Math.min(half, R.z + lz * dt));
+    // walking out of an open door (door side: -x) gets off
+    const zs = (L.carLen - 0.4) / TRAIN.body, atDoor = TRAIN.doors.some(d => Math.abs(R.z - d * zs) < 0.75);
+    if (this.canAlight() && atDoor && R.x <= -IN + 0.52 && lx < -0.5) { this.outT = (this.outT || 0) + dt; if (this.outT > 0.25) this.wantOut = true; }
+    else this.outT = 0;
     return this.riderPose();
   }
   canAlight(){ const t = this.ride && this.ride.tr; return !!t && !!t.at && t.doors > 0.9; }
+  // off at the station the train stands at: onto the platform beside the
+  // rider's door when the station is built, else at its street door
   alight(){
     if (!this.canAlight()) return null;
-    const R = this.ride, S = this.stations.find(s => s.line === R.line && s.st === R.tr.at.st);
-    this.ride = null;
+    const R = this.ride, tr = R.tr, S = this.stations.find(s => s.line === R.line && s.st === tr.at.st), rp = this.riderPose();
+    this.ride = null; this.wantOut = false; this.outT = 0;
     if (!S) return null;
+    if (S.built) {
+      const lay = S.lay, s = R.line.sDir(tr.v)[1], [u] = toLocal(lay, rp.x, rp.z), uu = Math.max(-lay.half + 1.5, Math.min(lay.half - 1.5, u));
+      const q = lay.F(uu, s * (lay.vi + 1.2), lay.top), o = lay.F(uu, 0, lay.top);
+      return { x: q[0], y: lay.top, z: q[2], yaw: Math.atan2(q[0] - o[0], q[2] - o[2]), name: S.st.name, platform: true };
+    }
     const D = this.doorOf(S); return { x: D.x, y: D.y, z: D.z, yaw: D.yaw, name: S.st.name };
   }
   label(){
     const R = this.ride;
     if (R) {
       const L = R.line, tr = R.tr, destName = (tr.v < L.H ? L.stations[L.stations.length - 1] : L.stations[0]).name;
-      if (tr.at && tr.doors > 0.3) return `${L.sys}${L.name}　${tr.at.st.name} 站　按 E 下車` + (tr.at.end ? '（終點站）' : '');
-      const nx = L.stops[tr.next]; return `${L.sys}${L.name} 往 ${destName}　下一站 ${nx ? nx.st.name : ''}`;
+      if (tr.at && tr.doors > 0.3) return `${lineName(L)}　${tr.at.st.name} 站　走出車門或按 E 下車` + (tr.at.end ? '（終點站）' : '');
+      const nx = L.stops[tr.next]; return `${lineName(L)} 往 ${destName}　下一站 ${nx ? nx.st.name : ''}`;
     }
     if (this.wait) { const e = this.waitEta(), L = this.wait.S.line;
       return `${L.name} ${this.wait.S.st.name} 站候車　` + (e === 0 ? '列車進站' : e === Infinity ? '' : `約 ${Math.max(1, Math.round(e))} 秒`) + '　按 E 離開'; }
-    return '';
+    return this.placeLabel || '';
   }
   // camera in the car: orbit the rider's head, kept inside the car
   camera(cam, dt, yaw, pitch, dist){
@@ -474,14 +520,121 @@ export class Mrt {
     return [head.x, head.y, head.z];
   }
   // ---- per frame -----------------------------------------------------------------
-  update(dt, cam){
+  // player: the walker's feet (world), for the platform line and the crowd
+  update(dt, cam, player = null){
     this.net.update(dt);
     // the waited train arrives: get on
     if (this.wait) for (const tr of this.wait.S.line.trains) if (tr.at && tr.at.st === this.wait.S.st && tr.doors > 0.5 && tr.wait > 3) { this.board(tr, this.wait.S); break; }
     this.updateStations(cam);
+    const U = this.underAt(cam.x, cam.y, cam.z); this.underCam = !!U;
+    // the line on screen on a platform or under the street
+    this.placeLabel = '';
+    const P = player && !this.ride ? this.platformAt(player.x, player.y, player.z) : null;
+    if (P) {
+      const L = P.S.line, e = this.etaSide(P.S, P.s), tr = this.trainAt(P.S, P.s, 0.5);
+      this.placeLabel = `${lineName(L)}　${P.S.st.name} 站　往 ${this.destOf(L, P.s)}　` +
+        (tr ? '列車停靠中：走進車門或按 E 上車' : e === Infinity ? '' : e < 3 ? '列車進站' : `下班車約 ${Math.max(1, Math.round(e))} 秒`);
+    } else if (U) this.placeLabel = `${lineName(U.line)}　${U.st.name} 站`;
+    this.onPlatform = !!P;
+    if (this.escTex) this.escTex.offset.y = -((this.net.t * MRT.station.escalator / 0.4) % 1);
+    this.crowdUpdate(dt, cam);
     this.drawCars(cam);
     if (this.ride) { const q = this.ride.line.at(this.ride.line.sDir(this.ride.tr.v)[0], 0, {}); this.inTunnel = !!q.tunnel; } else this.inTunnel = false;
     this.drawTunnelShell();
+  }
+  // ---- people on the platforms -------------------------------------------------
+  // make(): a walking figure { group, animate(dt, speed, grounded) } (src/character.js)
+  setCrowd(make){ this.makePerson = make; this.idle = []; }
+  crowdDrop(S){
+    if (!S.crowd) return;
+    for (const P of S.crowd) { P.c.group.visible = false; this.idle.push(P.c); }
+    S.crowd = null;
+  }
+  crowdUpdate(dt, cam){
+    if (!this.makePerson) return;
+    const C = MRT.station;
+    this.crowdT = (this.crowdT || 0) - dt;
+    if (this.crowdT <= 0) {
+      this.crowdT = 1;
+      const want = (this.near || []).map(S => ({ S, d: Math.hypot(S.p.x - cam.x, S.p.z - cam.z) }))
+        .filter(o => o.d < C.crowdWithin).sort((a, b) => a.d - b.d).slice(0, C.crowdStations).map(o => o.S);
+      for (const S of this.stations) if (S.crowd && !want.includes(S)) this.crowdDrop(S);
+      for (const S of want) if (!S.crowd) this.crowdStart(S);
+      this.crowded = want;
+    }
+    for (const S of this.crowded || []) if (S.crowd && S.built) this.crowdStep(S, dt, cam);
+  }
+  crowdStart(S){
+    const lay = S.lay, C = MRT.station; S.crowd = []; S.crowdOpen = { '-1': false, '1': false };
+    for (const s of [-1, 1]) for (let i = 0; i < C.crowd + 2; i++) {
+      const c = this.idle.pop() || this.makePerson();
+      if (!c.group.parent) this.group.add(c.group);
+      const P = { c, S, s, st: 'gone', t: 2 + Math.random() * 12, path: null, i: 0, u: 0, v: 0, y: lay.top, yaw: 0 };
+      if (i < C.crowd) this.personWait(P, true);
+      S.crowd.push(P);
+    }
+  }
+  // a waiting spot on the platform
+  personWait(P, place){
+    const lay = P.S.lay, u = (Math.random() * 2 - 1) * (lay.half - 4), v = P.s * (lay.vi + 1.3 + Math.random() * 1.6);
+    if (place) { P.u = u; P.v = v; P.y = lay.top; P.st = 'wait'; P.path = null; P.wait = Math.random() * 3; return; }
+    P.path.push([u, v, lay.top]); P.then = 'wait';
+  }
+  crowdStep(S, dt, cam){
+    const lay = S.lay, F = lay.F;
+    for (const s of [-1, 1]) {
+      const tr = this.trainAt(S, s, 0.9), was = S.crowdOpen[s];
+      if (tr && !was) {
+        // doors open: the waiting walk to a door and get on, a few get off
+        const doors = S.built.doorUs;
+        for (const P of S.crowd) if (P.s === s && P.st === 'wait') {
+          let du = doors[0]; for (const d of doors) if (Math.abs(d - P.u) < Math.abs(du - P.u)) du = d;
+          P.st = 'walk'; P.i = 0; P.delay = Math.random() * 2.5;
+          P.path = [[du + (Math.random() - 0.5) * 0.6, s * (lay.vi + 0.5), lay.top], [du, s * (lay.vi - 0.2), lay.top]]; P.then = 'gone';
+        }
+        let k = 1 + Math.floor(Math.random() * 3);
+        for (const P of S.crowd) if (k > 0 && P.s === s && P.st === 'gone') {
+          const e = lay.exits.find(x => x.s === s), du = doors[Math.floor(Math.random() * doors.length)];
+          P.u = du; P.v = s * (lay.vi + 0.2); P.y = lay.top; P.st = 'walk'; P.i = 0; P.delay = 0.6 + Math.random() * 2;
+          P.path = [[du, s * (lay.vi + 1.4), lay.top], ...e.path]; P.then = 'gone'; k--;
+        }
+      }
+      S.crowdOpen[s] = !!tr;
+    }
+    const sp = 1.35;
+    for (const P of S.crowd) {
+      const c = P.c;
+      if (P.st === 'gone') {
+        c.group.visible = false;
+        if ((P.t -= dt) <= 0) {
+          // in from the street, to a spot on the platform
+          const e = lay.exits.find(x => x.s === P.s), R = e.path.slice().reverse();
+          [P.u, P.v, P.y] = R[0]; P.path = R.slice(1); P.i = 0; P.st = 'walk'; P.delay = 0; this.personWait(P, false);
+        } else continue;
+      }
+      let speed = 0;
+      if (P.st === 'walk') {
+        if (P.delay > 0) P.delay -= dt;
+        else {
+          const T = P.path[P.i], du = T[0] - P.u, dv = T[1] - P.v, d = Math.hypot(du, dv), step = sp * dt;
+          if (d <= step) {
+            P.u = T[0]; P.v = T[1]; P.y = T[2]; P.i++;
+            if (P.i >= P.path.length) {
+              if (P.then === 'wait') { P.st = 'wait'; P.path = null; }
+              else { P.st = 'gone'; P.t = 6 + Math.random() * 16; c.group.visible = false; continue; }
+            }
+          } else {
+            const f = step / d, y0 = P.y; P.u += du * f; P.v += dv * f; P.y = y0 + (T[2] - y0) * f;
+            const a = F(0, 0, 0), b = F(du, dv, 0); P.yaw = Math.atan2(b[0] - a[0], b[2] - a[2]);
+            speed = sp;
+          }
+        }
+      }
+      if (P.st === 'wait') { const a = F(0, 0, 0), b = F(0, -P.s, 0); P.yaw = Math.atan2(b[0] - a[0], b[2] - a[2]); }
+      const w = F(P.u, P.v, P.y);
+      c.group.visible = true; c.group.position.set(w[0], w[1], w[2]); c.group.rotation.y = P.yaw;
+      if (Math.abs(w[0] - cam.x) < 140 && Math.abs(w[2] - cam.z) < 140) c.animate(dt, speed, true);
+    }
   }
   // stations and lines for the maps
   get lines(){ return this.net.lines; }

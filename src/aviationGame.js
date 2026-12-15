@@ -5,6 +5,7 @@ import { Airliners } from './airliners.js';
 import { airlinerModel, heliModel, jetModel } from './aircraftModels.js';
 import { AIRPORT, AIRLINER, CCK, cckJetPoses } from './config/aviation.js';
 import { burnObject, unburnObject } from './combat.js';
+import { buildShelter } from './shelter.js';
 // Airport, AI airliners and the player's aircraft in the running game:
 // drawing, Rapier bodies, getting in and out, the flying camera, the crash
 // fire and smoke, and the map markers. The flight physics is src/flight.js.
@@ -198,6 +199,8 @@ export class Aviation {
     c.spawn.y = OFF[c.kind] + top - d;
     c.pending = false; c.body.setEnabled(true); c.obj.visible = true;
     this.reset(c); this.sync(c, 0);
+    // the 清泉崗 fighters stand in hardened shelters (src/shelter.js)
+    if(c.base && c.kind === 'jet' && !c.shelter) c.shelter = buildShelter(this.scene, this.R, this.world, sx, top - d, sz, c.spawn.yaw);
     return true;
   }
   sync(c, dt){

@@ -633,12 +633,20 @@ export class Metro {
     }
   }
   // the street surfaces leave out the exit stair openings
-  setHoles(){
-    const H = metroHoles.uMetroHoles.value; let n = 0;
-    for(const s of this.stairs) if(s.kind === 'exit' && n < HOLE_MAX){
-      const open = Math.min(s.len, stairOpen(s) + 0.2), c = add(s.top, s.dir, open / 2);
-      H[n * 2].set(c[0], c[1], s.dir[0], s.dir[1]); H[n * 2 + 1].set(open / 2, s.w / 2, s.yTop + 0.2, 0); n++;
+  // extra: more openings { x, z, dx, dz, hl, hw, y } (the island MRT entrances);
+  // with more than HOLE_MAX in all, the ones nearest (cx, cz) are kept
+  setHoles(extra = [], cx = 0, cz = 0){
+    if(!this.cityHoles){
+      this.cityHoles = [];
+      for(const s of this.stairs) if(s.kind === 'exit'){
+        const open = Math.min(s.len, stairOpen(s) + 0.2), c = add(s.top, s.dir, open / 2);
+        this.cityHoles.push({ x: c[0], z: c[1], dx: s.dir[0], dz: s.dir[1], hl: open / 2, hw: s.w / 2, y: s.yTop + 0.2 });
+      }
     }
+    let all = this.cityHoles.concat(extra);
+    if(all.length > HOLE_MAX) all = all.map(h => [h, (h.x - cx) ** 2 + (h.z - cz) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, HOLE_MAX).map(a => a[0]);
+    const H = metroHoles.uMetroHoles.value; let n = 0;
+    for(const h of all){ H[n * 2].set(h.x, h.z, h.dx, h.dz); H[n * 2 + 1].set(h.hl, h.hw, h.y, 0); n++; }
     metroHoles.uMetroHoleN.value = n;
   }
   // physics: one fixed trimesh per station

@@ -128,6 +128,10 @@ export const CCK = {
   // rough box around the runway, aprons and shelters; the HUD names the base inside it
   area: { x0: -94500, x1: -91950, z0: 83950, z1: 87950 },
   spawnNear: 700,         // m: the parked aircraft are set on the ground once the player is this close
+  // the hardened shelter over each fighter (src/shelter.js), m: barrel radius,
+  // height as a share of it, length, how far its middle sits behind the
+  // fighter's, and the paved blast apron in front
+  shelter: { radius: 12.5, rise: 0.62, length: 30, back: 3, apron: 18 },
 };
 // the parked fighters at CCK: {x, z, yaw} (yaw: the nose points along +(sin, cos))
 export function cckJetPoses(){

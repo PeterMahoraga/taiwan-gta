@@ -233,6 +233,13 @@ const laneOffset=(road,lane,scooter=false)=>{
   return Math.max(1.4,Math.min(w/4,w/2-1.6));
 };
 
+// a road picked in proportion to its length and class: main roads carry
+// most of the cars, lanes and alleys a few
+const busy=list=>{
+  let sum=0; const w=list.map(e=>{ const r=e.road.rank||(e.road.main?3:1), v=Math.min(e.len,200)*(1+r*r*0.6); sum+=v; return v; });
+  let x=Math.random()*sum; for(let i=0;i<list.length;i++){ x-=w[i]; if(x<=0) return list[i]; }
+  return list[list.length-1];
+};
 export class Traffic{
   constructor(scene,count=14,center={x:0,z:0},opts={}){
     this.keepClear=opts.keepClear||null;
@@ -309,10 +316,13 @@ export class Traffic{
   // a fresh car on a road 150-420 m from the player, out of view where it can
   // be: city main roads (a share up on the elevated roads) or island roads.
   // With no road in reach the car waits hidden and tries again.
-  spawnEdge(p){
+  spawnEdge(p,fill=false){
     const near=(list,min,max,minLen)=>list.filter(e=>{ if(e.len<minLen||e.deadRamp) return false;
       const m=e.mid||(e.mid=pointAt(e.pts,e.cum,e.len/2)), d=Math.hypot(m.x-p.x,m.z-p.z); return d>min&&d<max; });
     const isl=this.island?this.island.edges:[];
+    // arriving somewhere new (a fast move, or the roads there just loaded):
+    // the streets around the player fill up at once, in view too
+    if(fill){ const c=near(this.graph.edges,35,330,25).concat(near(isl,35,330,15)); return c.length?busy(c):null; }
     let cand=this.deckEdges&&this.deckEdges.length&&Math.random()<0.3?near(this.deckEdges,180,900,30):[];
     if(!cand.length) cand=near(this.graph.edges,150,420,40).concat(near(isl,150,420,25));
     if(!cand.length) cand=near(this.graph.edges,60,600,30).concat(near(isl,60,600,15));
@@ -320,18 +330,26 @@ export class Traffic{
     const v=this.view;
     if(v){ const back=cand.filter(e=>{ const m=e.mid, dx=m.x-p.x, dz=m.z-p.z; return (dx*v.x+dz*v.z)/(Math.hypot(dx,dz)||1)<0.25; });
       if(back.length) cand=back; }
-    return cand[Math.floor(Math.random()*cand.length)];
+    return busy(cand);
   }
-  respawn(car,playerPos,keepVisual=false){
+  respawn(car,playerPos,keepVisual=false,fill=false){
     const p=playerPos||{x:0,z:0};
-    const e=this.spawnEdge(p);
+    const e=this.spawnEdge(p,fill);
     if(!keepVisual) this.newVisual(car,randomKind());
     if(!e){ car.idle=true; car.idleT=0; car.dead=false; car.gone=false; car.v.group.visible=false; car.v.group.position.set(0,-1000,0); return; }
     car.idle=false; car.v.group.visible=!this.lowHidden||!this.lowHidden(car);
-    car.edge=e; car.dir=e.oneway?1:(Math.random()<0.5?1:-1); car.s=e.len*0.5; car.speed=0;
+    car.edge=e; car.dir=e.oneway?1:(Math.random()<0.5?1:-1); car.s=e.len*(fill?0.15+0.7*Math.random():0.5); car.speed=fill?car.cruise*0.6:0;
     car.hp=100; car.panic=0; car.dead=false; car.gone=false; car.pop=null; car.deadT=0;
     car.v.group.rotation.set(0,0,0);
     this.place(car);
+  }
+  // the player arrived where most cars are far away: bring those onto the
+  // roads around the player at once (returns how many moved)
+  populate(p){
+    const far=this.cars.filter(c=>!c.dead&&(c.idle||Math.hypot(c.x-p.x,c.z-p.z)>380));
+    if(far.length<this.cars.length*0.6) return 0;
+    let k=0; for(const c of far){ this.respawn(c,p,true,true); if(!c.idle) k++; }
+    return k;
   }
   // the player takes this car: its body becomes the player's car, a new
   // one appears elsewhere. Returns the old visual {group,length}.

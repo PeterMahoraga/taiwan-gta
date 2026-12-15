@@ -28,7 +28,7 @@ export const ISLAND_LOOK = {
   lcName: LANDCOVER, aeroKinds: AERO_KINDS,
   landColors: {
     sea: 0x2b5068, water: 0x3d6a80, forest: 0x2f4a26, scrub: 0x4f6a35, farm: 0x7d8f45, grass: 0x6f8f45,
-    park: 0x5f8a42, town: 0x5c5954, industrial: 0x55514b, sand: 0xc9b98f, rock: 0x7a756b, airport: 0x8e8c86,
+    park: 0x5f8a42, town: 0x5c5954, industrial: 0x55514b, sand: 0xc9b98f, rock: 0x7a756b, airport: 0x78894c,
   },
   ocean: { size: 7000, y: -0.6 },  // water plane that follows the camera (the far plane is 3 km)
   hiddenY: -0.5,                   // flat ground under the city's own ground

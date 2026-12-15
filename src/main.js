@@ -289,7 +289,7 @@ function removeParked(e){
   world.removeRigidBody(e.body);
   unregisterOccluder(e.v.group);
 }
-const NPC_COUNT=22;
+const NPC_COUNT=28;
 // Sidewalks near the player that pedestrians are put on when they are far
 // away: the city's (data area) and the island's town streets (src/islandNet.js
 // sidewalks, kept per tile in world metres).
@@ -316,7 +316,7 @@ function refreshNpcPool(f){
 const _npcDir=new THREE.Vector3();
 // a pedestrian far from the player walks on again on a sidewalk 50-170 m
 // away, behind the camera where there is one
-function recycleNPC(n,f){
+function recycleNPC(n,f,fill=false){
   if(!npcPool.length) return false;
   camera.getWorldDirection(_npcDir);
   let best=null, bs=-1e9, maxLen=1;
@@ -328,9 +328,9 @@ function recycleNPC(n,f){
     k++;
     const s=Math.random()*l.len, p=pointAt(l.road.pts,l.cum,s);
     const x=p.x-p.dz*l.off, z=p.z+p.dx*l.off, dx=x-f.x, dz=z-f.z, d=Math.hypot(dx,dz);
-    if(d<40||d>190) continue;
+    if(fill?(d<10||d>120):(d<35||d>170)) continue;
     let crowd=0; for(const o of npcs) if(o.line===l&&o!==n) crowd++;
-    const sc=-(dx*_npcDir.x+dz*_npcDir.z)/d+Math.random()*0.5-crowd*0.35*60/Math.max(30,l.len);
+    const sc=(fill?0:-(dx*_npcDir.x+dz*_npcDir.z)/d)+Math.random()*0.5-crowd*0.35*60/Math.max(30,l.len);
     if(sc>bs){ bs=sc; best={l,s}; }
   }
   if(!best) return false;
@@ -498,18 +498,22 @@ function trainAction(){
 }
 // island MRT: E at a station's street door waits for the next train and gets
 // on it, E in the train with the doors open gets off at that station's door
+function mrtAlight(){
+  const p=mrt.alight(); if(!p){ state.vehToast={t:2,text:'列車停妥、開門後才能下車'}; return; }
+  state.onMrt=false; playerCollider.setEnabled(true); hero.group.visible=true;
+  playerBody.setTranslation({x:p.x,y:p.y+0.95+0.05,z:p.z},true);
+  hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.yaw;
+  state.camYaw=p.yaw+Math.PI; vy=0; grounded=false;
+  state.vehToast={t:2.5,text:'已下車：'+p.name};
+}
 function mrtAction(){
-  if(state.onMrt){
-    const p=mrt.alight(); if(!p){ state.vehToast={t:2,text:'列車停妥、開門後才能下車'}; return true; }
-    state.onMrt=false; playerCollider.setEnabled(true); hero.group.visible=true;
-    playerBody.setTranslation({x:p.x,y:p.y+0.95+0.05,z:p.z},true);
-    hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.yaw;
-    state.camYaw=p.yaw+Math.PI; vy=0; grounded=false;
-    state.vehToast={t:2.5,text:'已下車：'+p.name};
-    return true;
-  }
+  if(state.onMrt){ mrtAlight(); return true; }
   if(mrt.wait){ mrt.cancelWait(); hero.group.visible=true; return true; }
   if(state.inVehicle) return false;
+  // on an island MRT platform: E gets on the train standing there
+  { const hp=hero.group.position, r=mrt.platformBoard(hp.x,hp.y,hp.z);
+    if(r==='boarded'){ mrtBoarded(); return true; }
+    if(r==='none'){ state.vehToast={t:2,text:'列車還沒進站，看畫面上方的到站時間'}; return true; } }
   const p=hero.group.position, S=mrt.stationNear(p.x,p.z);
   if(!S) return false;
   mrt.startWait(S); state.mrtWaitAt={x:p.x,z:p.z};
@@ -1112,8 +1116,9 @@ async function init(){
     const md=await (await fetch('data/mrt.json')).json();
     const oldSt=metroData?metroData.stations:[];
     const covered=(L,x,z)=>oldSt.some(o=>Math.hypot(o.c[0]-x,o.c[1]-z)<260&&o.lines.includes(L.id.split('-')[0]));
-    mrt=new Mrt(md,{groundAt:camGround,cityRect:(x,z)=>inCityRect(x,z,40),skipStation:(L,st,x,z)=>covered(L,x,z)});
-    mrt.addTo(scene);
+    mrt=new Mrt(md,{groundAt:camGround,groundReady:(x,z)=>{ if(!islandData||inTaipeiRect(x,z)) return true; const tx=Math.floor(x/1024),tz=Math.floor(z/1024); return !islandData.has(tx,tz)||!!islandData.tile(tx,tz); },cityRect:(x,z)=>inCityRect(x,z,40),skipStation:(L,st,x,z)=>covered(L,x,z)});
+    mrt.addTo(scene); mrt.setPhysics(RAPIER,world);
+    mrt.setCrowd(()=>buildCharacter(NPC_STYLES[Math.floor(Math.random()*NPC_STYLES.length)]));
     if(bigMap&&bigMap.setMrt) bigMap.setMrt(mrt.lines);
   }catch(e){ console.warn('island MRT unavailable:',e); }
   // Songshan airport, airliners, the player's helicopters and fighter (src/aviationGame.js)
@@ -1131,6 +1136,8 @@ async function init(){
       facadeMat:streamer.facadeMat,roofMat:streamer.roofMat});
     island.hidden=hiddenGround;
     if(mrt) island.keepClear=(x,z,p,ox,oz)=>mrt.inStation(x,z,p,ox,oz);
+    // the island's street surfaces and the terrain skip their pixels over the MRT entrance kiosks
+    for(const m of [island.groundMat,island.roadMat,island.pavedMat,island.walkMat,terrain&&terrain.mat]) punchHoles(m);
     islandRoads=new IslandRoads(island,heightAt);
   }
   stage('建築');
@@ -1207,7 +1214,7 @@ async function init(){
   const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=21) break; }
   spawnParked(pick.filter(p=>!(metro&&metro.blocked(p.x,p.z,2.5))).slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
   for(const n of npcs) registerOccluder(n.c.group);
-  traffic=new Traffic(scene,30,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
+  traffic=new Traffic(scene,36,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
   trafficLights=traffic.lights;
   loadTrafficModels().then(()=>traffic.useModels());
   window.__hdriReady=hdriReady;
@@ -1388,7 +1395,8 @@ function frame(now,dt,draw){
   if(bigMap&&bigMap.open){ bigMap.draw(focus,heading); return; }  // paused while the map is open
   let speed=0;
   if(trains) trains.update(dt,camera.position.y);
-  if(mrt){ mrt.update(dt,camera.position);
+  if(mrt){ { const pb=playerBody.translation(); mrt.update(dt,camera.position,state.inVehicle||state.flying||state.onTrain?null:{x:pb.x,y:pb.y-0.95,z:pb.z}); }
+    if(metro&&(mrt.holesDirty||(state.holeT=(state.holeT||0)-dt)<=0)){ mrt.holesDirty=false; state.holeT=0.5; metro.setHoles(mrt.holes(),camera.position.x,camera.position.z); }
     if(mrt.ride&&!state.onMrt) mrtBoarded();
     if(mrt.wait&&state.mrtWaitAt&&Math.hypot(hero.group.position.x-state.mrtWaitAt.x,hero.group.position.z-state.mrtWaitAt.z)>6) mrt.cancelWait(); }
   if(state.onMrt&&mrt&&mrt.ride){
@@ -1399,11 +1407,12 @@ function frame(now,dt,draw){
     if(f||s){ mx=mx/ml*TRAIN.walk; mz=mz/ml*TRAIN.walk; } else { mx=0; mz=0; }
     speed=Math.hypot(mx,mz);
     const p=mrt.walk(dt,mx,mz), turn=wrapAngle(p.carYaw-state.mrtYaw);
+    if(mrt.wantOut){ mrtAlight(); }else{
     state.camYaw+=turn; state.mrtYaw=p.carYaw;
     if(speed>0.1) state.mrtHeroRel=Math.atan2(mx,mz)-p.carYaw;
     playerBody.setNextKinematicTranslation({x:p.x,y:p.y+0.95,z:p.z});
     hero.group.position.set(p.x,p.y,p.z); hero.group.rotation.y=p.carYaw+state.mrtHeroRel;
-    hero.animate(dt,speed,true,false,{});
+    hero.animate(dt,speed,true,false,{}); }
   } else if(state.onTrain&&trains&&trains.ride){
     // in the train: walk along the aisle, the view turns with the train
     const f=(keys.has('KeyW')?1:0)-(keys.has('KeyS')?1:0), s=(keys.has('KeyD')?1:0)-(keys.has('KeyA')?1:0);
@@ -1442,7 +1451,7 @@ function frame(now,dt,draw){
     // in an MRT kiosk or underground the street ground is left out of the
     // walker's moves (the station floors carry it), see src/metro.js
     const pt0=playerBody.translation();
-    const underground=!!(metro&&metro.walkerMode(pt0.x,pt0.y-0.95,pt0.z));
+    const underground=!!(metro&&metro.walkerMode(pt0.x,pt0.y-0.95,pt0.z))||!!(mrt&&mrt.walkerMode(pt0.x,pt0.y-0.95,pt0.z));
     state.underground=underground;
     const walkFilter=underground?(c=>!groundHandles.has(c.handle)&&!(terrain&&terrain.collider&&c.handle===terrain.collider.handle)):undefined;
     if(!climbing&&grounded&&!swimming&&!underground&&spacePress){
@@ -1460,7 +1469,10 @@ function frame(now,dt,draw){
     }else{
     if(grounded&&!swimming&&spacePress){ vy=5.4; grounded=false; }
     vy-=9.81*dt; if(grounded&&vy<0) vy=-1.2;
-    const desired={x:mx*dt,y:vy*dt,z:mz*dt};
+    // an island MRT escalator carries the walker along it
+    const esc=mrt&&grounded?mrt.escalatorAt(pt0.x,pt0.y-0.95,pt0.z):null;
+    const desired={x:(mx+(esc?esc.x:0))*dt,y:vy*dt,z:(mz+(esc?esc.z:0))*dt};
+    if(esc&&esc.y>0) desired.y=Math.max(desired.y,0);
     charController.computeColliderMovement(playerCollider,desired,undefined,undefined,walkFilter);
     const mv=charController.computedMovement();
     const t=playerBody.translation();
@@ -1477,6 +1489,8 @@ function frame(now,dt,draw){
     hero.animate(dt,speed,grounded,aiming,{swimming});
     if(!swimming) handleWeapons(dt,grounded);
     aimArm();
+    // walking into an open train door from an island MRT platform gets on
+    if(mrt&&grounded&&mrt.walkBoard(nt.x,nt.y-0.95,nt.z,mx,mz,dt)) mrtBoarded();
     }
   } else {
     const isScooter=state.vehicleKind==='scooter';
@@ -1611,7 +1625,9 @@ function frame(now,dt,draw){
   // NPC pedestrians (sidewalks, occasional crossing, flee from fast car)
   npcPoolT+=dt;
   if(npcPoolT>2){ npcPoolT=0; refreshNpcPool(focus);
-    for(const n of npcs){ const g=n.c.group.position; if(Math.hypot(g.x-focus.x,g.z-focus.z)>200&&(!n.dead||n.deadT>3)){ n.dead=false; n.hp=100; recycleNPC(n,focus); } } }
+    // most people far away (just arrived): the sidewalks around fill up at once
+    const farN=npcs.filter(n=>Math.hypot(n.c.group.position.x-focus.x,n.c.group.position.z-focus.z)>200).length, fill=farN>npcs.length*0.6;
+    for(const n of npcs){ const g=n.c.group.position; if(Math.hypot(g.x-focus.x,g.z-focus.z)>200&&(!n.dead||n.deadT>3)){ n.dead=false; n.hp=100; recycleNPC(n,focus,fill); } } }
   for(const n of npcs){
     if(n.dead){
       n.deadT+=dt; n.c.animate(dt,0,true,false,{state:'fall'});
@@ -1634,7 +1650,7 @@ function frame(now,dt,draw){
   }
   if(traffic){
     islandRoadsT+=dt;
-    if(islandRoads&&islandRoadsT>1.5){ islandRoadsT=0; if(islandRoads.update()) traffic.setIsland(islandRoads.graph); }
+    if(islandRoads&&islandRoadsT>1.5){ islandRoadsT=0; if(islandRoads.update()) traffic.setIsland(islandRoads.graph); traffic.populate(focus); }
     camera.getWorldDirection(_npcDir); const vl=Math.hypot(_npcDir.x,_npcDir.z)||1;
     traffic.view={x:_npcDir.x/vl,z:_npcDir.z/vl};
     traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
@@ -1677,7 +1693,7 @@ function frame(now,dt,draw){
     const dir=desiredCam.clone().sub(target); const len=dir.length(); dir.normalize();
     const ray=new RAPIER.Ray({x:target.x,y:target.y,z:target.z},{x:dir.x,y:dir.y,z:dir.z});
     hit=world.castRay(ray,len,true,undefined,undefined,playerCollider,undefined,
-      state.underground?(c=>!groundHandles.has(c.handle)):undefined);
+      state.underground?(c=>!groundHandles.has(c.handle)&&!(terrain&&terrain.collider&&c.handle===terrain.collider.handle)):undefined);
     let camPos=desiredCam;
     if(hit&&hit.timeOfImpact<len-0.3){
       camPos=target.clone().add(dir.multiplyScalar(Math.max(1.2,hit.timeOfImpact-0.3)));
@@ -1685,6 +1701,7 @@ function frame(now,dt,draw){
     const camFloor=camGround(camPos.x,camPos.z)+0.55;
     if(camPos.y<camFloor&&!state.underground) camPos.y=camFloor;
     if(state.underground&&metro){ const cap=metro.camCap(camPos.x,camPos.z); if(cap!==null&&camPos.y>cap) camPos.y=cap; }
+    if(state.underground&&mrt){ const cap=mrt.camCap(camPos.x,camPos.z); if(cap!==null&&camPos.y>cap) camPos.y=Math.max(cap,target.y-0.4); }
     camera.position.lerp(camPos,state.teleported>0?1:Math.min(1,dt*(10+8*ak)));
     camera.lookAt(target);
   }
@@ -1712,8 +1729,12 @@ function frame(now,dt,draw){
   if(mrt&&(state.onMrt||mrt.wait)){
     if(mrt.inTunnel&&state.onMrt){ applyUnderground(true,{label:mrt.label()}); scene.fog.color.setRGB(0.03,0.032,0.036); scene.fog.near=25; scene.fog.far=160; sky.visible=false; }
     else{ applyUnderground(false,{label:mrt.label()}); sky.visible=true; }
+  }else if(mrt&&(mrt.placeLabel||mrt.underCam)){
+    // on an island MRT platform or under the street in a station
+    applyUnderground(mrt.underCam,{label:mrt.placeLabel});
+    if(mrt.underCam){ scene.fog.color.setRGB(0.05,0.05,0.055); scene.fog.near=70; scene.fog.far=260; }
   }else if(mrt&&mrt.wasShown){ applyUnderground(camera.position.y<-0.4,null); sky.visible=true; }
-  if(mrt) mrt.wasShown=!!(state.onMrt||mrt.wait);
+  if(mrt) mrt.wasShown=!!(state.onMrt||mrt.wait||mrt.placeLabel||mrt.underCam);
   updateLandmarks(focus.x,focus.z,focus.y);
   drawMinimap(focus.x,focus.z,state.camYaw,heading);
   $('speed').innerHTML=state.inVehicle
@@ -1735,9 +1756,12 @@ function frame(now,dt,draw){
     if(!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt&&!climbing){
       state.vehCheckT=(state.vehCheckT||0)-dt;
       if(state.vehCheckT<=0){ state.vehCheckT=0.2; state.vehNear=vehicleCandidate(hero.group.position);
-        state.mrtNear=mrt&&!mrt.wait?mrt.stationNear(hero.group.position.x,hero.group.position.z):null; }
+        state.mrtNear=mrt&&!mrt.wait?mrt.stationNear(hero.group.position.x,hero.group.position.z):null;
+        state.mrtTrainIn=false;
+        if(mrt&&mrt.onPlatform){ const hp=hero.group.position, P=mrt.platformAt(hp.x,hp.y,hp.z); state.mrtTrainIn=!!(P&&mrt.trainAt(P.S,P.s,0.5)); } }
       const c=state.vehNear; if(c) txt='按 E 上車：'+vehicleName(c);
-      else if(state.mrtNear) txt='按 E 搭捷運：'+state.mrtNear.line.name+' '+state.mrtNear.st.name+' 站';
+      else if(mrt&&mrt.onPlatform&&state.mrtTrainIn) txt='按 E 上車';
+      else if(state.mrtNear&&!(mrt&&mrt.onPlatform)) txt='按 E 搭捷運：'+state.mrtNear.line.name+' '+state.mrtNear.st.name+' 站';
     }else state.vehNear=null;
     if(state.vehToast&&state.vehToast.t>0){ state.vehToast.t-=dt; txt=state.vehToast.text; }
     if(vp&&vp.textContent!==txt){ vp.textContent=txt; vp.style.display=txt?'block':'none'; } }
