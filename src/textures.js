@@ -9,7 +9,9 @@ function canvasTex(w,h,draw,repeat=true){
   const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
   draw(cv.getContext('2d'),w,h);
   const t=new THREE.CanvasTexture(cv);
-  t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=4;
+  // three clamps anisotropy to the renderer's cap at upload, so asking for
+  // more than the GPU has is safe; 8 keeps grazing-angle ground/walls sharp
+  t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=8;
   if(repeat){ t.wrapS=t.wrapT=THREE.RepeatWrapping; }
   return t;
 }
@@ -48,93 +50,163 @@ const VARIANTS=[
   {tint:'rgba(255,255,255,0)',grime:1},{tint:'rgba(120,90,50,0.10)',grime:1.5},
   {tint:'rgba(70,90,120,0.10)',grime:0.7},{tint:'rgba(90,70,40,0.16)',grime:2.1},
 ];
-export const ATLAS_COLS=8, ATLAS_ROWS=10, TILE=256;
+// One tile covers 3 bays x 6 storeys = 10.8 m x 19.2 m of wall, so a square
+// 256 px tile gave only ~13 px/m vertically and close walls smeared (r14).
+// Tiles are now 320x512 (~30 px/m both ways, 2.3x the vertical density);
+// 10x8 of them is 3200x4096, inside the 4096 texture cap of weak GPUs.
+// The emissive atlas shares the same normalised tile rects at half size.
+export const ATLAS_COLS=10, ATLAS_ROWS=8, TILE_W=320, TILE_H=512, TILE=TILE_W;
 export function atlasTileUV(archetype,variant){
   const idx=(archetype%20)*4+(variant%4);
   const col=idx%ATLAS_COLS, row=Math.floor(idx/ATLAS_COLS);
-  const pad=1.5/(ATLAS_COLS*TILE);
-  return {u0:col/ATLAS_COLS+pad,u1:(col+1)/ATLAS_COLS-pad,
-          v0:1-(row+1)/ATLAS_ROWS+pad,v1:1-row/ATLAS_ROWS-pad};
+  const padU=2/(ATLAS_COLS*TILE_W), padV=2/(ATLAS_ROWS*TILE_H);
+  return {u0:col/ATLAS_COLS+padU,u1:(col+1)/ATLAS_COLS-padU,
+          v0:1-(row+1)/ATLAS_ROWS+padV,v1:1-row/ATLAS_ROWS-padV};
 }
-function drawFacade(g,ox,oy,size,arch,variant,emissive){
+// Draw one archetype tile into (ox,oy,tw,th). All sizes scale from the old
+// 256 px square design (sx horizontally, sy vertically) so the window
+// proportions in metres are unchanged, just sampled finer.
+const SIGN_BANDS=['#8a3a34','#33506e','#2e6e5a','#a8642e','#5c4a72','#74624a'];
+function drawFacade(g,ox,oy,tw,th,arch,variant,emissive){
   const f=ARCHETYPES[arch%20], v=VARIANTS[variant%4];
+  const sx=tw/256, sy=th/256;
   srand(1000+arch*131+variant*17);
-  const floors=6, fh=size/floors;
-  if(emissive){ g.fillStyle='#000'; g.fillRect(ox,oy,size,size); }
+  const floors=6, fh=th/floors;
+  if(emissive){ g.fillStyle='#000'; g.fillRect(ox,oy,tw,th); }
   else{
-    g.fillStyle=f.base; g.fillRect(ox,oy,size,size);
-    g.strokeStyle=f.tile; g.lineWidth=1;
-    for(let y=0;y<=size;y+=8){ g.beginPath(); g.moveTo(ox,oy+y); g.lineTo(ox+size,oy+y); g.stroke(); }
-    for(let x=0;x<=size;x+=16){ g.beginPath(); g.moveTo(ox+x,oy); g.lineTo(ox+x,oy+size); g.stroke(); }
-    if(f.band){ g.fillStyle=f.band; g.fillRect(ox,oy,size,10); g.fillRect(ox,oy+size-14,size,14); }
-    g.fillStyle=v.tint; g.fillRect(ox,oy,size,size);
+    g.fillStyle=f.base; g.fillRect(ox,oy,tw,th);
+    // tile grout: ~0.6 m courses both ways, dark enough to read up close
+    g.strokeStyle=f.tile; g.lineWidth=Math.max(1,1.2*sx);
+    for(let y=0;y<=th;y+=th/32){ g.beginPath(); g.moveTo(ox,oy+y); g.lineTo(ox+tw,oy+y); g.stroke(); }
+    for(let x=0;x<=tw;x+=tw/16){ g.beginPath(); g.moveTo(ox+x,oy); g.lineTo(ox+x,oy+th); g.stroke(); }
+    if(f.band){ g.fillStyle=f.band; g.fillRect(ox,oy,tw,10*sy); g.fillRect(ox,oy+th-14*sy,tw,14*sy); }
+    g.fillStyle=v.tint; g.fillRect(ox,oy,tw,th);
+    // ground floor: a shop sign band + awning shadow, or the dark recess of
+    // a 騎樓 arcade, so the street level does not read as one more flat row
+    const gy=oy+th-fh;
+    if(f.shop){
+      g.fillStyle=SIGN_BANDS[Math.floor(rnd()*SIGN_BANDS.length)];
+      g.fillRect(ox,gy,tw,fh*0.17);
+      g.fillStyle='rgba(255,250,238,0.85)';
+      for(let i=0;i<5;i++) g.fillRect(ox+tw*(0.08+i*0.19),gy+fh*0.045,tw*0.11,fh*0.08);
+      g.fillStyle='rgba(0,0,0,0.30)'; g.fillRect(ox,gy+fh*0.17,tw,fh*0.05);
+    } else if(f.arcade){
+      const gr=g.createLinearGradient(0,gy,0,oy+th);
+      gr.addColorStop(0,'rgba(28,24,18,0.55)'); gr.addColorStop(0.25,'rgba(28,24,18,0.34)');
+      gr.addColorStop(1,'rgba(28,24,18,0.16)');
+      g.fillStyle=gr; g.fillRect(ox,gy,tw,fh);
+    } else {
+      g.fillStyle='rgba(0,0,0,0.18)'; g.fillRect(ox,oy+th-fh*0.16,tw,fh*0.16); // plinth grime
+    }
   }
   for(let fl=0;fl<floors;fl++){
-    const y=oy+fl*fh+fh*0.2, ground=fl===floors-1;
+    const ground=fl===floors-1;
+    const y=oy+fl*fh+fh*(ground&&f.shop?0.30:0.2);
     for(let i=0;i<3;i++){
-      const x=ox+14+i*(size/3), ww=size/3-30, wh=fh*(ground&&f.shop?0.72:0.54);
-      const lit=rnd()<(ground&&f.shop?0.85:0.34);
+      const x=ox+(14+i*(256/3))*sx, ww=(256/3-30)*sx, wh=fh*(ground&&f.shop?0.58:0.54);
+      // every rnd() is consumed in both passes, so the emissive lit windows
+      // land exactly on the diffuse windows
+      const lit=rnd()<(ground&&f.shop?0.85:0.34), acRoll=rnd();
       if(emissive){
         if(lit){ g.fillStyle=ground&&f.shop?'#cfe8d8':'#ffca7a'; g.fillRect(x,y,ww,wh); }
         continue;
       }
-      g.fillStyle='rgba(0,0,0,0.35)'; g.fillRect(x+3,y+4,ww,wh);
+      g.fillStyle='rgba(0,0,0,0.42)'; g.fillRect(x+3*sx,y+4*sy,ww,wh);   // reveal shadow
       g.fillStyle=f.open?'#20262c':(lit&&f.glass?'#a8cfe0':f.win); g.fillRect(x,y,ww,wh);
       if(f.glass){ g.fillStyle='rgba(255,255,255,0.28)';
         g.beginPath(); g.moveTo(x,y+wh); g.lineTo(x+ww*0.45,y); g.lineTo(x+ww*0.7,y); g.lineTo(x+ww*0.25,y+wh); g.fill(); }
-      g.strokeStyle='rgba(232,230,220,0.85)'; g.lineWidth=2.5; g.strokeRect(x,y,ww,wh);
-      if(f.bars){ g.lineWidth=1.3; g.strokeStyle='rgba(25,25,25,0.8)';
+      // frame, centre mullion and sill: the hard edges that keep a close
+      // wall from reading as a blurred photograph of one
+      g.strokeStyle='rgba(238,236,226,0.92)'; g.lineWidth=2.6*sx; g.strokeRect(x,y,ww,wh);
+      g.lineWidth=1.8*sx; g.beginPath();
+      g.moveTo(x+ww/2,y); g.lineTo(x+ww/2,y+wh);
+      g.moveTo(x,y+wh*0.42); g.lineTo(x+ww,y+wh*0.42); g.stroke();
+      g.fillStyle='rgba(0,0,0,0.30)'; g.fillRect(x-2*sx,y+wh+1.5*sy,ww+4*sx,3*sy);
+      if(f.bars){ g.lineWidth=1.3*sx; g.strokeStyle='rgba(25,25,25,0.8)';
         for(let b=1;b<5;b++){ g.beginPath(); g.moveTo(x+b*ww/5,y); g.lineTo(x+b*ww/5,y+wh); g.stroke(); }
         g.beginPath(); g.moveTo(x,y+wh/2); g.lineTo(x+ww,y+wh/2); g.stroke(); }
-      if(f.balcony&&!ground){ g.strokeStyle='rgba(40,40,40,0.7)'; g.lineWidth=2;
-        g.strokeRect(x-3,y+wh-8,ww+6,10); }
-      if(rnd()<f.ac){ g.fillStyle='#cfd2d0'; g.fillRect(x+ww-14,y+wh+2,24,14);
-        g.fillStyle='rgba(0,0,0,0.4)'; g.fillRect(x+ww-11,y+wh+5,18,8);
-        g.fillStyle='rgba(60,55,45,0.35)'; g.fillRect(x+ww-8,y+wh+16,5,20); }
+      if(f.balcony&&!ground){ g.strokeStyle='rgba(40,40,40,0.7)'; g.lineWidth=2*sx;
+        g.strokeRect(x-3*sx,y+wh-8*sy,ww+6*sx,10*sy); }
+      if(acRoll<f.ac&&!ground){ g.fillStyle='#cfd2d0'; g.fillRect(x+ww-14*sx,y+wh+2*sy,24*sx,14*sy);
+        g.fillStyle='rgba(0,0,0,0.4)'; g.fillRect(x+ww-11*sx,y+wh+5*sy,18*sx,8*sy);
+        g.fillStyle='rgba(60,55,45,0.35)'; g.fillRect(x+ww-8*sx,y+wh+16*sy,5*sx,20*sy); }
     }
-    if(!emissive){ g.fillStyle='rgba(0,0,0,0.16)'; g.fillRect(ox,oy+(fl+1)*fh-3,size,3); }
+    if(!emissive){ g.fillStyle='rgba(0,0,0,0.20)'; g.fillRect(ox,oy+(fl+1)*fh-3*sy,tw,3*sy); }
   }
-  if(!emissive) grime(g,size,size,Math.round(150*v.grime*(f.dirty||1)),0.15,ox,oy);
+  if(!emissive) grime(g,tw,th,Math.round(150*v.grime*(f.dirty||1)),0.15,ox,oy);
 }
 let atlasCache=null;
 export function buildingAtlas(){
   if(atlasCache) return atlasCache;
-  const W=ATLAS_COLS*TILE,H=ATLAS_ROWS*TILE;
-  const mk=emissive=>canvasTex(W,H,g=>{
+  const mk=(scale,emissive)=>canvasTex(ATLAS_COLS*TILE_W*scale,ATLAS_ROWS*TILE_H*scale,g=>{
     for(let a=0;a<20;a++) for(let v=0;v<4;v++){
       const idx=a*4+v, col=idx%ATLAS_COLS, row=Math.floor(idx/ATLAS_COLS);
-      drawFacade(g,col*TILE,row*TILE,TILE,a,v,emissive);
+      drawFacade(g,col*TILE_W*scale,row*TILE_H*scale,TILE_W*scale,TILE_H*scale,a,v,emissive);
     }
   },false);
-  const map=mk(false), emissiveMap=mk(true);
-  map.anisotropy=8; emissiveMap.anisotropy=4;
+  const map=mk(1,false), emissiveMap=mk(0.5,true);
+  map.anisotropy=16; emissiveMap.anisotropy=8;
   atlasCache={map,emissiveMap};
   return atlasCache;
 }
 export function facadeTexture(variant=0,floors=5){
-  return canvasTex(256,512,(g,w,h)=>{
-    drawFacade(g,0,0,256,variant%20,Math.floor(variant/20)%4,false);
-    drawFacade(g,0,256,256,variant%20,(Math.floor(variant/20)+1)%4,false);
+  return canvasTex(TILE_W,TILE_H*2,(g,w,h)=>{
+    drawFacade(g,0,0,TILE_W,TILE_H,variant%20,Math.floor(variant/20)%4,false);
+    drawFacade(g,0,TILE_H,TILE_W,TILE_H,variant%20,(Math.floor(variant/20)+1)%4,false);
   });
 }
-// Flat concrete roof (16 m per repeat): grey screed in 2 m bays with tar
-// joints and grey water stains. The stains are one grey per rectangle: the
-// coloured grime used on facades turned roofs pink and green in the light.
-export function roofTexture(){ return canvasTex(256,256,(g,w,h)=>{
-  srand(99); g.fillStyle='#7b7975'; g.fillRect(0,0,w,h);
-  for(let i=0;i<64;i++){ const x=(i%8)*32, y=(i>>3)*32, v=112+rnd()*22|0;
-    g.fillStyle=`rgb(${v},${v-1},${v-4})`; g.fillRect(x+1,y+1,30,30); }
-  for(let i=0;i<260;i++){ const v=60+rnd()*40|0;
-    g.fillStyle=`rgba(${v},${v},${v-3},${rnd()*0.12})`; g.fillRect(rnd()*w,rnd()*h,3+rnd()*30,3+rnd()*30); }
-  for(let i=0;i<1800;i++){ const v=90+rnd()*70|0;
-    g.fillStyle=`rgba(${v},${v},${v-3},0.25)`; g.fillRect(rnd()*w,rnd()*h,1,1); }
-  g.strokeStyle='rgba(40,40,38,0.55)'; g.lineWidth=1.2;
-  for(let i=0;i<=8;i++){ g.beginPath(); g.moveTo(i*32,0); g.lineTo(i*32,h); g.moveTo(0,i*32); g.lineTo(w,i*32); g.stroke(); }
+// Near-white ground detail (brightness only, ~0.8..1.0): fine aggregate
+// noise, stains and 2x2 slab joints. Multiplied over vertex colours, so
+// town/grass/airport ground keeps its land-cover colour but stops being a
+// blank sheet at street level. Tileable by construction (wrapped blobs).
+let detailCache=null;
+export function detailTexture(){
+  if(detailCache) return detailCache;
+  const t=canvasTex(512,512,(g,w,h)=>{
+    srand(2024); g.fillStyle='rgb(238,238,236)'; g.fillRect(0,0,w,h);
+    for(let i=0;i<520;i++){ // soft stains, drawn wrapped so the tile repeats
+      const x=rnd()*w,y=rnd()*h,r=14+rnd()*70,v=196+rnd()*52|0;
+      for(const dx of [-w,0,w]) for(const dy of [-h,0,h]){
+        const gr=g.createRadialGradient(x+dx,y+dy,1,x+dx,y+dy,r);
+        gr.addColorStop(0,`rgba(${v},${v-2},${v-8},0.20)`); gr.addColorStop(1,'rgba(238,238,236,0)');
+        g.fillStyle=gr; g.beginPath(); g.arc(x+dx,y+dy,r,0,7); g.fill();
+      }
+    }
+    for(let i=0;i<9000;i++){ const v=150+rnd()*105|0;
+      g.fillStyle=`rgba(${v},${v-2},${v-6},0.5)`; g.fillRect(rnd()*w,rnd()*h,1+rnd()*2,1+rnd()*2); }
+    for(let i=0;i<700;i++){ const v=96+rnd()*60|0;   // dark aggregate / cracks
+      g.fillStyle=`rgba(${v},${v-3},${v-8},0.45)`; g.fillRect(rnd()*w,rnd()*h,1+rnd()*7,1); }
+    g.strokeStyle='rgba(70,68,62,0.34)'; g.lineWidth=2;  // slab joints, 2 per tile
+    for(let i=0;i<=2;i++){ g.beginPath(); g.moveTo(i*w/2,0); g.lineTo(i*w/2,h); g.stroke();
+      g.beginPath(); g.moveTo(0,i*h/2); g.lineTo(w,i*h/2); g.stroke(); }
+  });
+  if(t) t.anisotropy=16;
+  detailCache=t; return t;
+}
+// Flat concrete roof: grey screed in bays with tar joints and grey water
+// stains (one grey per rectangle; coloured grime turned roofs pink/green).
+// 512 px over a 10-16 m repeat so roofs hold up from a low helicopter.
+export function roofTexture(){ return canvasTex(512,512,(g,w,h)=>{
+  srand(99); g.fillStyle='#75726d'; g.fillRect(0,0,w,h);
+  for(let i=0;i<64;i++){ const x=(i%8)*64, y=(i>>3)*64, v=106+rnd()*24|0;
+    g.fillStyle=`rgb(${v},${v-1},${v-4})`; g.fillRect(x+2,y+2,60,60); }
+  for(let i=0;i<320;i++){ const v=56+rnd()*42|0;
+    g.fillStyle=`rgba(${v},${v},${v-3},${rnd()*0.13})`; g.fillRect(rnd()*w,rnd()*h,4+rnd()*56,4+rnd()*56); }
+  for(let i=0;i<5200;i++){ const v=84+rnd()*76|0;
+    g.fillStyle=`rgba(${v},${v},${v-3},0.25)`; g.fillRect(rnd()*w,rnd()*h,2,2); }
+  g.strokeStyle='rgba(38,37,35,0.6)'; g.lineWidth=2.4;
+  for(let i=0;i<=8;i++){ g.beginPath(); g.moveTo(i*64,0); g.lineTo(i*64,h); g.moveTo(0,i*64); g.lineTo(w,i*64); g.stroke(); }
 });}
-export function roadTexture(){ return canvasTex(256,256,(g,w,h)=>{
-  srand(55); g.fillStyle='#34373b'; g.fillRect(0,0,w,h); grime(g,w,h,700,0.2);
-  g.fillStyle='rgba(255,255,255,0.85)'; g.fillRect(6,0,5,h); g.fillRect(w-11,0,5,h);
-  g.fillStyle='rgba(255,210,80,0.9)'; for(let y=8;y<h;y+=64) g.fillRect(w/2-3,y,6,34);
+// Plain asphalt (fallback under the Poly Haven photo). No painted lines:
+// markings are geometry, and baked lines tile across the carriageway
+// wherever the UVs are world-space.
+export function roadTexture(){ return canvasTex(512,512,(g,w,h)=>{
+  srand(55); g.fillStyle='#313439'; g.fillRect(0,0,w,h); grime(g,w,h,900,0.2);
+  for(let i=0;i<9000;i++){ const v=42+rnd()*72|0;
+    g.fillStyle=`rgba(${v},${v+2},${v+6},0.5)`; g.fillRect(rnd()*w,rnd()*h,1+rnd()*2,1+rnd()*2); }
+  for(let i=0;i<46;i++){ g.strokeStyle=`rgba(16,17,19,${0.25+rnd()*0.3})`; g.lineWidth=1+rnd()*1.6;
+    let x=rnd()*w,y=rnd()*h; g.beginPath(); g.moveTo(x,y);
+    for(let k=0;k<5;k++){ x+=(rnd()-0.5)*90; y+=(rnd()-0.5)*90; g.lineTo(x,y); } g.stroke(); }
 });}
 // Plain city concrete (base ground wherever OSM has no surface data).
 export function concreteTexture(){ return canvasTex(256,256,(g,w,h)=>{

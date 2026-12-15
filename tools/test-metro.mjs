@@ -161,5 +161,20 @@ for (const st of data.stations) {
 }
 // street props must keep out of the kiosks
 check(metro.kiosks.every(k => metro.blocked(k.c[0], k.c[1])) && !metro.blocked(0, 0), 'kiosk footprints block street props');
+// entrance visibility: every exit has a tall sign pillar (boards over 4 m
+// up) and a line-colour ground guide; every station has to-platform /
+// to-exit / escalator-direction / next-train signs inside
+for (const { station, geo } of metro.built) {
+  const keys = [...geo.parts.keys()];
+  const exits = data.exits.filter(e => e.station === station.name);
+  const pillars = keys.filter(k => k.startsWith('kpillar|' + station.name + '|'));
+  let pillarTop = 0;
+  for (const k of pillars) { const p = geo.parts.get(k).pos; for (let i = 1; i < p.length; i += 3) pillarTop = Math.max(pillarTop, p[i]); }
+  check(pillars.length === exits.length && pillarTop >= 5,
+    `${station.name}: sign pillar at every exit (${pillars.length}/${exits.length}), board top ${pillarTop.toFixed(2)} m`);
+  check(keys.some(k => k.startsWith('guide_')), `${station.name}: line-colour ground guide at the entries`);
+  for (const kind of ['toplat', 'toexit', 'escup', 'escdown', 'next|'])
+    check(keys.some(k => k.startsWith(kind)), `${station.name}: ${kind} signs inside`);
+}
 console.log(fail ? `${fail} FAIL` : 'all PASS');
 process.exit(fail ? 1 : 0);

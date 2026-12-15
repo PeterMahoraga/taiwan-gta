@@ -47,7 +47,9 @@ import { AmbientPopulation } from './ambient.js';
 import { Police } from './police.js';
 import { Economy, applyEconomyEvents } from './economy.js';
 import { StreetFurniture } from './streetFurniture.js';
+import { PoiFacilities } from './poiInteriors.js';
 import { FX } from './fx.js';
+import { BUILD_LABEL } from './config/version.js';
 import { sfx, unlockAudio } from './sfx.js';
 let metro=null;                       // underground stations (src/metro.js)
 let mrt=null;                         // island MRT and light rail (src/mrt.js)
@@ -168,7 +170,7 @@ const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
-let ambientPop=null, police=null, economy=null, streetFurniture=null;
+let ambientPop=null, police=null, economy=null, streetFurniture=null, poi=null;
 let vehicleType='sedan'; // type of the car the player is in (taxi/ambulance/fire/police drive missions)
 const ambientParkedColliders=new Map(); // ambient parked slot -> fixed body       // island-wide traffic/NPCs (src/ambient.js), pursuit (src/police.js)
 let sedanGeom=null, carClass='sedan'; // player car physics class; 'bus' after taking a bus
@@ -403,6 +405,12 @@ addEventListener('keydown',e=>{
   if(e.code==='Escape'){ const s=$('settings');
     s.style.display=s.style.display==='block'?'none':'block'; }
   if(e.code==='KeyE') toggleVehicle();
+  if(e.code==='KeyF'&&poi){ const evs=poi.interact(); if(evs.length){ applyEconomyEvents(state,evs,{
+    repairVehicle:()=>{ if(carDamage) carDamage.repair(); if(combat) combat.repairPlayer('car'); state.carFlooded=false; },
+    toast:(text,seconds)=>{ state.vehToast={t:seconds||3,text}; } }); updateHUD(); } }
+  if(e.code==='KeyH'&&poi){ const evs=poi.interact('repair'); if(evs.length){ applyEconomyEvents(state,evs,{
+    repairVehicle:()=>{ if(carDamage) carDamage.repair(); if(combat) combat.repairPlayer('car'); state.carFlooded=false; },
+    toast:(text,seconds)=>{ state.vehToast={t:seconds||3,text}; } }); updateHUD(); } }
   if(e.code==='KeyG') state.gearPress=true;
   if(e.code==='Digit1') setWeapon(0);
   if(e.code==='Digit2') setWeapon(1);
@@ -1009,6 +1017,26 @@ function drawMinimap(x,z,yaw,heading=yaw+Math.PI){
       minimapCanvas.width*k,minimapCanvas.height*k);
   }
   if(aviation) drawAirport(g,aviation.mapInfo,(px,pz)=>[(px-x)*scale,(pz-z)*scale],scale,{...aviation.live(),upright:yaw});
+  // island MRT / light-rail stations on the minimap (r14: they were missing,
+  // so a player outside the NTUT metro area had no way to find an entrance):
+  // white disc, line-colour ring, nearest one ringed in yellow
+  if(mrt&&mrt.stations){
+    let nearest=null, nd=1e18;
+    for(const S of mrt.stations){
+      const dx=S.p.x-x, dz=S.p.z-z, d2=dx*dx+dz*dz;
+      if(d2>650*650) continue;
+      if(d2<nd){ nd=d2; nearest=S; }
+      const X=dx*scale, Y=dz*scale;
+      g.fillStyle='#fff'; g.strokeStyle='#'+S.line.color.toString(16).padStart(6,'0'); g.lineWidth=4;
+      g.beginPath(); g.arc(X,Y,8,0,7); g.fill(); g.stroke();
+      g.fillStyle=g.strokeStyle; g.beginPath(); g.arc(X,Y,3,0,7); g.fill();
+    }
+    if(nearest&&nd>60*60){
+      const X=(nearest.p.x-x)*scale, Y=(nearest.p.z-z)*scale;
+      g.strokeStyle='#ffd83d'; g.lineWidth=3;
+      g.beginPath(); g.arc(X,Y,13+2*Math.sin(performance.now()/280),0,7); g.stroke();
+    }
+  }
   g.fillStyle='#ffd83d';
   g.beginPath(); g.arc((0-x)*scale,(1.5-z)*scale,6,0,7); g.fill();
   if(bigMap&&bigMap.route){
@@ -1052,6 +1080,7 @@ function applyQuality(q){
     c.v.group.visible=q!=='low'||i%2===0; });
   if(ambientPop) ambientPop.setQuality(q);
   if(streetFurniture) streetFurniture.setQuality(q);
+  if(poi) poi.setQuality(q);
   if(q==='low'){ state.postfx=false; $('postfx').checked=false; }
   scene.traverse(o=>{ if(o.material) o.material.needsUpdate=true; });
 }
@@ -1088,7 +1117,7 @@ function updateOccluderFade(target){
   }
 }
 // the loading screen names the step it is on, so a load that hangs shows where
-const stage=t=>{ const el=$('loading'); if(el) el.textContent='載入北科大周邊…（'+t+'）'; };
+const stage=t=>{ const el=$('loading'); if(el) el.textContent='載入北科大周邊…（'+t+'）\n'+BUILD_LABEL; const bs=$('buildStamp'); if(bs) bs.textContent=BUILD_LABEL; };
 async function init(){
   stage('物理引擎');
   try{ const a=(await (await fetch('data/chunks/index.json')).json()).areaBoundsMeters; if(a) Object.assign(CITY_RECT,a); }
@@ -1158,13 +1187,13 @@ async function init(){
     ready:(x,z)=>!!(terrain&&terrain.collider)&&Math.abs(x-terrain.cx)<800&&Math.abs(z-terrain.cz)<800&&islandData.loadedAround(x,z,64)};
   if(islandData){
     island=new Island(scene,RAPIER,world,islandData,{heightAt,
-      exclude:(x,z)=>inCityRect(x,z)||aviation.airport.near(x,z,50),
+      exclude:(x,z)=>inCityRect(x,z)||aviation.airport.near(x,z,12),
       cityDeck:cityDeckNear(),
       facadeMat:streamer.facadeMat,roofMat:streamer.roofMat});
     island.hidden=hiddenGround;
     if(mrt) island.keepClear=(x,z,p,ox,oz)=>mrt.inStation(x,z,p,ox,oz);
     // underground entrance shafts: street surfaces leave the opening out
-    for(const m of [island.groundMat,island.roadMat,island.pavedMat,island.railMat,terrain?terrain.mat:null])
+    for(const m of [island.groundMat,island.roadMat,island.pavedMat,island.detailMat,terrain?terrain.mat:null])
       if(m) punchHoles(m);
   }
   stage('建築');
@@ -1262,7 +1291,7 @@ async function init(){
     spawnPoint:(focus,ang,dist)=>{
       const tx=focus.x+Math.sin(ang)*dist, tz=focus.z+Math.cos(ang)*dist;
       if(inCityRect(tx,tz,60)){ const r=nearestCityRoad(tx,tz); return r?{x:r.x,z:r.z,yaw:r.yaw}:null; }
-      const r=island?island.nearestRoad(tx,tz,420):null;
+      const r=island?island.nearestRoad(tx,tz,150):null;
       return r?{x:r.x,z:r.z,yaw:r.yaw}:null;
     },
     obstacle:u=>{
@@ -1279,7 +1308,7 @@ async function init(){
   // (missions, Pay 'n' Spray, pickups) follow the player island-wide
   streetFurniture=new StreetFurniture(scene,{islandData,
     groundY:(x,z)=>camGround(x,z),
-    exclude:(x,z)=>inCityRect(x,z,10),
+    exclude:(x,z)=>inCityRect(x,z,0),
     keepClear:(x,z)=>!!((mrt&&mrt.inStation(x,z))||(metro&&metro.blocked(x,z,2.5))),
     quality:state.quality});
   economy=new Economy(scene,{
@@ -1289,7 +1318,20 @@ async function init(){
       const r=island?island.nearestRoad(x,z,420):null;
       return r?{x:r.x,z:r.z,w:14,yaw:r.yaw}:null;
     }});
-  if(bigMap&&bigMap.setEconomy) bigMap.setEconomy(()=>economy?economy.mapPoints():[]);
+  // enterable POI facilities (convenience stores, gas stations, hospital/
+  // school/temple/station entrance lobbies, generic airport terminals)
+  poi=new PoiFacilities(scene,{islandData,
+    groundAt:(x,z)=>camGround(x,z),
+    roadPoint:(x,z,maxR=420)=>{
+      if(inCityRect(x,z,60)){ const r=nearestCityRoad(x,z); return r?{x:r.x,z:r.z,cx:r.cx,cz:r.cz,w:r.w,yaw:r.yaw}:null; }
+      const r=island?island.nearestRoad(x,z,maxR):null;
+      return r?{x:r.x,z:r.z,cx:r.x,cz:r.z,w:14,yaw:r.yaw}:null;
+    },
+    exclude:(x,z)=>!!((aviation&&aviation.airport.near(x,z,60))||(mrt&&mrt.inStation(x,z))),
+    cityRect:CITY_RECT});
+  poi.addColliders(RAPIER,world);
+  poi.setQuality(state.quality);
+  if(bigMap&&bigMap.setEconomy) bigMap.setEconomy(()=>[...(economy?economy.mapPoints():[]),...(poi?poi.mapPoints():[])]);
   loadTrafficModels().then(()=>{ traffic.useModels(); if(ambientPop) ambientPop.useModels(); });
   window.__hdriReady=hdriReady;
   // the Kenney cars parked along the curb can be taken with E too
@@ -1316,7 +1358,7 @@ async function init(){
   if(shotName){ await renderShot(shotName); return; }
   window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,get jetWeapons(){ return jetWeapons; },groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,get island(){ return island; },islandData,terrain,teleportTo,heightAt,landAt,npcs,parked,get combat(){ return combat; },get mrt(){ return mrt; },weapons,fx,vehicleCandidate,get carVisual(){ return carVisual; },get scooterVisual(){ return scooterVisual; },
-    get ambient(){ return ambientPop; },get police(){ return police; },get economy(){ return economy; },get streetFurniture(){ return streetFurniture; },get vehicleType(){ return vehicleType; },addWanted,damagePlayer,busted,takeVehicle,setCarClass,get carClass(){ return carClass; },
+    buildLabel:BUILD_LABEL,get ambient(){ return ambientPop; },get police(){ return police; },get economy(){ return economy; },get streetFurniture(){ return streetFurniture; },get poi(){ return poi; },get vehicleType(){ return vehicleType; },addWanted,damagePlayer,busted,takeVehicle,setCarClass,get carClass(){ return carClass; },
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
   requestAnimationFrame(loop);
@@ -1721,12 +1763,16 @@ function frame(now,dt,draw){
   }
   if(traffic){ traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
   if(ambientPop){ ambientPop.update(dt,focus,{playerInVehicle:state.inVehicle,playerSpeed:speed,
-    playerPos:focus,heading:headFwd});
+    playerPos:focus,
+    // spawn guarantee is about what the CAMERA sees, not where the hero
+    // model faces (r14 screenshot: nearest car 12 m, none in frame)
+    heading:state.inVehicle?headFwd:{x:-Math.sin(state.camYaw),z:-Math.cos(state.camYaw)}});
     syncAmbientParkedColliders(); }
   if(police){
     const vel=state.inVehicle&&state.vehicleKind==='car'?carBody.linvel()
       :state.inVehicle?scooterBody.linvel():{x:0,z:0};
     const evs=police.update(dt,{focus,pos:focus,vel:{x:vel.x,z:vel.z},wanted:state.wanted,
+      heading:state.inVehicle?headFwd:{x:-Math.sin(state.camYaw),z:-Math.cos(state.camYaw)},
       onFoot:!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt,
       inVehicle:state.inVehicle,flying:state.flying});
     for(const ev of evs){
@@ -1765,6 +1811,13 @@ function frame(now,dt,draw){
     }); updateHUD(); }
     state.missionLine=economy.hudText();
     const et=economy.toastText(); if(et) state.vehToast={t:2.5,text:et};
+  }
+  if(poi){
+    const evs=poi.update(dt,focus,{night:state.night,
+      inVehicle:state.inVehicle&&state.vehicleKind==='car',speed,
+      money:state.money,health:state.health,carHealth:carDamage?carDamage.health:100});
+    if(evs.length){ applyEconomyEvents(state,evs,{
+      toast:(text,seconds)=>{ state.vehToast={t:seconds||3,text}; } }); updateHUD(); }
   }
   updateBailers(dt);
   if(combat) combat.update(dt,focus);
@@ -1815,7 +1868,10 @@ function frame(now,dt,draw){
     if(state.underground&&metro){ const cap=metro.camCap(camPos.x,camPos.z); if(cap!==null&&camPos.y>cap) camPos.y=cap; }
     if(mrt&&state.mrtAcc&&state.mrtAcc.underground){ const cap=mrt.camCapAt(focus.x,focus.y,focus.z);
       if(cap!==null&&camPos.y>cap) camPos.y=cap; }
-    camera.position.lerp(camPos,state.teleported>0?1:Math.min(1,dt*(10+8*ak)));
+    // pull in fast when a wall is closer than the current arm (turning beside
+    // a building must not swing the camera through its facade), ease back out
+    const pullIn=camPos.distanceTo(target)<camera.position.distanceTo(target)-0.05;
+    camera.position.lerp(camPos,state.teleported>0?1:Math.min(1,dt*((pullIn?26:10)+8*ak)));
     camera.lookAt(target);
   }
   // violation = final camera beyond the spring-arm hit or below ground+0.5
@@ -1867,7 +1923,8 @@ function frame(now,dt,draw){
     if(lb){ lb.style.display=p?'block':'none'; if(p){ lb.style.left=(p.x-22)+'px'; lb.style.top=(p.y-22)+'px'; } } }
   // E prompt for the nearest vehicle on foot (checked 5 times a second)
   { const vp=$('vehPrompt'); let txt='';
-    if(!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt&&!climbing){
+    if(state.inVehicle&&poi&&poi.prompt()) txt=poi.prompt();
+    else if(!state.inVehicle&&!state.flying&&!state.onTrain&&!state.onMrt&&!climbing){
       state.vehCheckT=(state.vehCheckT||0)-dt;
       if(state.vehCheckT<=0){ state.vehCheckT=0.2; state.vehNear=vehicleCandidate(hero.group.position);
         const hp=hero.group.position;
@@ -1876,9 +1933,10 @@ function frame(now,dt,draw){
         state.mrtNear=mrt&&!mrt.wait&&!state.mrtPlat?mrt.stationInfoNear(hp.x,hp.z):null; }
       const c=state.vehNear;
       if(state.mrtBoard) txt=state.mrtBoard.label;
-      else if(c) txt='按 E 上車：'+vehicleName(c);
       else if(state.mrtPlat) txt=state.mrtPlat.label;
-      else if(state.mrtNear) txt=state.mrtNear.label+'（電扶梯進站，或按 E 候車）';
+      else if(poi&&poi.prompt()) txt=poi.prompt();
+      else if(state.mrtNear) txt=state.mrtNear.label+'（跟著招牌走電扶梯進站，或按 E 候車）';
+      else if(c) txt='按 E 上車：'+vehicleName(c);
     }else state.vehNear=null;
     if(state.vehToast&&state.vehToast.t>0){ state.vehToast.t-=dt; txt=state.vehToast.text; }
     if(vp&&vp.textContent!==txt){ vp.textContent=txt; vp.style.display=txt?'block':'none'; } }
@@ -1903,12 +1961,12 @@ function frame(now,dt,draw){
       `getHeight=0.00 水深=${waterDepthAt(focus.x,focus.z,0,streamer?streamer.waterBodies:[]).toFixed(2)}m 地表=${surfaceTypeAt(focus.x,focus.z,0,streamer?streamer.waterBodies:[],nearestRoad(focus.x,focus.z).dist<20)} 動畫=${hero.state} 載具=${state.vehicleKind||'步行'}\n`+
       `車況=${Math.round(carDamage.health)}% 鏡頭=${state.inVehicle?chase.modeName:'步行'}\n${carLines}\n`+
       `draw calls=${renderer.info.render.calls} 三角形=${renderer.info.render.triangles}\n`+
-      `FPS=${state.fps} 鏡頭違規=${state.cameraViolations} 畫質=${state.quality}\n`+
+      `版本=${BUILD_LABEL} FPS=${state.fps} 鏡頭違規=${state.cameraViolations} 畫質=${state.quality}\n`+
       `chunk 載入=${cs.chunksLoaded}/${cs.totalChunks} 近/中/遠=${cs.near}/${cs.mid}/${cs.far} `+
       `建築=${cs.buildings} 騎樓=${cs.arcades} 模型庫=20x4\n`+
       `車流燈號 EW=${traffic?traffic.lightFor('ew'):'-'} NS=${traffic?traffic.lightFor('ns'):'-'}\n`+
       `全島人口 車=${ambientPop?ambientPop.stats.cars:0} 行人=${ambientPop?ambientPop.stats.npcs:0} 路邊停車=${ambientPop?ambientPop.stats.parked:0} 紅綠燈=${ambientPop?ambientPop.stats.signals:0} 警車=${police?police.stats.units:0} 血量=${Math.round(state.health)} 通緝=${state.wanted}\n`+
-      `街景 路燈=${streetFurniture?streetFurniture.stats.lamps:0} 行道樹=${streetFurniture?streetFurniture.stats.trees:0} 斑馬線=${streetFurniture?streetFurniture.stats.crossings:0} 人行道=${streetFurniture?Math.round(streetFurniture.stats.sidewalkLen):0}m 任務=${state.missionLine||'無'}`;
+      `街景 路燈=${streetFurniture?streetFurniture.stats.lamps:0} 行道樹=${streetFurniture?streetFurniture.stats.trees:0} 斑馬線=${streetFurniture?streetFurniture.stats.crossings:0} 人行道=${streetFurniture?Math.round(streetFurniture.stats.sidewalkLen):0}m 任務=${state.missionLine||'無'} POI=${poi?JSON.stringify(poi.stats):'-'}`;
   }
   if(!draw) return;
   // tests: a fixed camera (window.__camOverride = {p:[x,y,z], t:[x,y,z]})

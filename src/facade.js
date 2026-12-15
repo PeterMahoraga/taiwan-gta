@@ -92,15 +92,19 @@ vec2 facadeUV(vec2 t){
 }
 vec2 facadeGradScale(){ return vec2(vTileRect.z - vTileRect.x, (vTileRect.w - vTileRect.y) / ${FACADE.tileFloors.toFixed(1)}); }
 `;
+// Gradients are scaled by 0.75 (a mip bias of about -0.4): explicit-gradient
+// sampling gets no anisotropic filtering on some drivers, so grazing-angle
+// walls picked a mip level too coarse and smeared (r14). The scale keeps
+// the seam continuity textureGrad was chosen for.
 const MAP_FRAG = /* glsl */`
 #ifdef USE_MAP
-  vec4 sampledDiffuseColor = textureGrad( map, facadeUV( vMapUv ), dFdx( vMapUv ) * facadeGradScale(), dFdy( vMapUv ) * facadeGradScale() );
+  vec4 sampledDiffuseColor = textureGrad( map, facadeUV( vMapUv ), dFdx( vMapUv ) * facadeGradScale() * 0.75, dFdy( vMapUv ) * facadeGradScale() * 0.75 );
   diffuseColor *= sampledDiffuseColor;
 #endif
 `;
 const EMIT_FRAG = /* glsl */`
 #ifdef USE_EMISSIVEMAP
-  vec4 emissiveColor = textureGrad( emissiveMap, facadeUV( vEmissiveMapUv ), dFdx( vEmissiveMapUv ) * facadeGradScale(), dFdy( vEmissiveMapUv ) * facadeGradScale() );
+  vec4 emissiveColor = textureGrad( emissiveMap, facadeUV( vEmissiveMapUv ), dFdx( vEmissiveMapUv ) * facadeGradScale() * 0.75, dFdy( vEmissiveMapUv ) * facadeGradScale() * 0.75 );
   totalEmissiveRadiance *= emissiveColor.rgb;
 #endif
 `;

@@ -5,7 +5,7 @@ import { TRAIN } from './config/train.js';
 import { MrtNetwork } from './mrtline.js';
 import { buildCar, buildLeaf, C as CARC, Y as CARY } from './train.js';
 import { Passengers, carLayout } from './passengers.js';
-import { layoutStation, accessLocal, bankY, doorUs, boardableLocal, exchangePlan } from './mrtAccess.js';
+import { layoutStation, accessLocal, bankY, doorUs, boardableLocal, exchangePlan, signagePlan } from './mrtAccess.js';
 // The island MRT and light rail (data/mrt.json from tools/build-mrt.mjs,
 // trains run by src/mrtline.js): drawing the cars with passengers, the
 // stations (elevated, ground and underground), the viaducts the island tiles
@@ -115,31 +115,131 @@ function floorSlab(G, k, F, r, holes, y, thick, col, solid = true){
 }
 
 // ---- station name boards: one atlas for all stations -----------------------
+// Each cell: the MRT roundel (line-colour ring, 捷運) at the left, the
+// station name big, and the line name on the line-colour band along the
+// bottom. Drawn unlit (MeshBasicMaterial), so the pillar boards read at
+// night exactly as in the day.
 const CELL_W = 256, CELL_H = 64, COLS = 8;
-function nameAtlas(entries){
+const FONT = '"Noto Sans TC","Microsoft JhengHei","PingFang TC",sans-serif';
+function makeAtlas(entries, cellW, cellH, cols, draw){
   if (typeof document === 'undefined') return null;
-  const rows = Math.ceil(entries.length / COLS), cv = document.createElement('canvas');
-  cv.width = CELL_W * COLS; cv.height = CELL_H * rows;
+  const rows = Math.ceil(entries.length / cols), cv = document.createElement('canvas');
+  cv.width = cellW * cols; cv.height = cellH * rows;
   const g = cv.getContext('2d');
-  entries.forEach((e, i) => {
-    const x = (i % COLS) * CELL_W, y = Math.floor(i / COLS) * CELL_H;
-    g.fillStyle = '#1d2329'; g.fillRect(x, y, CELL_W, CELL_H);
-    g.fillStyle = '#' + e.color.toString(16).padStart(6, '0'); g.fillRect(x, y, 22, CELL_H); g.fillRect(x, y + CELL_H - 6, CELL_W, 6);
-    g.fillStyle = '#ffffff'; g.font = 'bold 30px "Noto Sans TC","Microsoft JhengHei","PingFang TC",sans-serif'; g.textBaseline = 'middle';
-    let fs = 30; while (g.measureText(e.name).width > CELL_W - 40 && fs > 14) { fs -= 2; g.font = `bold ${fs}px "Noto Sans TC","Microsoft JhengHei","PingFang TC",sans-serif`; }
-    g.fillText(e.name, x + 32, y + CELL_H / 2 - 4);
+  entries.forEach((e, i) => draw(g, e, (i % cols) * cellW, Math.floor(i / cols) * cellH, cellW, cellH));
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return { tex: t, uv: i => { const x = (i % cols) / cols, y = Math.floor(i / cols), r = cv.height / cellH; return [x, 1 - (y + 1) / r, x + 1 / cols, 1 - y / r]; } };
+}
+function nameAtlas(entries){
+  return makeAtlas(entries, CELL_W, CELL_H, COLS, (g, e, x, y) => {
+    const hex = '#' + e.color.toString(16).padStart(6, '0');
+    g.fillStyle = '#141a20'; g.fillRect(x, y, CELL_W, CELL_H);
+    g.fillStyle = hex; g.fillRect(x, y + CELL_H - 15, CELL_W, 15);
+    // roundel
+    g.beginPath(); g.arc(x + 25, y + 24, 19, 0, Math.PI * 2); g.fillStyle = hex; g.fill();
+    g.beginPath(); g.arc(x + 25, y + 24, 14.5, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+    g.fillStyle = '#141a20'; g.font = `bold 11px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('捷運', x + 25, y + 25);
+    // station name
+    g.textAlign = 'left'; g.fillStyle = '#ffffff';
+    let fs = 31; g.font = `bold ${fs}px ${FONT}`;
+    while (g.measureText(e.name).width > CELL_W - 58 && fs > 15) { fs -= 2; g.font = `bold ${fs}px ${FONT}`; }
+    g.fillText(e.name, x + 50, y + 24);
+    // line name on the band
+    g.font = `bold 12px ${FONT}`; g.fillStyle = '#ffffff';
+    g.fillText(`${e.sys} ${e.line}`, x + 8, y + CELL_H - 7);
   });
-  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return { tex: t, uv: i => { const x = (i % COLS) / COLS, y = Math.floor(i / COLS), r = cv.height / CELL_H; return [x, 1 - (y + 1) / r, x + 1 / COLS, 1 - y / r]; } };
+}
+// ---- wayfinding boards: one atlas of direction / terminus signs ------------
+// entries: [{ key, main, sub, bg, fg }] -> { tex, uvOf(key) }
+function guideAtlas(entries){
+  const idx = new Map(entries.map((e, i) => [e.key, i]));
+  const atlas = makeAtlas(entries, 512, 128, 4, (g, e, x, y, w, h) => {
+    g.fillStyle = e.bg; g.fillRect(x, y, w, h);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = e.fg;
+    let fs = 58; g.font = `bold ${fs}px ${FONT}`;
+    while (g.measureText(e.main).width > w - 36 && fs > 24) { fs -= 3; g.font = `bold ${fs}px ${FONT}`; }
+    g.fillText(e.main, x + w / 2, y + (e.sub ? 46 : h / 2));
+    if (e.sub) { g.font = `bold 30px ${FONT}`; g.globalAlpha = 0.85; g.fillText(e.sub, x + w / 2, y + 96); g.globalAlpha = 1; }
+  });
+  return atlas && { tex: atlas.tex, uvOf: key => atlas.uv(idx.get(key) ?? 0) };
+}
+function guideEntries(lines){
+  const out = [
+    { key: 'toPlatform', main: '往月台', sub: 'To Platform', bg: '#0b5fa5', fg: '#ffffff' },
+    { key: 'toExit', main: '往出口', sub: 'Exit', bg: '#15181c', fg: '#ffd21f' },
+    { key: 'toConcourse', main: '往大廳', sub: 'Concourse', bg: '#1d2329', fg: '#ffffff' },
+    { key: 'escUp', main: '電扶梯 ↑', sub: 'Up', bg: '#1d6e3c', fg: '#ffffff' },
+    { key: 'escDown', main: '電扶梯 ↓', sub: 'Down', bg: '#1d6e3c', fg: '#ffffff' },
+    { key: 'nextTrain', main: '下一班列車', sub: 'Next train', bg: '#141a20', fg: '#ffffff' },
+  ];
+  for (const L of lines) {
+    const hex = '#' + L.color.toString(16).padStart(6, '0');
+    const first = L.stations[0].name, last = L.stations[L.stations.length - 1].name;
+    out.push({ key: `terminusPlus|${L.id}`, main: `${L.name} 往${last}`, sub: L.sys, bg: hex, fg: '#ffffff' });
+    out.push({ key: `terminusMinus|${L.id}`, main: `${L.name} 往${first}`, sub: L.sys, bg: hex, fg: '#ffffff' });
+  }
+  return out;
 }
 
 const hash = str => { let h = 0; for (const ch of str) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
+
+// Place a line's trains time-shifted on one train's loop profile, instead
+// of the equal-v spacing src/mrtline.js starts with. Equal-v trains at
+// the dense spacing the wait target needs (MRT.spacing) platoon: a
+// follower catches a dwelling leader, stops on the same point, and the
+// pair runs together for ever, doubling the gap behind them. Time-shifted
+// trains keep an even headway (loop time / count) at every station.
+// Light rail gets a tighter spacing: its average speed is lower, so the
+// same metres would mean a longer wait.
+export function respawnTrains(line){
+  const target = line.light ? 280 : MRT.spacing;
+  const count = Math.max(1, Math.round(line.loop / target));
+  const dt = 0.2, vs = [], ss = [], ws = [], ats = [];
+  const tr = { id: line.id + ':probe', line, v: 0, speed: 0, wait: 0, doors: 0, next: line.stopAfter(0), at: null };
+  let t = 0;
+  while (t < 20000) {
+    vs.push(tr.v); ss.push(tr.speed); ws.push(tr.wait);
+    ats.push(tr.at ? line.stops.indexOf(tr.at) : -1);
+    const prev = tr.v; line.step(tr, dt); t += dt;
+    if (tr.v < prev - line.loop / 2) break;          // wrapped: one full loop
+  }
+  const T = t, n = vs.length;
+  // cap the count so the headway stays over dwell + braking distance of
+  // one train length: closer than that, a follower's nose is inside the
+  // leader's tail while the leader is still leaving the platform
+  const minHeadway = MRT.dwell + Math.sqrt(2 * line.cars * line.carLen / MRT.accel) + 0.5;
+  const nTrains = Math.max(1, Math.min(count, Math.floor(T / minHeadway)));
+  line.trains = [];
+  for (let k = 0; k < nTrains; k++) {
+    const at = (k / nTrains) * T, i = Math.min(n - 1, Math.floor(at / dt));
+    const train = { id: line.id + ':' + k, line, v: vs[i], speed: ss[i], wait: 0, doors: 0, next: 0, at: null };
+    // a sample inside a dwell: stand at that stop with exactly the dwell
+    // the probe had left, so the phase (and headway) stays even
+    if (ats[i] >= 0) {
+      const stop = line.stops[ats[i]];
+      train.at = stop; train.v = stop.v >= line.loop ? 0 : stop.v; train.wait = Math.max(0.05, ws[i]);
+    }
+    train.next = line.stopAfter(train.v);
+    line.trains.push(train);
+  }
+  line.headway = T / nTrains;                          // s between trains, each way
+  return line.trains;
+}
 
 export class Mrt {
   // groundAt(x,z): the game's ground; cityRect(x,z): where the island tiles
   // draw no viaducts; skipStation(line, st, x, z): stations another system covers
   constructor(data, { groundAt, cityRect = () => false, skipStation = () => false } = {}){
     this.net = new MrtNetwork(data, groundAt);
+    for (const L of this.net.lines) {
+      respawnTrains(L);
+      // line bounding box, for stepping far-away lines at a lower rate
+      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+      for (let i = 0; i < L.n; i++) { x0 = Math.min(x0, L.x[i]); x1 = Math.max(x1, L.x[i]); z0 = Math.min(z0, L.z[i]); z1 = Math.max(z1, L.z[i]); }
+      L._bbox = [x0, x1, z0, z1]; L._acc = 0;
+    }
     this.groundAt = groundAt; this.cityRect = cityRect;
     this.group = new THREE.Group(); this.group.name = 'mrt';
     this.ride = null; this.wait = null; this.inTunnel = false;
@@ -174,9 +274,11 @@ export class Mrt {
       s: lam(), lit: new THREE.MeshBasicMaterial({ vertexColors: true }),
       glass: new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }),
     };
-    const atlas = nameAtlas(this.stations.map(s => ({ name: s.st.name, color: s.line.color })));
+    const atlas = nameAtlas(this.stations.map(s => ({ name: s.st.name, color: s.line.color, line: s.line.name, sys: s.line.sys })));
     this.atlas = atlas;
     if (atlas) this.mats.sign = new THREE.MeshBasicMaterial({ map: atlas.tex, vertexColors: true });
+    this.guide = guideAtlas(guideEntries(this.net.lines));
+    if (this.guide) this.mats.guide = new THREE.MeshBasicMaterial({ map: this.guide.tex, vertexColors: true });
     this.buildCars(); this.buildTunnelShell(); this.buildCityViaducts();
     // animated escalator steps for every built station near the camera
     this.stepN = 9000;
@@ -239,13 +341,21 @@ export class Mrt {
       col.setHex(L.color);
       const zs = (L.carLen - 0.4) / TRAIN.body, half = L.cars * L.carLen / 2 + 60;
       for (const tr of L.trains) {
+        const ridden = R && R.tr === tr;
+        // a train far outside draw range is only rechecked when it could
+        // have closed the gap (capped, so a teleport still catches up)
+        if (!ridden && tr._skipUntil && this.net.t < tr._skipUntil) continue;
         const [sc] = L.sDir(tr.v), mid = L.at(sc, 0, this._mid || (this._mid = {}));
-        const dd = (mid.x - cam.x) ** 2 + (mid.z - cam.z) ** 2, ridden = R && R.tr === tr;
-        if (!ridden && dd > (MRT.drawWithin + half) ** 2) continue;
+        const dd = (mid.x - cam.x) ** 2 + (mid.z - cam.z) ** 2;
+        if (!ridden && dd > (MRT.drawWithin + half) ** 2) {
+          tr._skipUntil = this.net.t + Math.min(2, (Math.sqrt(dd) - MRT.drawWithin - half) / 80);
+          continue;
+        }
+        tr._skipUntil = 0;
         // in a tunnel: only drawn while riding or watching from a platform
         if (!ridden && mid.tunnel && !(underView && dd < 520 * 520)) continue;
         const poses = L.carPoses(tr, tr._poses || (tr._poses = []));
-        const close = dd < 420 * 420;
+        const close = dd < 330 * 330;   // passengers/door leaves only this close (dense headway: more trains in range)
         const occ = this.trainLoad(tr);
         for (let k = 0; k < poses.length; k++) {
           const c = poses[k], type = k === 0 ? 0 : k === poses.length - 1 ? 2 : 1, set = this.carSets[type];
@@ -351,7 +461,7 @@ export class Mrt {
     for (let i = 0; i < plan.alightAgents; i++) {
       const d = doors[Math.floor(rnd() * doors.length)];
       agents.push({ path: [[d.u, side * (L.vi - 1.0), L.platformTop], ...exitPath(d.u)],
-        delay: rnd() * 3.5, kind: Math.floor(rnd() * 4), top: Math.floor(rnd() * 10), board: false });
+        delay: rnd() * 2.2, kind: Math.floor(rnd() * 4), top: Math.floor(rnd() * 10), board: false });
     }
     for (let i = 0; i < plan.boardAgents; i++) {
       const spot = spots[i % spots.length];
@@ -359,7 +469,7 @@ export class Mrt {
       for (const q of doors) { const dd = Math.abs(q.u - spot.u); if (dd < bd) { bd = dd; d = q; } }
       agents.push({ path: [[spot.u, spot.v, L.platformTop], [d.u, side * (L.vi + 0.85), L.platformTop],
           [d.u, side * (L.vi - 1.0), L.platformTop]],
-        delay: 2.5 + rnd() * 5, kind: spot.kind, top: spot.top, board: true, spotIdx: i % spots.length });
+        delay: 1.2 + rnd() * 3.2, kind: spot.kind, top: spot.top, board: true, spotIdx: i % spots.length });
     }
     for (const a of agents) {
       a.segs = []; a.total = 0;
@@ -523,16 +633,105 @@ export class Mrt {
     const top = L.platformTop, len = L.len, u0 = L.u0, u1 = L.u1, vi = L.vi, vo = L.vo, g0 = L.groundY;
     const k = p.kind === 'underground' ? 'lit' : 's';       // interior material
     const lineCol = (() => { _c.setHex(line.color); return [_c.r, _c.g, _c.b]; })();
-    S.stepLanes = [];
-    const uv = this.atlas ? this.atlas.uv(S.idx) : null;
-    // a name board facing direction n (+1: towards +v), centred at (u,v), bottom y
-    const board = (u, v, y, n, w = 3.2, h = 0.8) => {
-      if (!uv) return; const [a, b, c, d] = uv, q = [F(u - n * w / 2, v, y), F(u + n * w / 2, v, y), F(u + n * w / 2, v, y + h), F(u - n * w / 2, v, y + h)];
-      G.quad('sign', ...q, [1, 1, 1], [a, b, c, b, c, d, a, d]);
+    S.stepLanes = []; S.signCount = 0; S.etaBoards = [];
+    if (S.etaTex) { S.etaTex.dispose(); S.etaTex = null; S.etaCanvas = null; S.etaMat = null; S.etaText = ''; }
+    const uv = this.atlas ? this.atlas.uv(S.idx) : [0, 0, 1, 1];
+    // a board of material part k with atlas uv, facing direction n
+    // (+1: towards +v), centred at (u,v), bottom y. Geometry is emitted
+    // even without a canvas (node tests count it via S.signCount); the
+    // mesh is only made when the material exists.
+    const boardK = (k, rect, u, v, y, n, w = 3.2, h = 0.8) => {
+      const [a, b, c, d] = rect, q = [F(u - n * w / 2, v, y), F(u + n * w / 2, v, y), F(u + n * w / 2, v, y + h), F(u - n * w / 2, v, y + h)];
+      G.quad(k, ...q, [1, 1, 1], [a, b, c, b, c, d, a, d]); S.signCount++;
     };
-    const boardU = (u, v, y, n, w = 3.2, h = 0.8) => {     // facing along u
-      if (!uv) return; const [a, b, c, d] = uv, q = [F(u, v + n * w / 2, y), F(u, v - n * w / 2, y), F(u, v - n * w / 2, y + h), F(u, v + n * w / 2, y + h)];
-      G.quad('sign', ...q, [1, 1, 1], [a, b, c, b, c, d, a, d]);
+    const boardUK = (k, rect, u, v, y, n, w = 3.2, h = 0.8) => {     // facing along u
+      const [a, b, c, d] = rect, q = [F(u, v + n * w / 2, y), F(u, v - n * w / 2, y), F(u, v - n * w / 2, y + h), F(u, v + n * w / 2, y + h)];
+      G.quad(k, ...q, [1, 1, 1], [a, b, c, b, c, d, a, d]); S.signCount++;
+    };
+    const board = (u, v, y, n, w, h) => boardK('sign', uv, u, v, y, n, w, h);
+    const boardU = (u, v, y, n, w, h) => boardUK('sign', uv, u, v, y, n, w, h);
+    // one sign of the signage plan (src/mrtAccess.js signagePlan)
+    const planSign = s => {
+      if (s.kind === 'eta') { etaBoard(s); return; }
+      const isName = s.kind === 'station';
+      const k = isName ? 'sign' : 'guide';
+      const rect = isName ? uv : (this.guide ? this.guide.uvOf(s.kind.startsWith('terminus') ? `${s.kind}|${line.id}` : s.kind) : [0, 0, 1, 1]);
+      const off = isName ? 0.17 : 0;         // pillar boards sit on their backing boxes
+      if (s.face === '+v') boardK(k, rect, s.u, s.v + off, s.y, 1, s.w, s.h);
+      else if (s.face === '-v') boardK(k, rect, s.u, s.v - off, s.y, -1, s.w, s.h);
+      else if (s.face === '+u') boardUK(k, rect, s.u + off, s.v, s.y, 1, s.w, s.h);
+      else boardUK(k, rect, s.u - off, s.v, s.y, -1, s.w, s.h);
+    };
+    // a live next-train board: one shared canvas per station, redrawn in
+    // update() while the camera is near (see drawEta). Without a canvas
+    // (node) the position is only counted.
+    const etaBoard = s => {
+      S.signCount++;
+      if (typeof document === 'undefined') return;
+      if (!S.etaCanvas) {
+        S.etaCanvas = document.createElement('canvas'); S.etaCanvas.width = 512; S.etaCanvas.height = 128;
+        S.etaTex = new THREE.CanvasTexture(S.etaCanvas); S.etaTex.colorSpace = THREE.SRGBColorSpace;
+        S.etaMat = new THREE.MeshBasicMaterial({ map: S.etaTex });
+        S.etaText = '';
+      }
+      const { u, v, y, w, h } = s, n = s.face === '+u' ? 1 : -1;
+      const q = [F(u, v + n * w / 2, y), F(u, v - n * w / 2, y), F(u, v - n * w / 2, y + h), F(u, v + n * w / 2, y + h)];
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(q.flat(), 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+      g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, S.etaMat); m.name = 'mrt-eta'; m.userData.etaTex = S.etaTex;
+      S.etaBoards.push(m);
+      // dark backing so the board reads from behind as a box, not a sheet;
+      // street boards stand on a post, platform boards hang on rods
+      lbox(G, 's', F, u - 0.07, u + 0.07, v - w / 2, v + w / 2, y - 0.05, y + h + 0.05, COL.dark, false, { bottom: true });
+      if (y - g0 < 2.2) lbox(G, 's', F, u - 0.06, u + 0.06, v - 0.06, v + 0.06, g0, y, COL.steel, false, { top: true, bottom: true }, true);
+      else for (const dv of [-w / 2 + 0.25, w / 2 - 0.25])
+        lbox(G, 's', F, u - 0.03, u + 0.03, v + dv - 0.03, v + dv + 0.03, y + h, y + h + 1.7, COL.steel, false, { top: true, bottom: true });
+    };
+    // the street furniture of the entrance: sign pillar, ground guide,
+    // lamp posts. Merged into the station geometry, so it streams with
+    // the station and costs no extra draw calls.
+    const entranceFurniture = () => {
+      const P = L.pillar, by = g0 + MRT.sign.pillarBoardY, bh = MRT.sign.pillarBoardH, bw = MRT.sign.pillarBoardW;
+      lbox(G, 's', F, P.u - 0.55, P.u + 0.55, P.v - 0.55, P.v + 0.55, g0 - 0.1, g0 + 0.35, COL.slab, false, {}, true);
+      lbox(G, 's', F, P.u - 0.15, P.u + 0.15, P.v - 0.15, P.v + 0.15, g0, by + bh, COL.steel, false, { top: true, bottom: true }, true);
+      // line-colour collar and lit strip under the boards (night marker)
+      lbox(G, 's', F, P.u - 0.24, P.u + 0.24, P.v - 0.24, P.v + 0.24, g0 + 2.1, g0 + 2.75, lineCol, false, { bottom: true });
+      const glow = lineCol.map(c => Math.min(2.4, c * 2.2 + 0.25));
+      lbox(G, 'lit', F, P.u - bw / 2, P.u + bw / 2, P.v - 0.2, P.v + 0.2, by - 0.14, by - 0.02, glow, false, { top: true });
+      lbox(G, 'lit', F, P.u - 0.2, P.u + 0.2, P.v - bw / 2, P.v + bw / 2, by - 0.14, by - 0.02, glow, false, { top: true });
+      // board backings (the four name boards of the plan sit on these)
+      lbox(G, 's', F, P.u - bw / 2, P.u + bw / 2, P.v - 0.16, P.v + 0.16, by, by + bh, COL.dark, false, { bottom: true });
+      lbox(G, 's', F, P.u - 0.16, P.u + 0.16, P.v - bw / 2, P.v + bw / 2, by, by + bh, COL.dark, false, { bottom: true });
+      // line-colour ground guide with white chevrons pointing in
+      const gy = g0 + MRT.sign.guideY;
+      for (const r of L.guide) {
+        G.quad('lit', F(r.u0, r.v0, gy), F(r.u0, r.v1, gy), F(r.u1, r.v1, gy), F(r.u1, r.v0, gy),
+          lineCol.map(c => Math.min(1.6, c * 1.35 + 0.12)), null, false);
+        const alongU = (r.u1 - r.u0) >= (r.v1 - r.v0);
+        const n = Math.max(1, Math.floor((alongU ? r.u1 - r.u0 : r.v1 - r.v0) / 3.2));
+        for (let i = 0; i < n; i++) {
+          const f = (i + 0.5) / n;
+          // chevron: two bars meeting at a point towards the entrance
+          // (+u on a u-strip, -v on the ground-station turn strip)
+          const cu = alongU ? r.u0 + (r.u1 - r.u0) * f : (r.u0 + r.u1) / 2;
+          const cv = alongU ? (r.v0 + r.v1) / 2 : r.v0 + (r.v1 - r.v0) * f;
+          const tip = alongU ? [cu + 0.55, cv] : [cu, cv - 0.55];
+          const back = alongU ? [[cu - 0.35, cv - 0.5], [cu - 0.35, cv + 0.5]] : [[cu - 0.5, cv + 0.35], [cu + 0.5, cv + 0.35]];
+          for (const b of back) {
+            const q = [F(b[0], b[1] - 0.13, gy + 0.012), F(tip[0], tip[1] - 0.13, gy + 0.012),
+              F(tip[0], tip[1] + 0.13, gy + 0.012), F(b[0], b[1] + 0.13, gy + 0.012)];
+            G.quad('lit', ...q, [1.5, 1.5, 1.45], null, false);
+            G.quad('lit', q[3], q[2], q[1], q[0], [1.5, 1.5, 1.45], null, false);
+          }
+        }
+      }
+    };
+    const lampPost = (u, v) => {
+      lbox(G, 's', F, u - 0.07, u + 0.07, v - 0.07, v + 0.07, g0, g0 + 3.3, COL.steel, false, { top: true, bottom: true }, true);
+      lbox(G, 'lit', F, u - 0.32, u + 0.32, v - 0.14, v + 0.14, g0 + 3.3, g0 + 3.48, COL.lamp, false, { bottom: true });
+      lbox(G, 's', F, u - 0.38, u + 0.38, v - 0.2, v + 0.2, g0 + 3.48, g0 + 3.58, COL.dark, false, { bottom: true });
     };
     // platform screen doors / edge railing with gaps at the train doors, and
     // an invisible guard wall the whole length so nobody falls on the track
@@ -685,9 +884,11 @@ export class Mrt {
       lbox(G, 's', F, pav.u0 - 0.5, pav.u1 + 0.4, pav.v0 - 0.35, pav.v1 + 0.35, g0 + 3.05, g0 + 3.35, COL.roof, false, {}, true);
       lbox(G, 's', F, pav.u0 - 0.52, pav.u0 - 0.1, pav.v0 - 0.35, pav.v1 + 0.35, g0 + 2.62, g0 + 3.05, lineCol, false, { bottom: true }, true);
       boardU(pav.u0 - 0.55, (pav.v0 + pav.v1) / 2, g0 + 3.42, -1, 3.8, 0.95);
-      // a next-train board beside the opening (the live figure is the HUD's
-      // stationInfoNear label; this is its fixed frame)
-      lbox(G, 's', F, pav.u0 - 0.12, pav.u0, pav.v1 - 1.15, pav.v1 - 0.15, g0 + 1.55, g0 + 2.35, COL.dark, false, { bottom: true });
+      // canopy light strip under the roof's street edge, lamp posts
+      // flanking the opening, and the live next-train board beside it
+      lbox(G, 'lit', F, pav.u0 - 0.48, pav.u0 - 0.3, pav.v0 - 0.2, pav.v1 + 0.2, g0 + 2.94, g0 + 3.04, COL.lamp, false, { top: true });
+      lampPost(pav.u0 - 1.1, pav.v0 - 0.75); lampPost(pav.u0 - 1.1, pav.v1 + 0.75);
+      etaBoard({ kind: 'eta', u: pav.u0 - 0.16, v: pav.v1 - 0.68, y: g0 + 1.58, face: '-u', w: 1.05, h: 0.74 });
       if (p.kind === 'underground') {
         // shaft walls either side of the bank and a sloped ceiling over it,
         // from the pavilion down to the concourse landing
@@ -747,13 +948,19 @@ export class Mrt {
         lbox(G, 'lit', F, cr.u0 + 0.3, cr.u0 + 0.34, v - 0.2, v - 0.02, g0 + 2.42, g0 + 2.6, [2.4, 0.3, 0.25]);
         lbox(G, 'lit', F, cr.u0 + 0.3, cr.u0 + 0.34, v + 0.02, v + 0.2, g0 + 2.42, g0 + 2.6, [2.4, 0.3, 0.25]);
       }
-      // entrance sign post by the street door
-      lbox(G, 's', F, L.door.u - 0.09, L.door.u + 0.09, L.door.v - 1.6, L.door.v - 1.42, g0, g0 + 3.1, COL.steel, false, { bottom: true });
-      board(L.door.u, L.door.v - 1.51, g0 + 2.25, 1, 3.4, 0.85);
+      // lamp posts by the street door and the crossing, live next-train
+      // board facing the street beside the door
+      lampPost(L.door.u - 1.2, L.door.v - 1.6); lampPost(cr.u0 - 0.8, vo + 2.2);
+      etaBoard({ kind: 'eta', u: L.door.u - 0.9, v: L.door.v - 1.55, y: g0 + 1.58, face: '-u', w: 1.05, h: 0.74 });
       board(u0 + 6, vo + 0.9, top + 2.2, 1, 3.2, 0.8);
     }
+    // wayfinding signs and the entrance pillar / ground guide, all from
+    // the pure layout plan so every station gets the full set
+    for (const s of signagePlan(L)) planSign(s);
+    entranceFurniture();
     const group = new THREE.Group(); group.name = 'mrt-station-' + S.st.name;
     for (const m of G.meshes(this.mats)) group.add(m);
+    for (const m of S.etaBoards) group.add(m);
     S.colliderGeo = { cv: G.cv, ci: G.ci };
     return group;
   }
@@ -772,7 +979,8 @@ export class Mrt {
       else if (S.built && d > STATION_WITHIN * 1.5) {
         this.removeCollider(S);
         this.group.remove(S.built); S.built.traverse(o => { if (o.geometry) o.geometry.dispose(); });
-        S.built = null; S.colliderGeo = null; S.stepLanes = [];
+        if (S.etaTex) { S.etaTex.dispose(); S.etaTex = null; S.etaCanvas = null; S.etaMat = null; S.etaText = ''; }
+        S.built = null; S.colliderGeo = null; S.stepLanes = []; S.etaBoards = [];
       }
     }
   }
@@ -934,7 +1142,7 @@ export class Mrt {
       for (let i = 0; i < L.stops.length; i++) {
         const sp = L.stops[i]; if (sp.st !== S.st) continue;
         let d = sp.v - tr.v; if (d < 0) d += L.loop;
-        best = Math.min(best, d / (L.vmax * 0.75) + (tr.wait || 0) + MRT.dwell * Math.floor(d / 1100));
+        best = Math.min(best, d / (L.vmax * 0.68) + (tr.wait || 0) + MRT.dwell * Math.floor(d / 1100));
       }
     }
     return best;
@@ -955,7 +1163,8 @@ export class Mrt {
     if (!a || a.zone !== 'platform') return null;
     const S = a.S, eta = this.etaAt(S);
     const dwelling = S.line.trains.find(tr => tr.at && tr.at.st === S.st && tr.doors > 0.5);
-    const label = `${S.line.name} ${S.st.name}站月台　` +
+    const dest = (a.side > 0 ? S.line.stations[S.line.stations.length - 1] : S.line.stations[0]).name;
+    const label = `${S.line.name} ${S.st.name}站月台　往${dest}　` +
       (dwelling ? '列車停靠中，走到開著的車門前按 E 上車' : eta < 8 ? '列車即將進站' : `下一班約 ${Math.round(eta)} 秒`);
     return { S, side: a.side, etaSec: eta, dwelling: dwelling || null, label };
   }
@@ -1092,16 +1301,56 @@ export class Mrt {
     }
     this.shell.count = n; this.shell.instanceMatrix.needsUpdate = true;
   }
+  // redraw the live next-train boards of built stations near the camera
+  // (one shared canvas per station; only when the text changes)
+  drawEta(cam){
+    if (typeof document === 'undefined') return;
+    this._etaT = (this._etaT || 0) + 1;
+    if (this._etaT % 20) return;                       // ~3x a second
+    for (const S of this.stations) {
+      if (!S.built || !S.etaCanvas) continue;
+      if (Math.hypot(S.p.x - cam.x, S.p.z - cam.z) > 340) continue;
+      const eta = this.etaAt(S);
+      const text = eta === 0 ? '列車進站中' : eta < 8 ? '列車即將進站' : `下一班 約 ${Math.round(eta)} 秒`;
+      if (text === S.etaText) continue;
+      S.etaText = text;
+      const g = S.etaCanvas.getContext('2d'), hex = '#' + S.line.color.toString(16).padStart(6, '0');
+      g.fillStyle = '#0d1116'; g.fillRect(0, 0, 512, 128);
+      g.fillStyle = hex; g.fillRect(0, 104, 512, 24);
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#ffd83d'; g.font = `bold 52px ${FONT}`;
+      g.fillText(text, 256, 52);
+      g.fillStyle = '#ffffff'; g.font = `bold 19px ${FONT}`;
+      g.fillText(`${S.line.name} ${S.st.name}站`, 256, 116);
+      S.etaTex.needsUpdate = true;
+    }
+  }
   // ---- per frame -----------------------------------------------------------------
   update(dt, cam){
-    this.net.update(dt);
-    this.pollPax(cam);
+    // step the trains: lines near the camera (or ridden/waited on) every
+    // frame, far lines in 0.25 s chunks — at the dense headway there are
+    // ~1700 trains island-wide and most are nowhere near the player
+    this.net.t += dt;
+    for (const L of this.net.lines) {
+      const [x0, x1, z0, z1] = L._bbox;
+      const near = cam.x > x0 - 3500 && cam.x < x1 + 3500 && cam.z > z0 - 3500 && cam.z < z1 + 3500;
+      if (near || (this.ride && this.ride.line === L) || (this.wait && this.wait.S.line === L)) {
+        if (L._acc) { L.update(L._acc); L._acc = 0; }
+        L.update(dt);
+      } else {
+        L._acc += dt;
+        while (L._acc >= 0.25) { L.update(0.25); L._acc -= 0.25; }
+      }
+    }
+    this._pollN = (this._pollN || 0) + 1;
+    if (this._pollN % 12 === 0) this.pollPax(cam);   // ~5x a second is plenty for exchanges
     // the waited train arrives: get on
     if (this.wait) for (const tr of this.wait.S.line.trains) if (tr.at && tr.at.st === this.wait.S.st && tr.doors > 0.5 && tr.wait > 3) { this.board(tr, this.wait.S); break; }
     this.updateStations(cam);
     this.updateColliders(cam);
     this.drawCars(cam);
     this.drawSteps(cam);
+    this.drawEta(cam);
     if (this.ride) { const q = this.ride.line.at(this.ride.line.sDir(this.ride.tr.v)[0], 0, {}); this.inTunnel = !!q.tunnel; } else this.inTunnel = false;
     this.drawTunnelShell();
   }

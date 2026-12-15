@@ -4,6 +4,9 @@
 // them with lamps / street trees / sidewalks / zebra crossings that stay
 // off carriageways and out of buildings and excluded areas, refills after
 // a teleport, time-slices ordinary rebuilds, and lights up at night.
+// r14: also the 下埤頭 alley from Peter's screenshot (nearest lamp/tree/
+// sidewalk distances), Songshan airport landside vs airside, tiles that
+// arrive after the player, and the Taipei-rect exclude boundary.
 import { readFileSync, existsSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import * as THREE from 'three';
@@ -11,6 +14,7 @@ import { IslandData, decodeTile } from '../src/islandData.js';
 import { HIGHWAY_TYPES } from '../src/chunkbin.js';
 import { ISLAND_LOOK } from '../src/config/island.js';
 import { StreetFurniture } from '../src/streetFurniture.js';
+import { STREET_FURNITURE as SF } from '../src/config/streetFurniture.js';
 import { pointInRing, segDist } from '../src/footprintCheck.js';
 
 let fail = 0;
@@ -23,8 +27,8 @@ const proj = (lat, lon) => ({
   z: -(lat - 25.04216) * 110574,
 });
 const CITY_RECT = { minX: -893, maxX: 1125, minZ: -1033, maxZ: 626 };
-const inCity = (x, z) => x > CITY_RECT.minX && x < CITY_RECT.maxX &&
-  z > CITY_RECT.minZ && z < CITY_RECT.maxZ;
+const inCity = (x, z, m = 0) => x > CITY_RECT.minX - m && x < CITY_RECT.maxX + m &&
+  z > CITY_RECT.minZ - m && z < CITY_RECT.maxZ + m;
 
 const root = new URL('../public/data/island/', import.meta.url);
 function loadTiles(data, focus) {
@@ -52,6 +56,8 @@ function makeStreet(data, opts = {}) {
 }
 const within = (list, f, r) => list.filter(e =>
   Math.hypot(e.x - f.x, e.z - f.z) <= r).length;
+const nearest = (list, f) => list.length
+  ? Math.min(...list.map(e => Math.hypot(e.x - f.x, e.z - f.z))) : Infinity;
 
 // independent placement check against the raw tile data: no lamp/tree on a
 // ground carriageway (bridge decks above a street are allowed), none
@@ -229,7 +235,9 @@ for (const [name, lat, lon] of PLACES) {
   const high = { ...sf.stats };
   sf.setQuality('low');
   check('quality low: smaller radius, fewer items, within caps',
-    sf.stats.radius === 290 && sf.stats.lamps <= 330 && sf.stats.trees <= 250 &&
+    sf.stats.radius === SF.quality.low.radius &&
+    sf.stats.lamps <= SF.quality.low.lamps &&
+    sf.stats.trees <= SF.quality.low.trees &&
     sf.stats.lamps < high.lamps,
     `high ${high.lamps} lamps/${high.trees} trees -> low ${sf.stats.lamps}/${sf.stats.trees}`);
   sf.setQuality('high');
@@ -282,6 +290,202 @@ for (const [name, lat, lon] of PLACES) {
   check('geometry: lamp arms reach toward the carriageway',
     toward > sf.items.lamps.length * 0.9,
     `${toward}/${sf.items.lamps.length} heads over the road edge`);
+}
+
+// ---- r14: 下埤頭 (Peter's screenshot: alley south of Songshan airport,
+// no lamp/tree/sidewalk in sight). The player point sits on a service
+// road （民權東路三段106巷3弄）; the nearest main road is ~60 m away, so
+// alley classes themselves must generate. Exclude uses main.js's current
+// rect+10 m wiring.
+{
+  const f = { x: 1322, z: -2118, y: 0 };
+  const data = new IslandData(); loadTiles(data, f);
+  const sf = makeStreet(data, { exclude: (x, z) => inCity(x, z, 10) });
+  sf.update(1 / 60, f);
+  const nl = nearest(sf.items.lamps, f), nt = nearest(sf.items.trees, f);
+  const ns = nearest(sf.items.sidewalkPts, f);
+  const svc = sf.items.lamps.filter(l => l.hw === 'service').length;
+  console.log(`  下埤頭: lamps ${sf.stats.lamps} (nearest ${nl.toFixed(1)} m, ` +
+    `${within(sf.items.lamps, f, 60)} within 60 m, ${svc} on service alleys), ` +
+    `trees ${sf.stats.trees} (nearest ${nt.toFixed(1)} m), ` +
+    `sidewalk nearest ${ns.toFixed(1)} m, capped ` +
+    `${sf.stats.capped.lamps}/${sf.stats.capped.trees}, ` +
+    `triangles ${sf.stats.triangles}, rebuild ${sf.stats.rebuildMs} ms`);
+  check('下埤頭 alley: lamp, tree and sidewalk within 60 m of the player',
+    nl <= 30 && nt <= 30 && ns <= 15 &&
+    within(sf.items.lamps, f, 60) >= 3 && within(sf.items.trees, f, 60) >= 5,
+    `nearest lamp ${nl.toFixed(1)} m, tree ${nt.toFixed(1)} m, sidewalk ${ns.toFixed(1)} m`);
+  check('下埤頭 alley: service roads generate lamps', svc >= 50,
+    `${svc} service-alley lamps in the set`);
+  const pc = placementCheck(data, sf);
+  check('下埤頭: nothing on a carriageway, in a building, or excluded',
+    pc.onRoad === 0 && pc.inBld === 0 && pc.inExcl === 0,
+    `${pc.checked} items, min carriageway clearance ${pc.minClear.toFixed(2)} m`);
+  const dc = drawCalls(sf);
+  check('下埤頭: draw calls stay tiny', dc.meshes <= 7 && sf.stats.drawCalls <= 7,
+    `${dc.meshes} visible meshes + ${dc.shadow} shadow casters`);
+  // 敦化北路 itself, east of the alley, from the same set
+  const dunhua = { x: 1545, z: -2150 };
+  check('敦化北路： lamp and tree close to the carriageway',
+    nearest(sf.items.lamps, dunhua) <= 40 && nearest(sf.items.trees, dunhua) <= 40,
+    `nearest lamp ${nearest(sf.items.lamps, dunhua).toFixed(1)} m, ` +
+    `tree ${nearest(sf.items.trees, dunhua).toFixed(1)} m`);
+  sf.dispose();
+}
+
+// ---- r14: Songshan airport. Landside roads （民權東路/航站聯外道， airport
+// land cover) get furniture; the airside (runway/taxiway/apron) does not.
+{
+  const f = { x: 2300, z: -2300, y: 0 };   // landside, south of the aprons
+  const data = new IslandData(); loadTiles(data, f);
+  loadTiles(data, { x: 2600, z: -3030 });
+  const sf = makeStreet(data, { exclude: (x, z) => inCity(x, z, 10) });
+  sf.update(1 / 60, f);
+  const nl = nearest(sf.items.lamps, f), nt = nearest(sf.items.trees, f);
+  const ns = nearest(sf.items.sidewalkPts, f);
+  console.log(`  機場陸側： lamps ${sf.stats.lamps} (nearest ${nl.toFixed(1)} m), ` +
+    `trees ${sf.stats.trees} (nearest ${nt.toFixed(1)} m), ` +
+    `sidewalk nearest ${ns.toFixed(1)} m`);
+  check('airport landside: lamp, tree and sidewalk within 60 m',
+    nl <= 40 && nt <= 40 && ns <= 30,
+    `nearest lamp ${nl.toFixed(1)} m, tree ${nt.toFixed(1)} m, sidewalk ${ns.toFixed(1)} m`);
+  // independent airside clearance against the raw aero centrelines
+  const strips = [];
+  for (const t of data.tiles.values()) for (const a of t.aero) {
+    if (a.kind !== 0 && a.kind !== 1) continue;
+    const half = (a.width > 5 ? a.width : a.kind === 0 ? 45 : 18) / 2;
+    for (let k = 2; k < a.pts.length; k += 2)
+      strips.push([t.cx + a.pts[k - 2], t.cz + a.pts[k - 1],
+        t.cx + a.pts[k], t.cz + a.pts[k + 1], half]);
+  }
+  const stripClear = e => Math.min(...strips.map(([ax, az, bx, bz, half]) =>
+    segDist(e.x, e.z, ax, az, bx, bz) - half));
+  const minLamp = Math.min(...sf.items.lamps.map(stripClear));
+  const minTree = Math.min(...sf.items.trees.map(stripClear));
+  const minSw = Math.min(...sf.items.sidewalkPts.map(stripClear));
+  check('airport airside: clearance from runway/taxiway edges',
+    minLamp >= SF.airside.lamp - 0.5 && minTree >= SF.airside.tree - 0.5 &&
+    minSw >= SF.airside.sidewalk - 0.5,
+    `min clearance lamp ${minLamp.toFixed(1)} m, tree ${minTree.toFixed(1)} m, ` +
+    `sidewalk ${minSw.toFixed(1)} m`);
+  // standing on the runway: nothing planted around the player
+  const rw = { x: 2600, z: -3030, y: 0 };
+  sf.update(1 / 60, rw);
+  check('runway: no lamp/tree/sidewalk within 60 m',
+    nearest(sf.items.lamps, rw) > 60 && nearest(sf.items.trees, rw) > 60 &&
+    nearest(sf.items.sidewalkPts, rw) > 60,
+    `nearest lamp ${nearest(sf.items.lamps, rw).toFixed(0)} m, ` +
+    `tree ${nearest(sf.items.trees, rw).toFixed(0)} m, ` +
+    `sidewalk ${nearest(sf.items.sidewalkPts, rw).toFixed(0)} m`);
+  sf.dispose();
+}
+
+// ---- r14: tiles arrive after the player. Teleport into an area with no
+// tiles loaded (empty set), then the tiles stream in: furniture must
+// appear within about a second, standing still or moving.
+{
+  const f = { x: 1322, z: -2118, y: 0 };
+  const data = new IslandData();
+  const sf = makeStreet(data, { exclude: (x, z) => inCity(x, z, 10) });
+  sf.update(1 / 60, f);
+  check('tiles late: empty set before tiles arrive', sf.stats.lamps === 0,
+    `${sf.stats.lamps} lamps with no tiles`);
+  loadTiles(data, f);
+  let frames = 0;
+  while (frames < 600 && sf.stats.lamps < 100) { sf.update(1 / 60, f); frames++; }
+  check('tiles late: standing player gets furniture within 1 s of tiles',
+    frames <= 60 && nearest(sf.items.lamps, f) <= 30,
+    `${frames} frames to ${sf.stats.lamps} lamps, ` +
+    `nearest ${nearest(sf.items.lamps, f).toFixed(1)} m`);
+  sf.dispose();
+
+  const data2 = new IslandData();
+  const sf2 = makeStreet(data2, { exclude: (x, z) => inCity(x, z, 10) });
+  sf2.update(1 / 60, f);
+  loadTiles(data2, f);
+  frames = 0;
+  // driving east at 30 m/s while the tiles land
+  while (frames < 600 && sf2.stats.lamps < 100) {
+    frames++;
+    sf2.update(1 / 60, { x: f.x + frames * 0.5, z: f.z, y: 0 });
+  }
+  check('tiles late: moving player gets furniture too',
+    frames <= 300 && sf2.stats.lamps >= 100,
+    `${frames} frames at 30 m/s to ${sf2.stats.lamps} lamps`);
+  sf2.dispose();
+
+  // non-empty set, then more tiles arrive for the new centre: the sig
+  // check must start a (time-sliced) rebuild that swaps in the fuller set
+  const data3 = new IslandData();
+  const onlyTile = (tx, tz) => {
+    const url = new URL(`t/${tx}/${tz}.bin`, root);
+    if (!existsSync(url) || data3.tiles.has(data3.key(tx, tz))) return;
+    let buf = readFileSync(url);
+    if (buf[0] === 0x1f) buf = gunzipSync(buf);
+    data3.tiles.set(data3.key(tx, tz),
+      decodeTile(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)));
+  };
+  onlyTile(Math.floor(f.x / 1024), Math.floor(f.z / 1024));
+  const sf3 = makeStreet(data3, { exclude: (x, z) => inCity(x, z, 10) });
+  sf3.update(1 / 60, f);
+  const f2 = { x: 2100, z: -2118, y: 0 };   // 民權東路四段， tiles not loaded yet
+  sf3.update(1 / 60, f2);
+  const sparse = sf3.stats.lamps;
+  loadTiles(data3, f2);
+  frames = 0;
+  while (frames < 600 && nearest(sf3.items.lamps, f2) > 40) {
+    sf3.update(1 / 60, f2); frames++;
+  }
+  check('tiles late: fuller set swaps in after tiles stream in',
+    frames <= 300 && nearest(sf3.items.lamps, f2) <= 40 &&
+    sf3.stats.lamps > sparse,
+    `${frames} frames, lamps ${sparse} -> ${sf3.stats.lamps}, ` +
+    `nearest ${nearest(sf3.items.lamps, f2).toFixed(1)} m`);
+  sf3.dispose();
+
+  // driving fast through a dense district must not starve the swap:
+  // the pending build finishes even though its centre falls behind
+  const data4 = new IslandData();
+  for (const x of [1322, 1900, 2500]) loadTiles(data4, { x, z: f.z });
+  const sf4 = makeStreet(data4, { exclude: (x, z) => inCity(x, z, 10) });
+  sf4.update(1 / 60, f);
+  const swaps0 = sf4.stats.rebuilds;
+  for (let i = 1; i <= 1200; i++)
+    sf4.update(1 / 60, { x: f.x + i * 25 / 60, z: f.z, y: 0 });
+  const px = f.x + 500;
+  check('driving 25 m/s: rebuilds keep swapping, set covers the player',
+    sf4.stats.rebuilds - swaps0 >= 2 &&
+    Math.abs(sf4.centre.x - px) <= 400 &&
+    nearest(sf4.items.lamps, { x: px, z: f.z }) <= 80,
+    `${sf4.stats.rebuilds - swaps0} swaps in 20 s, centre lag ` +
+    `${Math.abs(sf4.centre.x - px).toFixed(0)} m, nearest lamp ` +
+    `${nearest(sf4.items.lamps, { x: px, z: f.z }).toFixed(1)} m`);
+  sf4.dispose();
+}
+
+// ---- r14: exclude boundary. With the exclude rect at its exact edge
+// (main.js must wire inCityRect(x,z,0), not +10: the +10 margin is a
+// 10 m dead band outside the hand-built area where neither system
+// dresses the street), furniture fills right up to the edge and none
+// leaks inside.
+{
+  const f = { x: 1145, z: 0, y: 0 };   // 20 m east of the rect edge
+  const data = new IslandData(); loadTiles(data, f);
+  const sf = makeStreet(data, { exclude: (x, z) => inCity(x, z, 0) });
+  sf.update(1 / 60, f);
+  const strip = sf.items.lamps.filter(l =>
+    l.x >= CITY_RECT.maxX && l.x <= CITY_RECT.maxX + 60).length;
+  const leaked = [...sf.items.lamps, ...sf.items.trees]
+    .filter(e => inCity(e.x, e.z, 0)).length;
+  console.log(`  exclude東緣外： lamps ${sf.stats.lamps} ` +
+    `(nearest ${nearest(sf.items.lamps, f).toFixed(1)} m, ${strip} in the ` +
+    `60 m strip outside the edge), trees ${sf.stats.trees} ` +
+    `(nearest ${nearest(sf.items.trees, f).toFixed(1)} m)`);
+  check('exclude boundary: no dead band outside the rect, nothing inside',
+    nearest(sf.items.lamps, f) <= 60 && nearest(sf.items.trees, f) <= 60 &&
+    nearest(sf.items.sidewalkPts, f) <= 60 && strip >= 3 && leaked === 0,
+    `${strip} lamps in the outside strip, ${leaked} leaked inside`);
+  sf.dispose();
 }
 
 for (const { sf } of Object.values(built)) sf.dispose();

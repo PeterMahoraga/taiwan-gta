@@ -10,7 +10,10 @@ import { trafficCar } from './traffic.js';
 
 export const POLICE = {
   maxUnits: 4,
-  spawnDist: [70, 130],     // m from the player, on a road
+  spawnDist: [45, 90],      // m from the player, on a road (r14: 70-130 m
+                            // plus a far nearest-road hit meant units
+                            // spawned out of sight or not at all)
+  spawnAccept: [26, 110],   // a spawnPoint answer outside this is rejected
   despawnDist: 520,
   bustRadius: 8,            // m: a stopped unit this close starts the bust
   bustTime: 2.6,            // s of standing in the ring to be busted
@@ -50,17 +53,52 @@ export class Police {
   constructor(scene, opts = {}){
     this.scene = scene; this.opts = opts;
     this.units = []; this.bust = 0; this.t = 0; this.spawnT = 0;
+    this.spawnSeq = 0; this.nextSpawnClose = false;
     this.stats = { units: 0, bust: 0 };
   }
   clear(){
     for (const u of this.units) this.scene.remove(u.v.group);
     this.units = []; this.bust = 0;
   }
+  // Find a spawn position: try several angles/distances through main's
+  // spawnPoint and ACCEPT only answers actually near the player. Root cause
+  // of "2 stars, units=0" (r14): main's spawnPoint searches the nearest
+  // road up to 420 m from the requested point, so a unit could spawn
+  // 300-550 m away and be deleted by the despawnDist check on the next
+  // frame, looping spawn->despawn with long empty gaps. If every road
+  // answer is too far (or null), fall back to a ring point at spawnDist in
+  // the best direction found -- a unit slightly off-road that drives in
+  // beats no unit at all.
+  spawnPos(focus, close = false){
+    // prefer the camera's front hemisphere: a unit 48 m behind the player
+    // is "arrived" by counter but invisible in the screenshot (r14)
+    const h = this._heading;
+    const baseAng = h
+      ? Math.atan2(h.x, h.z) + (Math.random() * 1.7 - 0.85) + (this.spawnSeq++) * 0.9
+      : Math.random() * Math.PI * 2 + (this.spawnSeq++) * 2.4;
+    const [lo, hi] = close ? [38, 68] : POLICE.spawnDist;
+    let best = null, bestErr = Infinity;
+    for (let attempt = 0; attempt < 8; attempt++){
+      const ang = baseAng + attempt * 0.85;
+      const dist = lo + Math.random() * (hi - lo);
+      const p = this.opts.spawnPoint ? this.opts.spawnPoint(focus, ang, dist) : null;
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) continue;
+      const d = Math.hypot(p.x - focus.x, p.z - focus.z);
+      const err = Math.abs(d - (lo + hi) / 2);
+      if (err < bestErr){ bestErr = err; best = { x: p.x, z: p.z, yaw: p.yaw, d, ang }; }
+      if (d >= POLICE.spawnAccept[0] && d <= POLICE.spawnAccept[1])
+        return { x: p.x, z: p.z, yaw: p.yaw, d };
+    }
+    if (best && best.d <= 130) return best;
+    const ang = best ? Math.atan2(best.x - focus.x, best.z - focus.z) : baseAng;
+    const dist = (lo + hi) / 2;
+    const x = focus.x + Math.sin(ang) * dist, z = focus.z + Math.cos(ang) * dist;
+    return { x, z, yaw: Math.atan2(focus.x - x, focus.z - z), d: dist, fallback: true };
+  }
   spawn(focus, i){
-    const ang = Math.random() * Math.PI * 2;
-    const dist = POLICE.spawnDist[0] + Math.random() * (POLICE.spawnDist[1] - POLICE.spawnDist[0]);
-    const p = this.opts.spawnPoint ? this.opts.spawnPoint(focus, ang, dist) : null;
-    const x = p ? p.x : focus.x + Math.sin(ang) * dist, z = p ? p.z : focus.z + Math.cos(ang) * dist;
+    const close = this.nextSpawnClose; this.nextSpawnClose = false;
+    const p = this.spawnPos(focus, close);
+    const x = p.x, z = p.z;
     const v = trafficCar(0x22262e, 'police', 40 + i);
     // light bar: red / blue halves flashing alternately
     const bar = new THREE.Group();
@@ -73,12 +111,21 @@ export class Police {
     v.group.add(bar);
     v.group.position.set(x, this.ground(x, z), z);
     this.scene.add(v.group);
-    const u = { v, x, z, yaw: p && p.yaw !== undefined ? p.yaw : Math.atan2(focus.x - x, focus.z - z),
-      speed: 0, red, blue, ramT: 0, stuckT: 0, lastX: x, lastZ: z,
+    const u = { v, x, z, yaw: p.yaw !== undefined ? p.yaw : Math.atan2(focus.x - x, focus.z - z),
+      speed: 7, red, blue, ramT: 0, stuckT: 0, lastX: x, lastZ: z, age: 0,
+      bestDist: Infinity, noProgressT: 0,
       type: 'police', dead: false, gone: false, hp: 160, deadT: 0, panic: 0 };
     v.group.userData.owner = { kind: 'traffic', ref: u };
     this.units.push(u);
     return u;
+  }
+  // move an existing unit to a fresh close spawn (arrival guarantee)
+  reposition(u, focus){
+    const p = this.spawnPos(focus, true);
+    u.x = p.x; u.z = p.z; u.lastX = p.x; u.lastZ = p.z;
+    u.yaw = p.yaw !== undefined ? p.yaw : Math.atan2(focus.x - p.x, focus.z - p.z);
+    u.speed = 7; u.age = 0; u.stuckT = 0; u.noProgressT = 0; u.bestDist = Infinity;
+    u.v.group.position.set(u.x, this.ground(u.x, u.z), u.z);
   }
   // the player took this unit's car (vigilante): drop it without removing
   // the visual, main wears it as the player car skin
@@ -89,20 +136,36 @@ export class Police {
   update(dt, p){
     const events = [];
     this.t += dt;
+    if (p.heading) this._heading = p.heading;
     const want = (p.flying && p.pos.y > 60) ? 0 : unitsForWanted(p.wanted);
     this.spawnT -= dt;
-    if (this.units.length < want && this.spawnT <= 0) { this.spawn(p.focus, this.units.length); this.spawnT = 2.5; }
+    // fill every missing unit now (2 stars = 2 cars in sight within
+    // seconds, not one car every 2.5 s); spawnSeq spreads their angles
+    if (this.units.filter(u => !u.dead).length < want && this.spawnT <= 0) {
+      while (this.units.filter(u => !u.dead).length < want)
+        this.spawn(p.focus, this.units.length);
+      this.spawnT = 0.8;
+    }
     let busting = false, nearest = Infinity;
     for (let i = this.units.length - 1; i >= 0; i--){
       const u = this.units[i];
       if (u.dead){ u.deadT += dt; u.speed = 0;
         if (u.deadT > 25){ this.scene.remove(u.v.group); this.units.splice(i, 1); } continue; }
+      u.age = (u.age || 0) + dt;
       const dFocus = Math.hypot(u.x - p.focus.x, u.z - p.focus.z);
       if (want === 0 || dFocus > POLICE.despawnDist){
-        // wanted cleared or left far behind: drive off / despawn out of sight
+        // wanted cleared or left far behind: drive off / despawn out of sight.
+        // A young unit far away is a bad spawn, not an escape: reposition it
+        // close instead of deleting it (the old delete looped to units=0).
         if (want === 0 && dFocus < 70 && p.wanted > 0) { /* keep chasing */ }
-        else { this.scene.remove(u.v.group); this.units.splice(i, 1); continue; }
+        else if (want > 0 && u.age < 20) { this.reposition(u, p.focus); continue; }
+        else { this.scene.remove(u.v.group); this.units.splice(i, 1);
+          if (want > 0) { this.spawnT = 0; this.nextSpawnClose = true; } continue; }
       }
+      // arrival guarantee: a unit that has not got within 60 m of the player
+      // after 7 s (blocked streets, circling a block) is repositioned to a
+      // close road spawn, so 2 stars always means visible police by ~10 s
+      if (want > 0 && u.age > 7 && dFocus > 62) { this.reposition(u, p.focus); continue; }
       const obstacle = this.opts.obstacle ? this.opts.obstacle(u) : 0;
       const { dist } = stepUnit(u, dt, { x: p.pos.x, z: p.pos.z, vx: p.vel?.x || 0, vz: p.vel?.z || 0 },
         { wanted: p.wanted, onFoot: p.onFoot, obstacle });
@@ -115,7 +178,11 @@ export class Police {
       // as stuck even though it keeps moving
       if (dist < (u.bestDist ?? Infinity) - 2){ u.bestDist = dist; u.noProgressT = 0; }
       else if (dist > 25) u.noProgressT = (u.noProgressT || 0) + dt;
-      if (u.stuckT > 4 || (u.noProgressT || 0) > 7) { this.scene.remove(u.v.group); this.units.splice(i, 1); this.spawnT = Math.min(this.spawnT, 0.5); continue; }
+      // stuck / no-progress: reposition the same unit closer (38-68 m)
+      // instead of deleting it and waiting out a respawn timer
+      if (u.stuckT > 2.5 || (u.noProgressT || 0) > (dist > 60 ? 4 : 6)) {
+        this.reposition(u, p.focus); continue;
+      }
       const y = this.ground(u.x, u.z);
       const yF = this.ground(u.x + Math.sin(u.yaw) * 2.2, u.z + Math.cos(u.yaw) * 2.2);
       const yB = this.ground(u.x - Math.sin(u.yaw) * 2.2, u.z - Math.cos(u.yaw) * 2.2);

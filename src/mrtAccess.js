@@ -80,6 +80,10 @@ export function layoutStation({ kind, len, vi, vo, platformTop, groundY, light =
     L.door = { u: u1 + run + 2.2, v: vo + 6, y: groundY };
     L.concY = null; L.banks = [L.rampPlus, L.rampMinus];
     L.foot = rect(u0 - 3, u1 + run + 6, -vo - 5, vo + 8);
+    // sign pillar beside the street door, inside the keep-out footprint
+    L.pillar = { u: L.door.u - 2.0, v: vo + 7.1 };
+    L.guide = [rect(L.door.u - MRT.sign.guideLen, L.door.u + 0.6, L.door.v - 0.6, L.door.v + 0.6),
+               rect(L.door.u - 0.6, L.door.u + 0.6, vo + 0.8, L.door.v)];
     return L;
   }
   // concourse level: below the platforms when elevated (but clear of the
@@ -130,7 +134,85 @@ export function layoutStation({ kind, len, vi, vo, platformTop, groundY, light =
   L.foot = kind === 'underground'
     ? rect(L.door.u - 1.5, Math.max(L.entrance.u1, L.pavilion.u1) + 1.5, vo + 0.6, ev1 + 2.2)
     : rect(Math.min(u0, L.pavilion.u0) - 3, Math.max(u1, L.entrance.u1) + 3, -vo - 4, ev1 + 2.5);
+  // sign pillar just outside the pavilion opening, clear of the walking
+  // line (door.v) and inside the keep-out footprint so no OSM building
+  // can swallow it; the ground guide runs from the street to the opening
+  L.pillar = { u: L.pavilion.u0 - 1.7, v: ev1 + 1.55 };
+  L.guide = [rect(L.door.u - MRT.sign.guideLen + 5.4, L.pavilion.u0 + 0.6, evc - 0.6, evc + 0.6)];
   return L;
+}
+
+// Every sign of one station as pure layout, so the tests can assert the
+// wayfinding exists for all 299 stations without a canvas: street pillar
+// (station name board on all four faces), ground-level direction signs,
+// escalator up/down signs over each lane, concourse and platform signs
+// (to platform / to exit / terminus / next-train board positions).
+// kind: 'station' | 'toPlatform' | 'toExit' | 'toConcourse' | 'escUp' |
+// 'escDown' | 'terminusPlus' | 'terminusMinus' | 'eta'
+// face: the way the board's front points, '+u' | '-u' | '+v' | '-v'.
+// y is the board's bottom. src/mrt.js draws these (eta boards are live).
+export function signagePlan(L){
+  const out = [], g0 = L.groundY, top = L.platformTop;
+  const add = (kind, u, v, y, face, w = 3.0, h = 0.75) => out.push({ kind, u, v, y, face, w, h });
+  const P = L.pillar, by = g0 + MRT.sign.pillarBoardY;
+  for (const face of ['+u', '-u', '+v', '-v'])
+    add('station', P.u, P.v, by, face, MRT.sign.pillarBoardW, MRT.sign.pillarBoardH);
+  const platformSigns = side => {
+    const bank = side > 0 ? L.bankPlus : L.bankMinus;
+    const pv = side * (L.vi + 1.7);
+    const term = side > 0 ? 'terminusPlus' : 'terminusMinus';
+    if (bank) {                       // terminus + exit over the escalator landing
+      add(term, bank.u1 + 2.4, pv, top + 2.55, '+u', 3.6, 0.85);
+      add(term, bank.u1 + 2.4, pv, top + 2.55, '-u', 3.6, 0.85);
+      add('toExit', bank.u1 + 2.4, pv, top + 1.68, '+u', 2.6, 0.7);
+      add('toExit', bank.u1 + 2.4, pv, top + 1.68, '-u', 2.6, 0.7);
+    } else {                          // ground stop: ramp at the +u end
+      add(term, 0, pv, top + 2.55, '+u', 3.6, 0.85);
+      add(term, 0, pv, top + 2.55, '-u', 3.6, 0.85);
+      add('toExit', L.u1 - 2.2, pv, top + 2.2, '-u', 2.6, 0.7);
+    }
+    for (const u of [-L.len / 4, L.len / 4]) {
+      add('eta', u, pv, top + 2.62, '+u', 3.2, 0.8);
+      add('eta', u, pv, top + 2.62, '-u', 3.2, 0.8);
+    }
+  };
+  if (L.kind === 'ground'){
+    add('toPlatform', L.door.u, L.vo + 2.6, g0 + 2.35, '+v', 3.0, 0.75);
+    for (const side of [1, -1]) {
+      const ramp = side > 0 ? L.rampPlus : L.rampMinus;
+      add('toPlatform', ramp.u1 + 0.9, side * (L.vi + 1.7), g0 + 2.35, '+u', 2.6, 0.7);
+      platformSigns(side);
+    }
+    return out;
+  }
+  const e = L.entrance, evc = (e.v0 + e.v1) / 2, cy = L.concY;
+  const down = L.kind === 'underground';       // entrance bank descends
+  // over the pavilion opening, both ways through it
+  add('toPlatform', L.pavilion.u0 + 0.7, evc, g0 + 2.5, '-u', 3.2, 0.78);
+  add('toExit', L.pavilion.u0 + 0.78, evc, g0 + 2.5, '+u', 3.2, 0.78);
+  // escalator direction over each entrance lane, at the street end
+  add(down ? 'escDown' : 'escUp', e.u0 - 0.35, (e.lanes[0].v0 + e.lanes[0].v1) / 2, g0 + 1.5, '-u', 1.05, 0.52);
+  add(down ? 'escUp' : 'escDown', e.u0 - 0.35, (e.lanes[1].v0 + e.lanes[1].v1) / 2, g0 + 1.5, '-u', 1.05, 0.52);
+  // concourse: exit sign facing the hall, platform sign over the hall
+  // centre, and a platform + escalator-direction sign at each bank mouth
+  add('toExit', e.u1 + 1.6, L.vo + 0.45, cy + 2.35, '-v', 3.2, 0.78);
+  add('toPlatform', 0, 0, cy + 2.45, '+v', 3.4, 0.8);
+  add('toPlatform', 0, 0, cy + 2.45, '-v', 3.4, 0.8);
+  add('toConcourse', e.u1 + 3.0, evc, cy + 2.35, '+u', 3.0, 0.75);
+  for (const side of [1, -1]) {
+    const bank = side > 0 ? L.bankPlus : L.bankMinus;
+    const bc = (bank.v0 + bank.v1) / 2;
+    add('toPlatform', bank.u0 - 1.0, bc, cy + 2.3, '-u', 3.0, 0.75);
+    // the lane that runs concourse -> platform, and the one back
+    const toPlat = bank.lanes.find(l => l.dir === 1), toConc = bank.lanes.find(l => l.dir === -1);
+    const platDown = top < cy;
+    if (toPlat) add(platDown ? 'escDown' : 'escUp', bank.u0 - 0.35,
+      (toPlat.v0 + toPlat.v1) / 2, cy + 1.5, '-u', 1.05, 0.52);
+    if (toConc) add(platDown ? 'escUp' : 'escDown', bank.u1 + 0.35,
+      (toConc.v0 + toConc.v1) / 2, top + 1.5, '+u', 1.05, 0.52);
+    platformSigns(side);
+  }
+  return out;
 }
 
 // Which part of the access route a local point stands in, or null.

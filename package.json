@@ -50,7 +50,9 @@
     "test-police": "node tools/test-police.mjs",
     "test-bus": "node tools/test-bus.mjs",
     "test-street": "node tools/test-street.mjs",
-    "test-economy": "node tools/test-economy.mjs"
+    "test-economy": "node tools/test-economy.mjs",
+    "test-airport": "node tools/test-airport.mjs",
+    "test-poi": "node tools/test-poi.mjs"
   },
   "type": "module",
   "version": "0.1.0",

@@ -28,10 +28,17 @@ export const MRT = {
   gauge: 3.9,            // m between the two track centres (each direction its own track)
   deck: { clear: 6, ramp: 90 },   // viaduct clearance and end ramps: same rule as tools/build-island.mjs
   tunnel: { depth: 14, ramp: 150 },  // m under the game's ground, reached this far in from a portal
-  vmax: 22, vmaxLight: 13,        // m/s
-  accel: 1.0, decel: 1.0,
-  dwell: 20, endDwell: 40,        // s at a station, s at the end of the line before turning back
-  spacing: 2600,         // m of line between trains (both directions together)
+  vmax: 22, vmaxLight: 16,        // m/s
+  accel: 1.25, decel: 1.25,
+  dwell: 11, endDwell: 20,        // s at a station, s at the end of the line before turning back
+  // m of loop between trains. Sized for the wait, not realism: at the
+  // lines' average speed (stops included) 380 m is about a 27 s headway
+  // each way on the heavy lines, so a player on a platform waits at most
+  // ~30 s and sees a train pass either way every ~14 s. Light rail is
+  // densified further in src/mrt.js (respawnTrains). Trains are placed
+  // time-shifted on one train's loop profile there, so this spacing
+  // cannot platoon into bunches with double-length gaps.
+  spacing: 380,
   width: 3.0, height: 3.6, lightHeight: 3.3,
   drawWithin: 2600,      // m from the camera: cars drawn
   hideBelow: 3,          // m under the ground: a car is in a tunnel and not drawn (unless ridden)
@@ -55,5 +62,14 @@ export const MRT = {
     colliderWithin: 300,       // m from the camera: station colliders exist
     colliderDrop: 430,         // ... and are dropped past this
     stepSpacing: 0.42,         // m between animated escalator steps
+  },
+  // entrance visibility (src/mrtAccess.js signagePlan, drawn in src/mrt.js):
+  // a tall sign pillar by every street entrance, readable from 50-80 m
+  // down the street, plus a line-colour ground guide into the entrance.
+  sign: {
+    pillarBoardY: 5.45,        // m over the street: bottom of the pillar boards
+    pillarBoardW: 5.2, pillarBoardH: 1.3,
+    guideLen: 11,              // m of ground guide strip out from the entrance
+    guideY: 0.17,              // decal height: over the 0.15 m sidewalk slabs
   },
 };

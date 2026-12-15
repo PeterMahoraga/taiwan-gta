@@ -287,7 +287,10 @@ export class Metro {
   }
   // true where a street prop must not stand (inside a kiosk, plus r)
   blocked(x, z, r = 0){
-    for(const k of this.kiosks){ const [s, t] = local([x, z], k.c, k.dir); if(s >= -k.len / 2 - r - METRO.exit.apron && s <= k.len / 2 + r + 0.6 && Math.abs(t) <= k.w / 2 + r + 0.3) return true; }
+    for(const k of this.kiosks){ const [s, t] = local([x, z], k.c, k.dir);
+      if(s >= -k.len / 2 - r - METRO.exit.apron && s <= k.len / 2 + r + 0.6 && Math.abs(t) <= k.w / 2 + r + 0.3) return true;
+      // the sign pillar beside the entry (see kiosk())
+      if(Math.hypot(s + k.len / 2 + 1.0, t - (k.w / 2 + 1.25)) < 0.9 + r) return true; }
     return false;
   }
   // while the walker is on an exit stair the camera stays below the kiosk
@@ -490,6 +493,9 @@ export class Metro {
       const n = perp(sub(B, A)); if(n[0] * su[0] + n[1] * su[1] > 0) [A, B] = [B, A];
       G.wall('wall', A, B, yb, hallTop, [2, 4], false);
     }
+    // next-train boards hanging over the island, readable along it
+    for(const sOff of [-p.len / 4, p.len / 4])
+      G.sign('next|' + p.line, add(p.c, p.u, sOff), p.u, 1.9, p.y + 2.85, p.y + 3.6, true);
     // columns down the middle of the island, clear of the stairs
     const stepC = METRO.platform.column;
     for(let s = -p.len / 2 + stepC / 2; s < p.len / 2; s += stepC){
@@ -578,13 +584,24 @@ export class Metro {
       for(const [at, yy] of [[0.25, s.yTop], [s.len - 0.25, s.yBot]])
         G.box('tactile', add(add(top, s.dir, at), v, (l.t0 + l.t1) / 2), s.dir, 0.28, (l.t1 - l.t0) / 2 - 0.05, yy + 0.005, yy + 0.035, false);
     }
-    // sign over the stair top (line) or at the stair foot (exit)
+    // signs over the stair top and at its foot, both ways through it:
+    // line / to-platform going down, to-exit coming back up, and the
+    // escalator direction over each lane
     if(s.kind === 'platform'){
       const lv = levels.find(l => l.y === s.yTop), yS = (lv ? lv.ceil : s.yTop + 4) - 0.85;
       G.sign('sline|' + s.line, add(top, s.dir, -0.4), [-s.dir[0], -s.dir[1]], Math.min(W / 2, 1.9), yS, yS + 0.6);
+      G.sign('toplat', add(top, s.dir, -0.46), [-s.dir[0], -s.dir[1]], Math.min(W / 2, 1.6), yS - 0.78, yS - 0.06);
+      const yF = ceilLo - 0.7;
+      G.sign('toexit', add(bot, s.dir, 0.6), s.dir, Math.min(W / 2, 1.6), yF, yF + 0.62);
+      // escalator lanes: down lane t in [-W/2, -W/2+1], up lane next to it
+      G.sign('escdown', add(add(top, s.dir, -0.4), v, -W / 2 + 0.5), [-s.dir[0], -s.dir[1]], 0.52, s.yTop + 1.55, s.yTop + 2.07);
+      G.sign('escup', add(add(bot, s.dir, 0.6), v, -W / 2 + 1.5), s.dir, 0.52, s.yBot + 1.55, s.yBot + 2.07);
     }else{
       const yS = ceilLo - 0.7;
       G.sign('sexit|' + s.ref, add(bot, s.dir, 0.6), s.dir, Math.min(W / 2, 1.3), yS, yS + 0.5);
+      G.sign('toplat', add(bot, s.dir, 0.66), [-s.dir[0], -s.dir[1]], Math.min(W / 2, 1.6), yS, yS + 0.62);
+      // the exit escalator lane runs up to the street
+      G.sign('escup', add(add(bot, s.dir, 0.6), v, -W / 2 + 0.52), s.dir, 0.52, s.yBot + 1.55, s.yBot + 2.07);
     }
   }
   kiosk(G, e, st){
@@ -612,12 +629,51 @@ export class Metro {
     // roof with an overhang, and the sign over the entry
     G.box('k_roof', add(k.c, d, -0.3), d, hl + 0.6, hw + 0.25, y + H, y + H + 0.22, true);
     G.sign('ksign|' + e.station + '|' + e.ref, add(k.c, d, -hl - 0.61), [-d[0], -d[1]], hw + 0.2, y + H - 0.62, y + H - 0.02, true);
+    // canopy light strip under the roof's street edge
+    G.box('light', add(k.c, d, -hl - 0.55), d, 0.09, hw + 0.1, y + H - 0.74, y + H - 0.64, false);
+    // tall sign pillar beside the entry: station name boards on all four
+    // faces at 4.2-5.5 m, readable from 50-80 m down the street (the
+    // kiosk sign alone hides behind traffic and street trees)
+    const pc = add(add(k.c, d, -hl - 1.0), v, hw + 1.25);
+    G.box('k_stone', pc, d, 0.55, 0.55, y - 0.05, y + 0.35, true);
+    G.box('k_frame', pc, d, 0.15, 0.15, y, y + 5.45, true);
+    G.box('line_' + (st.lines?.[0] || 'BL'), pc, d, 0.24, 0.24, y + 2.1, y + 2.75, false);
+    G.box('k_stone', pc, d, 2.65, 0.16, y + 4.15, y + 5.45, false);
+    G.box('k_stone', pc, d, 0.16, 2.65, y + 4.15, y + 5.45, false);
+    G.box('light', pc, d, 2.6, 0.2, y + 4.0, y + 4.13, false);
+    G.box('light', pc, d, 0.2, 2.6, y + 4.0, y + 4.13, false);
+    const pkey = 'kpillar|' + e.station + '|' + e.ref;
+    G.sign(pkey, add(pc, d, -0.17), [-d[0], -d[1]], 2.6, y + 4.15, y + 5.45, true);
+    G.sign(pkey, add(pc, v, 0.17), v, 2.6, y + 4.15, y + 5.45, true);
+    // line-colour ground guide with chevrons, from the street into the entry
+    const entry = add(k.c, d, -hl - 0.6), gy = y + 0.17;
+    const gA = add(add(entry, d, -8), v, -0.6), gB = add(add(entry, d, -8), v, 0.6);
+    const gC = add(add(entry, d, 0.4), v, 0.6), gD = add(add(entry, d, 0.4), v, -0.6);
+    G.quad('guide_' + (st.lines?.[0] || 'BL'), [gA[0], gy, gA[1]], [gB[0], gy, gB[1]], [gC[0], gy, gC[1]], [gD[0], gy, gD[1]], undefined, 1, false);
+    for (const back of [6.2, 3.2]) {
+      const tip = add(entry, d, -back + 0.55);
+      for (const sgn of [-1, 1]) {
+        const b = add(add(entry, d, -back - 0.35), v, sgn * 0.5);
+        const q = [[b[0], gy + 0.012, b[1]], [tip[0], gy + 0.012, tip[1]],
+          [tip[0] + v[0] * 0.13, gy + 0.012, tip[1] + v[1] * 0.13], [b[0] + v[0] * 0.13, gy + 0.012, b[1] + v[1] * 0.13]];
+        G.quad('light', ...q, undefined, 1, false);
+        G.quad('light', q[3], q[2], q[1], q[0], undefined, 1, false);
+      }
+    }
+    // lamp posts flanking the entry
+    for (const sgn of [-1, 1]) {
+      const lp = add(entry, v, sgn * (hw + 0.55));
+      G.box('k_frame', lp, d, 0.07, 0.07, y, y + 3.3, true);
+      G.box('light', lp, d, 0.32, 0.14, y + 3.3, y + 3.48, false);
+    }
     // shaft walls between the street and the stair top are the stair's
   }
   concourseFurniture(G, st, levels, stairs, plats){
     for(const p of plats){
       const cc = p.concourse; if(!cc) continue;
       const lv = levels.find(l => l.kind === 'concourse'); if(!lv) continue;
+      // hanging to-platform sign over the paid-area centre
+      G.sign('toplat', cc.c, cc.u, 1.9, lv.y + 2.55, lv.y + 3.3, true);
       const v = perp(cc.u);
       // fare gates across the concourse at both ends of the paid area
       for(const sgn of [-1, 1]){
@@ -658,7 +714,7 @@ export class Metro {
       k_glass: lit({ color: 0x86a9b4, transparent: true, opacity: 0.35, roughness: 0.05, metalness: 0.3, depthWrite: false }),
       k_roof: lit({ color: 0x8a8f95, metalness: 0.5, roughness: 0.4 }),
     };
-    for(const [k, L] of Object.entries(METRO.lines)) M['line_' + k] = basic({ color: L.color });
+    for(const [k, L] of Object.entries(METRO.lines)){ M['line_' + k] = basic({ color: L.color }); M['guide_' + k] = basic({ color: L.color }); }
     M.light = basic({ color: new THREE.Color(1, 1, 1).multiplyScalar(2.2) });
     this.mats = M; return M;
   }
@@ -675,6 +731,21 @@ export class Metro {
       tx = textTex([[`出口 ${a}`, 0.5, '#ffd21f'], [`Exit ${a}`, 0.26, '#ffffff']], { w: 768, h: 192, bg: '#15181c' }); }
     else if(kind === 'ksign'){ const S = this.stations.find(s => s.name === a); lit = true;
       tx = textTex([[`捷運${a}站  出口 ${b}`, 0.42, '#ffffff'], [`MRT ${S?.nameEn || ''} Sta.  Exit ${b}`, 0.2, '#e8eef2']], { w: 1024, h: 200, bg: '#24609e' }); }
+    else if(kind === 'kpillar'){ const S = this.stations.find(s => s.name === a); lit = true;
+      const L = METRO.lines[S?.lines?.[0]];
+      tx = textTex([[`捷運${a}站`, 0.52, '#ffffff'], [`出口 ${b} · MRT ${S?.nameEn || ''}`, 0.24, '#e8eef2']],
+        { w: 1024, h: 256, bg: '#141a20', band: L ? hex(L.color) : '#24609e' }); }
+    else if(kind === 'toplat'){
+      tx = textTex([['往月台', 0.5, '#ffffff'], ['To Platform', 0.26, '#e8eef2']], { w: 768, h: 192, bg: '#0b5fa5' }); }
+    else if(kind === 'toexit'){
+      tx = textTex([['往出口', 0.5, '#ffd21f'], ['Exit', 0.26, '#ffffff']], { w: 768, h: 192, bg: '#15181c' }); }
+    else if(kind === 'escup'){
+      tx = textTex([['電扶梯 ↑', 0.44, '#ffffff'], ['Up', 0.26, '#e8eef2']], { w: 512, h: 256, bg: '#1d6e3c' }); }
+    else if(kind === 'escdown'){
+      tx = textTex([['電扶梯 ↓', 0.44, '#ffffff'], ['Down', 0.26, '#e8eef2']], { w: 512, h: 256, bg: '#1d6e3c' }); }
+    else if(kind === 'next'){ const L = METRO.lines[a];
+      tx = textTex([['下一班列車', 0.46, '#ffd83d'], [(L?.name || '') + ' Next train', 0.24, '#ffffff']],
+        { w: 1024, h: 200, bg: '#0d1116', band: L ? hex(L.color) : '#444444' }); }
     const m = lit ? new THREE.MeshStandardMaterial({ map: tx, roughness: 0.5, emissive: 0xffffff, emissiveMap: tx, emissiveIntensity: 0.35 })
                   : new THREE.MeshBasicMaterial({ map: tx, vertexColors: true });
     M[key] = m; return m;
@@ -694,7 +765,7 @@ export class Metro {
         g.setAttribute('color', new THREE.Float32BufferAttribute(p.col, 3));
         g.setIndex(p.idx); g.computeVertexNormals(); g.computeBoundingSphere();
         const mesh = new THREE.Mesh(g, mat);
-        const above = key.startsWith('k_') || key.startsWith('ksign');
+        const above = key.startsWith('k_') || key.startsWith('ksign') || key.startsWith('kpillar') || key.startsWith('guide_');
         mesh.renderOrder = above ? 0 : UNDER_ORDER;
         if(above){ mesh.castShadow = !key.includes('glass'); mesh.receiveShadow = true; }
         mesh.name = 'metro-' + key;

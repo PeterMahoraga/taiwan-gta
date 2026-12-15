@@ -26,10 +26,18 @@ export const LABEL_KINDS = ['city','town','suburb','village','station','airport'
 // how it looks
 export const ISLAND_LOOK = {
   lcName: LANDCOVER, aeroKinds: AERO_KINDS,
+  // deep enough that noon sun does not wash town/airport ground out to a
+  // blank pale-grey sheet (r14: 下埤頭 screenshot); airport land is mostly
+  // grass infield between the pavements, so it sits green-grey, not concrete
   landColors: {
-    sea: 0x2b5068, water: 0x3d6a80, forest: 0x2f4a26, scrub: 0x4f6a35, farm: 0x7d8f45, grass: 0x6f8f45,
-    park: 0x5f8a42, town: 0x8a8780, industrial: 0x7c7872, sand: 0xc9b98f, rock: 0x7a756b, airport: 0x8e8c86,
+    sea: 0x2b5068, water: 0x3d6a80, forest: 0x2c4624, scrub: 0x496231, farm: 0x6d7f3c, grass: 0x5c7c39,
+    park: 0x4e7736, town: 0x6e6a62, industrial: 0x605d57, sand: 0xbfae85, rock: 0x6f6a60, airport: 0x687550,
   },
+  // island building grounding / silhouette (src/island.js building()):
+  // walls start `bury` m under the lowest sampled ground on the footprint,
+  // a concrete plinth (台基) stands `skirt` m proud of the wall up to
+  // `skirtTop` m above the highest ground, parapet (女兒牆) `parapet` m
+  building: { bury: 1.2, skirt: 0.14, skirtTop: 0.45, parapet: 0.8, aoBase: 0.8, aoH: 2.4 },
   ocean: { size: 7000, y: -0.6 },  // water plane that follows the camera (the far plane is 3 km)
   hiddenY: -0.5,                   // flat ground under the city's own ground
   groundDrop: 0.3,                 // tile ground sits this much under the near terrain mesh
@@ -40,7 +48,13 @@ export const ISLAND_LOOK = {
   roadWidth: { motorway: 15, trunk: 13, primary: 11, secondary: 9, tertiary: 7.5, residential: 5.5, unclassified: 5,
     service: 3.6, living_street: 4.5, pedestrian: 4, footway: 1.8, path: 1.4, cycleway: 2, steps: 1.6, other: 4 },
   roadRank: { motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, residential: 1, unclassified: 1 },
-  pathColor: 0xd2c7b3,
+  pathColor: 0xb3a284,
+  // road furniture bands drawn under every surface road (src/island.js):
+  // a pale sidewalk/shoulder ribbon `walk` m wider than the carriageway and
+  // a dark kerb-shadow ribbon `kerb` m wider, so the asphalt meets the
+  // ground with an edge instead of floating on it. Colours multiply the
+  // paved detail texture. `tint` darkens the asphalt photo itself.
+  roadEdge: { walk: 3.0, walkWide: 1.8, kerb: 0.9, walkCol: [0.62, 0.60, 0.56], kerbCol: [0.30, 0.29, 0.27], tint: 0.84 },
   // painted lines on island roads within ISLAND.lod.minor (none on paths and bridges):
   // a two-way road gets a yellow centre line (double above dbl m wide, dashed
   // below), a one-way road at least lane m wide a dashed white lane line, a

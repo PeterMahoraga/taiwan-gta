@@ -54,6 +54,8 @@ function makeAmbient(data, seed) {
 }
 const within = (list, f, r) => list.filter(e => !e.gone &&
   Math.hypot(e.x - f.x, e.z - f.z) <= r).length;
+const nearest = (list, f) => Math.min(...list.filter(e => !e.gone)
+  .map(e => Math.hypot(e.x - f.x, e.z - f.z)), Infinity);
 function meshCount(amb) {
   let n = 0;
   const count = g => g.traverse(o => { if (o.isMesh) n++; });
@@ -115,7 +117,24 @@ for (const [name, lat, lon] of PLACES) {
   loadTiles(data, focus);
   focus.y = Math.max(data.heightAt(focus.x, focus.z), -0.6);
   const amb = makeAmbient(data, seed += 777);
-  for (let i = 0; i < 60; i++) amb.update(1 / 30, focus);   // 2 s
+  const heading = { x: 0.3, z: -0.95 };
+  for (let i = 0; i < 60; i++) amb.update(1 / 30, focus, { heading });   // 2 s
+  // r14 visibility: the nearest of each kind must be in sight range, not
+  // 50+ m away with an empty street in front of the player. 花蓮's test
+  // point sits 60 m from the nearest road, so there the bound is the road
+  // distance itself.
+  const nearBound = name === '花蓮' ? [70, 70, 70] : [40, 35, 50];
+  check(`${name}: nearest car/npc/parked visible after fill`,
+    nearest(amb.cars, focus) <= nearBound[0] &&
+    nearest(amb.npcs, focus) <= nearBound[1] &&
+    nearest(amb.parked, focus) <= nearBound[2],
+    `nearest ${nearest(amb.cars, focus).toFixed(0)} m car, ` +
+    `${nearest(amb.npcs, focus).toFixed(0)} m npc, ${nearest(amb.parked, focus).toFixed(0)} m parked`);
+  const frontCars = amb.cars.filter(c => !c.gone &&
+    Math.hypot(c.x - focus.x, c.z - focus.z) <= 90 &&
+    (c.x - focus.x) * heading.x + (c.z - focus.z) * heading.z > 0).length;
+  check(`${name}: traffic in the front hemisphere within 90 m`, frontCars >= 1,
+    `${frontCars} cars ahead`);
   const cars = within(amb.cars, focus, 350);
   const npcs = within(amb.npcs, focus, 350);
   const parked = within(amb.parked, focus, 350);
@@ -243,8 +262,8 @@ for (const [name, lat, lon] of PLACES) {
   check('dead npc: recycled back alive elsewhere', !npc.dead && npc.hp === 100 && !npc.gone);
   amb.setQuality('low');
   amb.update(1 / 30, focus);
-  check('setQuality low: about half the population shown',
-    amb.stats.cars <= 13 && amb.stats.npcs <= 9 && amb.stats.parked <= 5,
+  check('setQuality low: half the population shown',
+    amb.stats.cars <= 16 && amb.stats.npcs <= 12 && amb.stats.parked <= 6,
     `${amb.stats.cars} cars, ${amb.stats.npcs} npcs, ${amb.stats.parked} parked`);
   amb.setQuality('high');
   for (let i = 0; i < 30; i++) amb.update(1 / 30, focus);
@@ -262,7 +281,7 @@ for (const [name, lat, lon] of PLACES) {
 // rural / mountain: traffic is thinner but not zero, few pedestrians
 for (const [name, lat, lon, minCars, maxNpcs] of [
   ['阿里山', 23.5103, 120.8053, 5, 6], ['太魯閣', 24.1587, 121.6219, 6, 8],
-  ['埔里', 23.9667, 120.9667, 15, 18],
+  ['埔里', 23.9667, 120.9667, 15, 24],
 ]) {
   const focus = { ...proj(lat, lon), y: 0 };
   const data = new IslandData();
@@ -335,6 +354,53 @@ for (const [name, lat, lon, minCars, maxNpcs] of [
   sc.v.group.traverse(o => { if (o.isMesh) meshes++; });
   check('scooter visual: merged meshes, wheels/steering kept',
     meshes <= 20 && sc.v.wheels.length === 2 && !!sc.v.steering, `${meshes} meshes`);
+  amb.dispose();
+}
+
+// r14 repro point 下埤頭 (x1322 z-2118, Peter's screenshot: zero cars /
+// NPCs / parked in view) + sustained visibility + late tiles + exclude edge
+{
+  const focus = { x: 1322, y: 0, z: -2118 };
+  const data = new IslandData();
+  const amb = makeAmbient(data, 14014);
+  const heading = { x: 0.3, z: -0.95 };
+  // tiles not loaded yet: targets are 0, but the fill must survive the gap
+  for (let i = 0; i < 30; i++) amb.update(1 / 30, focus, { heading });
+  check('late tiles: no population before tiles load', amb.stats.active === 0);
+  loadTiles(data, focus);
+  focus.y = Math.max(data.heightAt(focus.x, focus.z), -0.6);
+  let fillT = -1;
+  const worst = { c: 0, n: 0, p: 0 };
+  for (let i = 0; i < 30 * 20; i++) {
+    amb.update(1 / 30, focus, { heading });
+    if (fillT < 0 && amb.stats.cars >= 20 && nearest(amb.cars, focus) <= 40)
+      fillT = (i + 1) / 30;
+    if (i >= 90 && i % 30 === 0) {
+      worst.c = Math.max(worst.c, nearest(amb.cars, focus));
+      worst.n = Math.max(worst.n, nearest(amb.npcs, focus));
+      worst.p = Math.max(worst.p, nearest(amb.parked, focus));
+    }
+  }
+  check('late tiles: population fills within 1 s of tiles arriving',
+    fillT > 0 && fillT <= 1, `fill at ${fillT.toFixed(2)} s, active=${amb.stats.active}`);
+  check('下埤頭: nearest car/npc/parked within 40/35/50 m, sustained 20 s',
+    worst.c <= 40 && worst.n <= 35 && worst.p <= 50,
+    `worst nearest ${worst.c.toFixed(0)} m car, ${worst.n.toFixed(0)} m npc, ${worst.p.toFixed(0)} m parked`);
+  amb.dispose();
+}
+{
+  // just inside the excluded Taipei rect edge: reduced ambient population
+  // on the outside roads, nothing inside the rect (no dead ring)
+  const focus = { x: 1100, y: 0, z: 0 };
+  const data = new IslandData();
+  loadTiles(data, focus);
+  focus.y = Math.max(data.heightAt(focus.x, focus.z), -0.6);
+  const amb = makeAmbient(data, 777001);
+  for (let i = 0; i < 90; i++) amb.update(1 / 30, focus, { heading: { x: 1, z: 0 } });
+  check('exclude edge: population on outside roads, none inside the rect',
+    amb.stats.active >= 10 &&
+    ![...amb.cars, ...amb.npcs, ...amb.parked].some(e => !e.gone && inCity(e.x, e.z)),
+    `active=${amb.stats.active}, nearest car ${nearest(amb.cars, focus).toFixed(0)} m`);
   amb.dispose();
 }
 

@@ -22,6 +22,18 @@ export const AIRPORT = {
   apron: { from: 700, to: 1900, t0: 200, t1: 355 },
   stands: [840, 960, 1080, 1200, 1320],   // s of the airliner stands (nose toward the terminal)
   standT: 323, laneT: 250,                 // parked centre / apron taxilane, t
+  // passenger terminal: a hollow, walk-in hall (src/airport.js buildTerminal).
+  // South face (t1) is the street side with the entrances, north face (t0)
+  // opens on the apron; the three entrance/gate pairs line up so a walker can
+  // go straight from the plaza through check-in and security to the stands.
+  terminal: {
+    s0: 760, s1: 1420, t0: 362, t1: 410, h: 17,
+    southDoors: [900, 1090, 1280],   // s of the street entrances
+    northDoors: [900, 1090, 1280],   // s of the apron (gate) doors
+    doorW: 10, gateW: 8, doorH: 4.6, // opening widths / height, m
+    ceilingY: 9.2,                   // interior ceiling (the roof stays at h)
+    plazaT1: 458,                    // south plaza + taxi/parking strip ends here
+  },
   exitS: 1880,            // the arrivals leave the runway here
   military: { from: 150, to: 600, t0: -150, t1: -290, linkS: 375 },
   helipads: [2150, 2250, 2350], helipadT: -130,

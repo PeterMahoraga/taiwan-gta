@@ -10,7 +10,7 @@ import { AMBIENT } from './config/ambient.js';
 // parking that follow the player, built only from the island tiles already
 // loaded in islandData (never fetches). Outside the Taipei data area the
 // island used to be empty of people and cars; this fills the streets around
-// the focus (spawn ~45-320 m out, recycle past ~420 m) wherever the player
+// the focus (spawn ~22-165 m out, recycle past ~260 m) wherever the player
 // goes, and stays out of opts.exclude(x,z) (the Taipei data rect, which has
 // its own traffic/NPCs in src/traffic.js and src/main.js).
 //
@@ -127,7 +127,7 @@ export class AmbientPopulation {
     this.edgeCache = new Map(); this._edgeSet = new Set();
     this.targets = { cars: 0, npcs: 0, parked: 0 };
     this.phase = 0; this.phaseT = 0; this.signals = null; this.signalNodes = new Map();
-    this.lastFocus = null; this.fill = true;   // first fill may spawn at 45 m
+    this.lastFocus = null; this.fill = true; this.fillT = 0; this.visT = 0;
     this.visualCache = new Map(); this.parkedCache = new Map();
     this.stats = { cars: 0, npcs: 0, parked: 0, segments: 0, active: 0,
       junctions: 0, signals: 0, urban: 0, targetCars: 0, targetNpcs: 0, targetParked: 0 };
@@ -368,8 +368,8 @@ export class AmbientPopulation {
     this.carEdges = edges.filter(e => e.car && e.len >= 22 && AMBIENT.carWeight[e.hw] > 0);
     this.npcEdges = edges.filter(e => e.len >= 18 && AMBIENT.npcWeight[e.hw] > 0 &&
       !(e.bridge && e.w < 11) && e.hw !== 'motorway' && e.hw !== 'trunk' && !e.link);
-    this.parkEdges = edges.filter(e => e.len >= 36 && AMBIENT.parkWeight[e.hw] > 0 &&
-      !e.bridge && !e.link && e.w >= 5.5);
+    this.parkEdges = edges.filter(e => e.len >= 30 && AMBIENT.parkWeight[e.hw] > 0 &&
+      !e.bridge && !e.link && e.w >= 3.4);
     for (const [list, weights] of [[this.carEdges, AMBIENT.carWeight],
         [this.npcEdges, AMBIENT.npcWeight], [this.parkEdges, AMBIENT.parkWeight]]) {
       list.cumW = new Float64Array(list.length);
@@ -635,8 +635,28 @@ export class AmbientPopulation {
       npcs: this.npcEdges.length ? npcTarget : 0,
       parked: this.parkEdges.length ? Math.round(caps.parked * (0.3 + 0.7 * this.urban)) : 0,
     };
-    if (focus && this.exclude(focus.x, focus.z))
-      this.targets = { cars: 0, npcs: 0, parked: 0 };
+    if (focus && this.exclude(focus.x, focus.z)) {
+      // Inside the excluded (Taipei data) rect the city traffic does the job,
+      // but near its edge that traffic does not reach and a hard zero left a
+      // dead ring just inside the boundary (r14 screenshot). If spawnable
+      // road outside the rect is within 150 m, run a reduced ambient
+      // population on that outside road only (spotAt still rejects every
+      // excluded point, so nothing spawns inside the rect); deep inside,
+      // stay at zero so the two systems never stack up.
+      const nearOutside = [this.carEdges, this.npcEdges].some(list =>
+        list.some(e => {
+          const c = this.edgeClosest(e, focus);
+          if (c.d > 150) return false;
+          const q = this.pointAt(e, c.s);
+          return !this.exclude(q.x, q.z);
+        }));
+      if (!nearOutside) this.targets = { cars: 0, npcs: 0, parked: 0 };
+      else this.targets = {
+        cars: Math.round(this.targets.cars * 0.45),
+        npcs: Math.round(this.targets.npcs * 0.45),
+        parked: Math.round(this.targets.parked * 0.45),
+      };
+    }
     this.stats.targetCars = this.targets.cars;
     this.stats.targetNpcs = this.targets.npcs;
     this.stats.targetParked = this.targets.parked;
@@ -690,27 +710,64 @@ export class AmbientPopulation {
     if ((type === 'van' || type === 'delivery') && e.w < 4.5) return false;
     return true;
   }
+  // closest point on an edge polyline to the focus: {d, s}
+  edgeClosest(e, focus) {
+    // cached per focus position: a fill spawns ~68 entities at one focus
+    // and every pick scans the graph, so recomputing per spawn hitched
+    if (!this._closeCache || Math.hypot(focus.x - this._closeCache.x,
+        focus.z - this._closeCache.z) > 2)
+      this._closeCache = { x: focus.x, z: focus.z, map: new Map() };
+    const hit = this._closeCache.map.get(e);
+    if (hit) return hit;
+    let bd = 1e18, bs = 0;
+    for (let i = 1; i < e.cum.length; i++) {
+      const ax = e.pts[i * 2 - 2], az = e.pts[i * 2 - 1];
+      const ex = e.pts[i * 2] - ax, ez = e.pts[i * 2 + 1] - az;
+      const l2 = ex * ex + ez * ez || 1e-9;
+      const t = clamp(((focus.x - ax) * ex + (focus.z - az) * ez) / l2, 0, 1);
+      const d = Math.hypot(ax + ex * t - focus.x, az + ez * t - focus.z);
+      if (d < bd) { bd = d; bs = e.cum[i - 1] + t * Math.sqrt(l2); }
+    }
+    const out = { d: bd, s: bs };
+    this._closeCache.map.set(e, out);
+    return out;
+  }
   // weighted pick from a spawn list, then accept/reject on distance band,
-  // exclusion, spacing and (when known) the player's view direction
+  // exclusion, spacing and (when known) the player's view direction.
+  // Edge weights are distance-shaped around opts.preferD (default 95 m) and
+  // the sample point is drawn near the edge's closest approach to the focus,
+  // so the tight 22-165 m band actually fills instead of rejection-sampling
+  // the whole 620 m graph (the old uniform pick mostly landed >165 m out).
   pickSpot(list, weights, focus, opts) {
     const { margin, ok } = opts;
-    let cumW = list.cumW, totalW = list.totalW;
-    if (opts.weightFn || ok) {
-      cumW = new Float64Array(list.length); totalW = 0;
-      list.forEach((e, i) => {
-        const f = (ok && !ok(e)) ? 0 : (opts.weightFn ? opts.weightFn(e) : 1);
-        totalW += e.len * (weights[e.hw] || 0) * f; cumW[i] = totalW;
-      });
-    }
+    const preferD = opts.preferD ?? 95;
+    const close = new Array(list.length);
+    const cumW = new Float64Array(list.length);
+    let totalW = 0;
+    list.forEach((e, i) => {
+      close[i] = this.edgeClosest(e, focus);
+      let f = (ok && !ok(e)) ? 0 : (opts.weightFn ? opts.weightFn(e) : 1);
+      if (f) {
+        const cd = close[i].d;
+        // an edge whose closest approach is already past the band can never
+        // produce an in-band point; one passing near preferD is ideal
+        f *= cd > opts.maxD ? 0 : 0.25 + Math.exp(-(((cd - preferD) / 85) ** 2));
+      }
+      totalW += e.len * (weights[e.hw] || 0) * f; cumW[i] = totalW;
+    });
     if (!totalW) return null;
-    for (let attempt = 0; attempt < 48; attempt++) {
+    for (let attempt = 0; attempt < 64; attempt++) {
       const r = this.random() * totalW;
       let lo = 0, hi = list.length - 1;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (cumW[mid] < r) lo = mid + 1; else hi = mid; }
       const e = list[lo];
       if (ok && !ok(e)) continue;
       const m = Math.min(margin, e.len * 0.3);
-      const s = m + this.random() * Math.max(1, e.len - 2 * m);
+      // sample along the edge around its closest approach, spread enough
+      // that cars do not all pile onto the single nearest point
+      const spread = Math.max(30, opts.maxD * 0.85);
+      const s = clamp(close[lo].s + (this.random() * 2 - 1) * spread,
+        m, Math.max(m, e.len - m));
       const spot = this.spotAt(e, s, focus, opts);
       if (spot) return spot;
     }
@@ -723,8 +780,40 @@ export class AmbientPopulation {
         const spot = this.spotAt(e, s, focus, { ...opts, soft: true });
         if (!spot) continue;
         const d = Math.hypot(spot.x - focus.x, spot.z - focus.z);
-        const score = (weights[e.hw] || 0) * 40 - Math.abs(d - 170) * 0.35 +
-          (e.connA && e.connB ? 12 : 0);
+        const score = (weights[e.hw] || 0) * 40 - Math.abs(d - preferD) * 0.35 +
+          (e.connA && e.connB ? 12 : 0) + this.frontBonus(spot, focus, opts.heading) * 8;
+        if (score > bestScore) { bestScore = score; best = spot; }
+      }
+    }
+    return best;
+  }
+  // 1 = straight ahead of the player, -1 = behind; 0 when heading unknown
+  frontBonus(spot, focus, heading) {
+    if (!heading) return 0;
+    const d = Math.hypot(spot.x - focus.x, spot.z - focus.z) || 1;
+    return ((spot.x - focus.x) * heading.x + (spot.z - focus.z) * heading.z) / d;
+  }
+  // deterministic near scan: the best in-band spot, preferring the player's
+  // front / side-front so a fill is something the player can actually see.
+  // Used for the first spawns of a fill and for the visibility guarantee;
+  // returns null only when no spawnable road point exists in the band.
+  pickNearSpot(list, weights, focus, opts) {
+    const { margin, ok } = opts;
+    const preferD = opts.preferD ?? (opts.minD + opts.maxD) / 2;
+    let best = null, bestScore = -1e18;
+    for (const e of list) {
+      if (ok && !ok(e)) continue;
+      if (this.edgeClosest(e, focus).d > opts.maxD) continue;
+      const m = Math.min(margin, e.len * 0.3);
+      for (let s = m; s <= e.len - m; s += 9) {
+        const spot = this.spotAt(e, s, focus, opts);
+        if (!spot) continue;
+        const d = spot.d;
+        // distance + visibility dominate; road class is only a tiebreaker
+        // (at *26 a secondary 60 m away beat the alley at the player's feet)
+        const score = (weights[e.hw] || 0) * 7 - Math.abs(d - preferD) * 0.9 +
+          this.frontBonus(spot, focus, opts.heading) * 16 +
+          (e.connA && e.connB ? 3 : 0) + this.random() * 7;
         if (score > bestScore) { bestScore = score; best = spot; }
       }
     }
@@ -735,17 +824,31 @@ export class AmbientPopulation {
     const d = Math.hypot(p.x - focus.x, p.z - focus.z);
     if (d < opts.minD || d > opts.maxD) return null;
     if (this.exclude(p.x, p.z)) return null;
-    if (opts.heading && d < 110) {
+    if (opts.heading && d < 28) {
+      // only veto a pop-in right in the player's face; the old rule vetoed
+      // the whole front hemisphere out to 110 m, which is exactly where the
+      // player is looking, so the visible street stayed empty
       const dot = ((p.x - focus.x) * opts.heading.x + (p.z - focus.z) * opts.heading.z) / (d || 1);
-      if (dot > 0.35) return null;      // not right in front of the player
+      if (dot > 0.6) return null;
     }
+    if (opts.pointOk && !opts.pointOk(p, e)) return null;
     if (opts.spacing && !opts.soft) {
       for (const o of opts.spacing)
         if (!o.gone && Math.hypot(o.x - p.x, o.z - p.z) < opts.spacingD) return null;
     }
-    return { e, s, p, d };
+    return { e, s, p, d, x: p.x, z: p.z };
   }
-  spawnCar(car, focus, heading) {
+  // nearest live entity distance of a kind, and how many are live
+  nearestOf(list, focus, self) {
+    let near = Infinity, active = 0;
+    for (const o of list) {
+      if (o.gone || o === self) continue;
+      active++;
+      near = Math.min(near, Math.hypot(o.x - focus.x, o.z - focus.z));
+    }
+    return { near, active };
+  }
+  spawnCar(car, focus, heading, spawnOpts = {}) {
     // occasional type refresh on recycle, through the visual pool
     if (this.random() < 0.2) {
       const type = this.randomKind();
@@ -759,15 +862,46 @@ export class AmbientPopulation {
     }
     const focusLift = (focus.y || 0) - this.groundY(focus.x, focus.z);
     const onDeck = focusLift > 6 && focusLift < 35;
-    const spot = this.pickSpot(this.carEdges, AMBIENT.carWeight, focus, {
-      minD: this.fill ? AMBIENT.spawnMinFill : AMBIENT.spawnMin,
-      maxD: AMBIENT.spawnMax, heading, margin: 16,
+    // near-first: while nothing is visible yet (start of a fill, or the
+    // visibility guarantee relocating a far slot) spawn in the 20-75 m
+    // front/side-front band instead of anywhere in 22-165 m
+    const { near, active } = this.nearestOf(this.cars, focus, car);
+    const wantNear = spawnOpts.near || (!spawnOpts.noNear &&
+      (near > AMBIENT.nearCar || active < 4));
+    const base = {
+      heading, margin: 16,
       ok: e => this.carEdgeOk(e, car.type),
       // player up on a viaduct: traffic belongs on the deck, not under it
       weightFn: onDeck ? e => e.bridge ? 4 : 0.35 : null,
-      spacing: this.cars.filter(c => c !== car), spacingD: 15,
-    });
-    if (!spot) { car.retryT = 1.2 + this.random(); this.hideCar(car); return false; }
+      pointOk: (pt, e) => {
+        const o = this.laneOffset(e, car.type, 0);
+        const sides = e.oneway ? [1] : [1, -1];
+        return sides.some(sd => !this.exclude(
+          pt.x - pt.dz * sd * o, pt.z + pt.dx * sd * o));
+      },
+      spacing: this.cars.filter(c => c !== car), spacingD: wantNear ? 11 : 15,
+    };
+    let spot = null;
+    for (let attempt = 0; attempt < 3 && !spot; attempt++) {
+      spot = wantNear
+        ? this.pickNearSpot(this.carEdges, AMBIENT.carWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? 20, maxD: 75, preferD: 36 })
+          || this.pickSpot(this.carEdges, AMBIENT.carWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? AMBIENT.spawnMinFill,
+              maxD: spawnOpts.maxD ?? AMBIENT.spawnMax, preferD: 70 })
+        : this.pickSpot(this.carEdges, AMBIENT.carWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? (this.fill ? AMBIENT.spawnMinFill : AMBIENT.spawnMin),
+              maxD: spawnOpts.maxD ?? AMBIENT.spawnMax, preferD: 95 });
+      if (!spot) break;
+      // the lane offset can push the body across the exclude boundary even
+      // when the centreline point is outside it: reject and re-pick
+      const dir = spot.e.oneway ? 1 : 1;
+      const off = this.laneOffset(spot.e, car.type, 0);
+      const hx = spot.p.dx * dir, hz = spot.p.dz * dir;
+      if (this.exclude(spot.p.x - hz * off, spot.p.z + hx * off) &&
+          this.exclude(spot.p.x + hz * off, spot.p.z - hx * off)) spot = null;
+    }
+    if (!spot) { car.retryT = 0.35 + this.random() * 0.4; this.hideCar(car); return false; }
     car.retryT = 0;
     const e = spot.e;
     car.edge = e; car.s = spot.s;
@@ -782,6 +916,10 @@ export class AmbientPopulation {
     car.v.group.visible = true;
     car.v.group.rotation.set(0, 0, 0);
     this.placeCar(car, 0, true);
+    if (this.exclude(car.x, car.z) && !e.oneway) {
+      car.dir = -car.dir;
+      this.placeCar(car, 0, true);
+    }
     return true;
   }
   cruiseFor(e, car) {
@@ -792,22 +930,38 @@ export class AmbientPopulation {
     if (BIG.has(car.type)) v = Math.min(v, 13);
     return v;
   }
-  spawnNpc(n, focus, heading) {
+  spawnNpc(n, focus, heading, spawnOpts = {}) {
     let spot = null, e = null, off = 0;
-    for (let attempt = 0; attempt < 3 && !spot; attempt++) {
-      const cand = this.pickSpot(this.npcEdges, AMBIENT.npcWeight, focus, {
-        minD: this.fill ? 35 : 50, maxD: AMBIENT.spawnMax, heading, margin: 5,
-        ok: ed => ed.w >= 4 || PED_PATH_HW.has(ed.hw),
-        spacing: this.npcs.filter(o => o !== n), spacingD: 7,
-      });
-      if (!cand) break;
-      const side = this.random() < 0.5 ? 1 : -1;
+    const { near, active } = this.nearestOf(this.npcs, focus, n);
+    const wantNear = spawnOpts.near || (!spawnOpts.noNear &&
+      (near > AMBIENT.nearNpc || active < 4));
+    const firstSide = this.random() < 0.5 ? 1 : -1;
+    for (let attempt = 0; attempt < 4 && !spot; attempt++) {
+      const side = attempt % 2 ? -firstSide : firstSide;
+      const base = { heading, margin: 5,
+        ok: ed => ed.w >= 3.4 || PED_PATH_HW.has(ed.hw),
+        // pavement point must be spawnable, checked during the pick so a
+        // building-lined alley does not waste every attempt on the same
+        // rejected spot (下埤頭: nearest NPC stuck at 52 m this way)
+        pointOk: (p, ed) => {
+          const o = side * this.npcOffset(ed);
+          const x = p.x - p.dz * o, z = p.z + p.dx * o;
+          return !this.exclude(x, z) && !(this.coverAt(x, z) >= 2);
+        },
+        spacing: this.npcs.filter(o => o !== n), spacingD: wantNear ? 5 : 7 };
+      const cand = wantNear
+        ? this.pickNearSpot(this.npcEdges, AMBIENT.npcWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? 16, maxD: 62, preferD: 30 })
+          || this.pickSpot(this.npcEdges, AMBIENT.npcWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? 20, maxD: AMBIENT.spawnMax, preferD: 65 })
+        : this.pickSpot(this.npcEdges, AMBIENT.npcWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? (this.fill ? 22 : 30),
+              maxD: AMBIENT.spawnMax, preferD: 85 });
+      if (!cand) continue;
       off = side * this.npcOffset(cand.e);
-      const x = cand.p.x - cand.p.dz * off, z = cand.p.z + cand.p.dx * off;
-      if (this.exclude(x, z) || this.coverAt(x, z) >= 2) continue;
       spot = cand; e = cand.e;
     }
-    if (!spot) { n.retryT = 1.2 + this.random(); this.hideNpc(n); return false; }
+    if (!spot) { n.retryT = 0.35 + this.random() * 0.4; this.hideNpc(n); return false; }
     n.retryT = 0;
     n.edge = e; n.s = spot.s; n.off = off; n.cross = null;
     n.dir = this.random() < 0.5 ? 1 : -1;
@@ -817,18 +971,39 @@ export class AmbientPopulation {
     n.c.animate(0.016, n.speed, true);
     return true;
   }
-  spawnParked(p, focus, heading) {
+  spawnParked(p, focus, heading, spawnOpts = {}) {
+    const { near, active } = this.nearestOf(this.parked, focus, p);
+    const wantNear = spawnOpts.near || (!spawnOpts.noNear &&
+      (near > AMBIENT.nearParked || active < 3));
     for (let attempt = 0; attempt < 3; attempt++) {
-      const spot = this.pickSpot(this.parkEdges, AMBIENT.parkWeight, focus, {
-        minD: this.fill ? 40 : 50, maxD: 300, heading, margin: 15,
-        ok: e => isScooter(p.type) ? e.w >= 4.5 : e.w >= 6,
-        spacing: this.parked.filter(o => o !== p), spacingD: 8,
-      });
+      const base = { heading, margin: 15,
+        ok: e => isScooter(p.type) ? e.w >= 3.4 : e.w >= 6,
+        pointOk: (pt, e) => {
+          const o = isScooter(p.type) ? e.w / 2 - 0.55 : e.w / 2 - 1.15;
+          return [1, -1].some(sd => {
+            const x = pt.x - pt.dz * o * sd, z = pt.z + pt.dx * o * sd;
+            return !this.exclude(x, z) && this.coverAt(x, z) !== 2;
+          });
+        },
+        spacing: this.parked.filter(o => o !== p), spacingD: wantNear ? 6 : 8 };
+      const spot = wantNear
+        ? this.pickNearSpot(this.parkEdges, AMBIENT.parkWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? 22, maxD: 85, preferD: 42 })
+          || this.pickSpot(this.parkEdges, AMBIENT.parkWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? 24, maxD: 190, preferD: 80 })
+        : this.pickSpot(this.parkEdges, AMBIENT.parkWeight, focus,
+            { ...base, minD: spawnOpts.minD ?? (this.fill ? 26 : 34),
+              maxD: 190, preferD: 100 });
       if (!spot) break;
       const e = spot.e, pr = spot.p;
-      p.dir = e.oneway ? 1 : (this.random() < 0.5 ? 1 : -1);
-      const hx = pr.dx * p.dir, hz = pr.dz * p.dir;
       const off = isScooter(p.type) ? e.w / 2 - 0.55 : e.w / 2 - 1.15;
+      // pick a direction whose kerb side is actually spawnable
+      const dirs = e.oneway ? [1] : (this.random() < 0.5 ? [1, -1] : [-1, 1]);
+      p.dir = dirs.find(d => {
+        const x = pr.x - pr.dz * d * off, z = pr.z + pr.dx * d * off;
+        return !this.exclude(x, z) && this.coverAt(x, z) !== 2;
+      }) ?? dirs[0];
+      const hx = pr.dx * p.dir, hz = pr.dz * p.dir;
       p.edge = e; p.s = spot.s;
       p.x = pr.x - hz * off; p.z = pr.z + hx * off;
       p.y = this.edgeY(e, pr);
@@ -841,7 +1016,7 @@ export class AmbientPopulation {
       p.v.group.rotation.set(0, p.yaw, 0);
       return true;
     }
-    p.retryT = 1.2 + this.random(); this.hideParked(p); return false;
+    p.retryT = 0.35 + this.random() * 0.4; this.hideParked(p); return false;
   }
 
   // ---- placement --------------------------------------------------------------
@@ -898,6 +1073,8 @@ export class AmbientPopulation {
       const dir2 = o.end === 0 ? 1 : -1;         // traverse away from the node
       if (o.e.oneway && dir2 < 0) continue;
       if (ok && !ok(o.e)) continue;
+      const probe = this.pointAt(o.e, dir2 > 0 ? Math.min(14, o.e.len) : o.e.len - Math.min(14, o.e.len));
+      if (this.exclude(probe.x, probe.z)) continue;
       const p = this.pointAt(o.e, dir2 > 0 ? Math.min(6, o.e.len) : o.e.len - Math.min(6, o.e.len));
       const dot = (p.dx * dir2) * hx + (p.dz * dir2) * hz;
       if (dot < -0.55) continue;                  // no U-turn at a junction
@@ -923,7 +1100,7 @@ export class AmbientPopulation {
     const jumped = !this.lastFocus ||
       Math.hypot(focus.x - this.lastFocus.x, focus.z - this.lastFocus.z) > 350;
     if (jumped) {
-      this.fill = true;
+      this.fill = true; this.fillT = 0;
       for (const e of [...this.cars, ...this.npcs, ...this.parked]) e.retryT = 0;
       this.rebuild(focus);
       for (const car of this.cars) if (!car.gone &&
@@ -935,11 +1112,24 @@ export class AmbientPopulation {
     } else {
       this.checkT -= dt;
       if (this.checkT <= 0) {
-        this.checkT = 0.5;
+        // poll fast while the graph is empty / targets unmet (tiles still
+        // streaming in after a teleport: targets sat at 0 and the street
+        // stayed empty), slower once settled
+        const hungry = !this.edges.length ||
+          this.stats.cars < this.targets.cars || this.stats.npcs < this.targets.npcs;
+        this.checkT = hungry ? 0.12 : 0.4;
         const moved = !this.indexAt ||
           Math.hypot(focus.x - this.indexAt.x, focus.z - this.indexAt.z) > AMBIENT.rebuildMove;
         const sig = this.tilesNear(focus).map(t => t.tx + ',' + t.tz).sort().join(';');
-        if (moved || sig !== this.tileSig) this.rebuild(focus);
+        if (moved || sig !== this.tileSig) {
+          this.rebuild(focus);
+          // fresh road graph: fill immediately this same frame (applyTargets
+          // + fillList below), do not wait for retry timers
+          if (this.edges.length) {
+            this.fill = true; this.fillT = 0;
+            for (const e of [...this.cars, ...this.npcs, ...this.parked]) e.retryT = 0;
+          }
+        }
       }
     }
     this.lastFocus = { x: focus.x, y: focus.y || 0, z: focus.z };
@@ -967,7 +1157,17 @@ export class AmbientPopulation {
     fillList(this.cars, this.targets.cars, (c, f, h) => this.spawnCar(c, f, h));
     fillList(this.npcs, this.targets.npcs, (n, f, h) => this.spawnNpc(n, f, h));
     fillList(this.parked, this.targets.parked, (p, f, h) => this.spawnParked(p, f, h));
-    this.fill = false;
+    if (this.fill) {
+      // stay in fill mode until the population is actually there (tiles may
+      // arrive seconds after the teleport) or a few seconds pass, so the
+      // near spawn band and unlimited budget survive the streaming gap
+      this.fillT += dt;
+      const met = this.edges.length &&
+        this.cars.filter(c => !c.gone).length >= this.targets.cars * 0.85 &&
+        this.npcs.filter(n => !n.gone).length >= this.targets.npcs * 0.85;
+      if (met || this.fillT > 5) this.fill = false;
+    }
+    this.enforceVisibility(dt, focus, heading);
     // movement in substeps so a long frame cannot tunnel through a junction
     const steps = Math.max(1, Math.ceil(dt / (1 / 30)));
     const sdt = dt / steps;
@@ -998,6 +1198,52 @@ export class AmbientPopulation {
     this.stats.npcs = count(this.npcs);
     this.stats.parked = count(this.parked);
     this.stats.active = this.stats.cars + this.stats.npcs + this.stats.parked;
+  }
+
+  // Visibility guarantee: in a built-up area the player must always have a
+  // car / pedestrian / parked car within sight range. If the nearest of a
+  // kind drifted past its radius, relocate the farthest pooled slot into
+  // the near front/side-front band. Rural roads (no road in the band) make
+  // pickNearSpot return null and nothing churns.
+  enforceVisibility(dt, focus, heading) {
+    this.visT -= dt;
+    if (this.visT > 0) return;
+    this.visT = 0.5;
+    if (this.urban < 0.22 && this.streetLen < 1400) return;
+    this.visCool = this.visCool || {};
+    const fix = (kind, list, edges, target, radius, spawn, prefer) => {
+      if (!target) return;
+      const { near, active } = this.nearestOf(list, focus, null);
+      // trigger before the radius is actually breached, so a car driving
+      // away does not open a visible gap between checks
+      if (active < Math.min(3, target) || near <= radius * 0.85) return;
+      // geometrically impossible (player in a park 60 m from any road):
+      // the nearest road entity is already as close as it can be, do not
+      // churn relocations every check
+      let minRoad = Infinity;
+      for (const e of edges) minRoad = Math.min(minRoad, this.edgeClosest(e, focus).d);
+      if (minRoad > radius) return;
+      let far = null, fd = radius + 25;
+      for (const e of list) {
+        if (e.gone || e.dead) continue;
+        const d = Math.hypot(e.x - focus.x, e.z - focus.z) + (prefer && prefer(e) ? 40 : 0);
+        if (d > fd) { fd = d; far = e; }
+      }
+      if (!far) return;
+      spawn(far, focus, heading, { near: true });
+      // still not visible (spacing / cover blocked every near spot):
+      // back off for a while instead of popping far slots repeatedly
+      if (this.nearestOf(list, focus, null).near > radius)
+        this.visCool[kind] = performance.now() + 6000;
+    };
+    const cooled = kind => (this.visCool[kind] || 0) > performance.now();
+    if (!cooled('cars')) fix('cars', this.cars, this.carEdges, this.targets.cars,
+      AMBIENT.nearCar, (c, f, h, o) => this.spawnCar(c, f, h, o));
+    if (!cooled('npcs')) fix('npcs', this.npcs, this.npcEdges, this.targets.npcs,
+      AMBIENT.nearNpc, (n, f, h, o) => this.spawnNpc(n, f, h, o));
+    if (!cooled('parked')) fix('parked', this.parked, this.parkEdges, this.targets.parked,
+      AMBIENT.nearParked, (p, f, h, o) => this.spawnParked(p, f, h, o),
+      p => p.kind === 'scooter');
   }
 
   updateCars(dt, focus, opts2) {
@@ -1230,7 +1476,8 @@ export class AmbientPopulation {
     if (this.scene && this.scene.add) this.scene.add(car.v.group);
     car.dead = false; car.deadT = 0; car.pop = null; car.hp = 100; car.panic = 0;
     this.fill = true;
-    if (!this.spawnCar(car, focus || this.lastFocus || { x: car.x, z: car.z }, null))
+    if (!this.spawnCar(car, focus || this.lastFocus || { x: car.x, z: car.z }, null,
+        { noNear: true, minD: 45, maxD: 175 }))
       this.hideCar(car);
     this.fill = false;
     return old;
@@ -1248,7 +1495,8 @@ export class AmbientPopulation {
     if (this.scene && this.scene.add) this.scene.add(p.v.group);
     p.burnt = false; p.burntT = 0; p.hp = undefined;
     this.fill = true;
-    if (!this.spawnParked(p, focus || this.lastFocus || { x: p.x, z: p.z }, null))
+    if (!this.spawnParked(p, focus || this.lastFocus || { x: p.x, z: p.z }, null,
+        { noNear: true, minD: 40 }))
       this.hideParked(p);
     this.fill = false;
     return old;

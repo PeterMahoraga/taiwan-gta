@@ -9,7 +9,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { MrtNetwork } from '../src/mrtline.js';
 import { MRT } from '../src/config/mrt.js';
 import { TRAIN } from '../src/config/train.js';
-import { layoutStation, accessLocal, pathPoints, bankY, doorUs, boardableLocal, exchangePlan } from '../src/mrtAccess.js';
+import { layoutStation, accessLocal, pathPoints, bankY, doorUs, boardableLocal, exchangePlan, signagePlan } from '../src/mrtAccess.js';
 import { Mrt } from '../src/mrt.js';
 import { Metro, stairProfile } from '../src/metro.js';
 const data = JSON.parse(readFileSync('public/data/mrt.json', 'utf8'));
@@ -74,6 +74,79 @@ ok(ug >= 15, 'Bannan line stations underground: ' + ug + '/' + BL.stations.lengt
     `access layouts by kind: underground ${seen.underground}, elevated ${seen.elevated}, ground ${seen.ground}`);
   ok(bad.length === 0, 'every station route entrance->escalator->concourse->platform is monotonic, slope sane, ends on the platform' +
     (bad.length ? ': ' + bad.slice(0, 6).join('; ') : ''));
+}
+// ---- entrance visibility and wayfinding signage for every station --------
+// a tall four-face sign pillar at the street entrance, a ground guide, and
+// direction / terminus / next-train signs along entrance -> concourse ->
+// platform (src/mrtAccess.js signagePlan)
+{
+  const vi = MRT.gauge / 2 + TRAIN.width / 2 + 0.06, vo = vi + MRT.station.platform;
+  const bad = [];
+  for (const L of net.lines) for (const st of L.stations) {
+    const p = L.stationPose(st), top = p.y + 1.2;
+    const groundY = p.kind === 'underground' ? p.y + 14 : p.kind === 'elevated' ? p.y - 8 : p.y;
+    const lay = layoutStation({ kind: p.kind, len: L.cars * L.carLen + 8, vi, vo, platformTop: top, groundY, light: L.light });
+    const plan = signagePlan(lay), kinds = new Set(plan.map(s => s.kind));
+    const pillar = plan.filter(s => s.kind === 'station');
+    const need = ['station', 'toPlatform', 'toExit', 'terminusPlus', 'terminusMinus', 'eta'];
+    if (p.kind !== 'ground') need.push('escUp', 'escDown', 'toConcourse');
+    if (!need.every(k => kinds.has(k))) bad.push(`${L.id} ${st.name} missing ${need.filter(k => !kinds.has(k))}`);
+    if (pillar.length !== 4 || new Set(pillar.map(s => s.face)).size !== 4) bad.push(`${L.id} ${st.name} pillar faces ${pillar.length}`);
+    if (!pillar.every(s => s.y - groundY >= 5 && s.w >= 5)) bad.push(`${L.id} ${st.name} pillar board too low/small`);
+    // pillar inside the building keep-out footprint, clear of the door line
+    const P = lay.pillar;
+    if (!(P.u > lay.foot.u0 && P.u < lay.foot.u1 && P.v > lay.foot.v0 && P.v < lay.foot.v1))
+      bad.push(`${L.id} ${st.name} pillar outside footprint`);
+    if (!lay.guide.length || !lay.guide.every(r => r.u1 - r.u0 >= 1 && r.v1 - r.v0 >= 1))
+      bad.push(`${L.id} ${st.name} ground guide`);
+  }
+  ok(bad.length === 0, 'every station has a 4-face sign pillar (boards >=5 m up, >=5 m wide, inside the keep-out), ground guide, and to-platform/to-exit/terminus/next-train signs' +
+    (bad.length ? ': ' + bad.slice(0, 6).join('; ') : ''));
+  ok(MRT.sign.pillarBoardY + MRT.sign.pillarBoardH >= 6.5, `pillar board top ${(MRT.sign.pillarBoardY + MRT.sign.pillarBoardH).toFixed(2)} m over the street`);
+}
+// ---- headway: the wait on a platform stays under ~30 s ---------------------
+// config spacing/dwell sized for it, trains time-shifted in src/mrt.js so
+// they cannot platoon; measured on the simulated arrivals, not the config
+{
+  ok(MRT.spacing <= 400 && MRT.dwell <= 12, `config spacing ${MRT.spacing} m, dwell ${MRT.dwell} s`);
+  const mrt = new Mrt(data, { groundAt: () => 0 });
+  ok(mrt.lines.every(L => L.headway <= 30), 'every line headway <= 30 s: max ' +
+    Math.max(...mrt.lines.map(L => L.headway)).toFixed(1) + ' s, trains ' + mrt.net.trains.length);
+  const watch = {};
+  for (const [id, name] of [['BR', '松山機場'], ['BR', '中山國中'], ['BL', '台北車站'], ['KC', '哈瑪星']]) {
+    const L = mrt.lines.find(l => l.id === id), st = L.stations.find(s => s.name === name);
+    watch[id + name] = { L, st, last: {}, gaps: [], gapsAny: [], lastAny: -1 };
+  }
+  const S = mrt.stations.find(s => s.st.name === '中山國中');
+  let etaMax = 0;
+  for (let t = 0; t < 1200; t += 0.5) {
+    mrt.net.update(0.5);
+    for (const tr of mrt.net.trains) {
+      const key = tr.at ? tr.at.st.name + '|' + tr.at.v : null;
+      if (key && key !== tr._k) {
+        tr._k = key;
+        for (const w of Object.values(watch)) if (w.L === tr.line && tr.at.st === w.st && t > 200) {
+          const dir = tr.v < w.L.H ? 1 : -1;
+          if (w.last[dir] !== undefined) w.gaps.push(t - w.last[dir]);
+          w.last[dir] = t;
+          if (w.lastAny >= 0) w.gapsAny.push(t - w.lastAny);
+          w.lastAny = t;
+        }
+      } else if (!key) tr._k = null;
+    }
+    if (t > 200 && Math.round(t * 2) % 2 === 0) etaMax = Math.max(etaMax, mrt.etaAt(S));
+  }
+  for (const [k, w] of Object.entries(watch))
+    ok(Math.max(...w.gaps) <= 34 && Math.max(...w.gapsAny) <= 32,
+      `${k} simulated wait: same-direction max gap ${Math.max(...w.gaps).toFixed(0)} s, either direction ${Math.max(...w.gapsAny).toFixed(0)} s`);
+  ok(etaMax <= 20, `中山國中 next-train board/HUD eta never over ${etaMax.toFixed(0)} s`);
+  // built stations really emit the signage geometry
+  mrt.addTo({ add() {} });
+  for (const name of ['松山機場', '中山國中']) {
+    const st2 = mrt.stations.find(s => s.st.name === name);
+    mrt.buildStation(st2);
+    ok(st2.signCount >= 35, `${name} (${st2.p.kind}) built signage boards: ${st2.signCount}`);
+  }
 }
 // escalator velocity direction, both kinds
 {
@@ -226,8 +299,9 @@ async function walkStation(lineId, kind, groundY, pick) {
   }
   return { mrt, S, L, results, world };
 }
-for (const [lineId, kind, groundY] of [['BL', 'underground', 14], ['BR', 'elevated', 0], ['KC', 'ground', 0]]) {
-  const { S, L, results } = await walkStation(lineId, kind, groundY);
+for (const [lineId, kind, groundY, pick] of [['BL', 'underground', 14], ['BR', 'elevated', 0], ['KC', 'ground', 0],
+    ['BR', 'underground', 14, s => s.st.name === '松山機場'], ['BR', 'elevated', 0, s => s.st.name === '中山國中']]) {
+  const { S, L, results } = await walkStation(lineId, kind, groundY, pick);
   for (const r of results)
     ok(r.ok && r.low > Math.min(groundY, L.platformTop) - 0.7,
       `walk ${kind} ${lineId} ${S.st.name} street -> ${r.side > 0 ? '+v' : '-v'} platform: feet ${r.feet.toFixed(2)} m (platform ${L.platformTop.toFixed(2)}), lowest ${r.low.toFixed(2)} m${r.stuck ? ', ' + r.stuck : ''}`);

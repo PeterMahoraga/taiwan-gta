@@ -203,7 +203,7 @@ float canopyW(){ float d = distance(vTerrW, cameraPosition);
   // past the trees: tree crowns painted on, so far hills read as forest
   float ca = texture2D(tCanopy, vTerrW.xz / ${D.canopy.uvScale.toFixed(1)}).r / ${(CA ? CA.userData.mean : 1).toFixed(4)};
   float cw = canopyW() * (1.0 - terrRock()) * vForest;
-  diffuseColor.rgb *= mix(vec3(1.0), d, terrFade() * (1.0 - cw) * smoothstep(2.0, 12.0, vTerrH)) * mix(1.0, ca, cw * ${D.canopy.strength.toFixed(2)});
+  diffuseColor.rgb *= mix(vec3(1.0), d, terrFade() * (1.0 - cw) * mix(0.6, 1.0, smoothstep(2.0, 12.0, vTerrH))) * mix(1.0, ca, cw * ${D.canopy.strength.toFixed(2)});
 }`).replace('#include <normal_fragment_maps>', `
   vec3 mapN = mix(texture2D(normalMap, vNormalMapUv).xyz, texture2D(tNorR, vNormalMapUv * 0.8).xyz, terrRock()) * 2.0 - 1.0;
   mapN.xy *= normalScale * terrFade();

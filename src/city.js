@@ -873,7 +873,7 @@ export function buildBase(scene,area,margin=10){
   const sx=b.maxX-b.minX+2*margin, sz=b.maxZ-b.minZ+2*margin, size=Math.max(sx,sz);
   // one material, own texture copies so the repeat does not leak into the
   // per-chunk paving (which uses world UVs)
-  const baseMat=new THREE.MeshStandardMaterial(pbrOptions('concrete',concreteTexture(),{color:0xa9a59d,roughness:0.97}));
+  const baseMat=new THREE.MeshStandardMaterial(pbrOptions('concrete',concreteTexture(),{color:0x8f8b83,roughness:0.97}));
   for(const k of ['map','normalMap','roughnessMap']) if(baseMat[k]){
     baseMat[k]=baseMat[k].clone(); baseMat[k].repeat.set(sx/3,sz/3); baseMat[k].needsUpdate=true; }
   // Past the street data (OUTSKIRTS.start m outside its bounds) there are no

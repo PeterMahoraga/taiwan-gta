@@ -19,7 +19,7 @@ export function pbrMaps(name){
   const load = (suffix, srgb) => {
     const t = loader.load(base + suffix + '_1k.jpg', undefined, undefined,
       e => console.warn('texture missing', base + suffix, e));
-    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 16;
     if(srgb) t.colorSpace = THREE.SRGBColorSpace;
     return t;
   };

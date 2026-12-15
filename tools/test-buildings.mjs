@@ -12,6 +12,9 @@ import { decodeChunk } from '../src/chunkbin.js';
 import { extrudeFootprint, _detailGeom } from '../src/city.js';
 import { cleanPolygon, polyArea, patchFacadeShader } from '../src/facade.js';
 import { FACADE } from '../src/config/buildings.js';
+import { Buf, buildIslandBuilding, groundColor } from '../src/island.js';
+import { ATLAS_COLS, ATLAS_ROWS, TILE_W, TILE_H, atlasTileUV } from '../src/textures.js';
+import { ISLAND_LOOK } from '../src/config/island.js';
 let fail = 0;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); if (!ok) fail++; };
 const root = new URL('../public/data/', import.meta.url);
@@ -116,5 +119,47 @@ check('rooftop sheds inside the footprint', newShedOut === 0, `old ${oldShedOut}
   check('facade shader: map + emissive lookups replaced', !sh.fragmentShader.includes('#include <map_fragment>') &&
     !sh.fragmentShader.includes('#include <emissivemap_fragment>') && (sh.fragmentShader.match(/textureGrad/g) || []).length === 2);
 }
+
+// --- island buildings (r14: floating / smeared facades / blank ground) ---
+{
+  const mk = () => new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
+  // 18x12 m 公寓 on sloping ground: corners 10..13 m, ground ref = 13
+  const p = [[0, 0], [18, 0], [18, 12], [0, 12]];
+  const bf = mk(), br = mk(), bd = mk();
+  buildIslandBuilding(bf, br, bd, p, { base: 10 - ISLAND_LOOK.building.bury, top: 13 + 16, ground: 13,
+    tile: atlasTileUV(7, 1), arch: 7, levels: 5, area: 216, h: 0.3, roofOnly: false });
+  const ys = b => { let lo = 1e9, hi = -1e9; for (let i = 0; i < b.n; i++) { lo = Math.min(lo, b.d.position[i * 3 + 1]); hi = Math.max(hi, b.d.position[i * 3 + 1]); } return [lo, hi]; };
+  const [wallLo, wallHi] = ys(bf), [detLo, detHi] = ys(bd);
+  check('island wall base buried >=1 m under lowest ground', wallLo <= 10 - 1 && detLo <= 10 - 1, `wall base ${wallLo.toFixed(2)}, detail base ${detLo.toFixed(2)}, lowest ground 10`);
+  check('island parapet rises above the roof', detHi > 29.5, `detail top ${detHi.toFixed(2)} vs roof 29`);
+  // facade uv: whole bays at every corner, whole storeys at the roof, v=0 at ground ref
+  let bayBad = 0, vTop = -1e9, vGround = null;
+  for (let i = 0; i < bf.n; i++) {
+    const u = bf.d.uv[i * 2] * FACADE.tileBays, v = bf.d.uv[i * 2 + 1], y = bf.d.position[i * 3 + 1];
+    if (Math.abs(u - Math.round(u)) > 0.02 && Math.abs(y - wallLo) < 1e-6) bayBad++;  // bottom corners
+    vTop = Math.max(vTop, v);
+    if (Math.abs(y - (13 + 2.4)) < 1e-6) vGround = v;   // AO strip top: v = 2.4/16*5
+  }
+  check('island facade: whole window bays at corners', bayBad === 0, `${bayBad} corner verts off-integer`);
+  check('island facade: whole storeys at roof line', Math.abs(vTop - 5) < 1e-6, `vTop ${vTop}`);
+  check('island facade: ground floor starts at ground ref', vGround !== null && Math.abs(vGround - 2.4 / 16 * 5) < 1e-6, `v at ground+2.4 m = ${vGround}`);
+  check('island detail geometry present (plinth/parapet/tank/sign)', bd.n > 300, `${bd.n} detail verts vs ${bf.n} wall verts`);
+  // atlas: tile aspect matches the wall it covers, fits a 4096 texture cap
+  const pxPerM_U = TILE_W / (FACADE.bayW * FACADE.tileBays), pxPerM_V = TILE_H / (FACADE.floorH * FACADE.tileFloors);
+  check('facade atlas density >=25 px/m both ways, within 4096 cap',
+    pxPerM_U >= 25 && pxPerM_V >= 25 && ATLAS_COLS * TILE_W <= 4096 && ATLAS_ROWS * TILE_H <= 4096,
+    `${pxPerM_U.toFixed(1)} x ${pxPerM_V.toFixed(1)} px/m, atlas ${ATLAS_COLS * TILE_W}x${ATLAS_ROWS * TILE_H} (was 23.7 x 13.3, 2048x2560)`);
+  // town ground: darker than the old washed-out 0x8a8780 and visibly patchy
+  const c = new THREE.Color(); let lo = 1e9, hi = -1e9, sum = 0, nS = 0;
+  const town = ISLAND_LOOK.lcName.indexOf('town');
+  for (let x = 0; x < 600; x += 8) for (let z = 0; z < 600; z += 8) {
+    groundColor(town, 2, 0, x, z, c); const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    lo = Math.min(lo, lum); hi = Math.max(hi, lum); sum += lum; nS++;
+  }
+  const oldLum = new THREE.Color(0x8a8780); const oldY = 0.2126 * oldLum.r + 0.7152 * oldLum.g + 0.0722 * oldLum.b;
+  check('town ground darker + patchy (not blank pale grey)', sum / nS < oldY * 0.85 && hi / lo > 1.35,
+    `mean lum ${(sum / nS).toFixed(3)} vs old ${oldY.toFixed(3)}, patch range ${lo.toFixed(3)}..${hi.toFixed(3)}`);
+}
+
 console.log(fail ? `\n${fail} FAIL` : '\nall PASS');
 process.exit(fail ? 1 : 0);

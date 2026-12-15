@@ -5,7 +5,8 @@ import { LC } from './islandData.js';
 import { fillSteps } from './islandFill.js';
 import { HIGHWAY_TYPES, BUILDING_TYPES } from './chunkbin.js';
 import { FACADE } from './config/buildings.js';
-import { atlasTileUV } from './textures.js';
+import { atlasTileUV, ARCHETYPES, detailTexture } from './textures.js';
+import { edgeURanges, storeys } from './facade.js';
 import { HAZE_GLSL } from './haze.js';
 import { pbrOptions } from './pbr.js';
 import { roadTexture, concreteTexture } from './textures.js';
@@ -29,7 +30,7 @@ const T = ISLAND.tile, NG = T / ISLAND.demCell, LN = T / ISLAND.lcCell;
 const hash = (a, b) => { let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
 // --- growable vertex arrays -------------------------------------------------
-class Buf {
+export class Buf {
   constructor(attrs){ this.attrs = attrs; this.d = {}; this.n = 0; for (const [k, s] of Object.entries(attrs)) this.d[k] = new Float32Array(1024 * s); this.groups = []; }
   grow(add){
     const need = this.n + add; if (need * 3 <= this.d.position.length) return;
@@ -70,15 +71,33 @@ function quad(b, a, bb, c, d, uv, col, extra){ tri(b, a, bb, c, uv[0], uv[1], uv
 export const islandUniforms = { uNear: { value: new THREE.Vector4(1, 1, -1, -1) } };
 function groundMaterial(){
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  const det = detailTexture();   // null headless: plain vertex colour then
   m.onBeforeCompile = sh => {
     sh.uniforms.uNear = islandUniforms.uNear;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vIW;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvIW = (modelMatrix * vec4(position, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vIW; uniform vec4 uNear;\n' + HAZE_GLSL)
+    if (det) sh.uniforms.tGroundDet = { value: det };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vIW;\nattribute float aPaved;\nvarying float vPaved;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvIW = (modelMatrix * vec4(position, 1.0)).xyz;\nvPaved = aPaved;');
+    let f = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vIW;\nvarying float vPaved;\nuniform vec4 uNear;\n' + (det ? 'uniform sampler2D tGroundDet;\n' : '') + HAZE_GLSL)
       .replace('void main() {', 'void main() {\n if (vIW.x > uNear.x && vIW.x < uNear.z && vIW.z > uNear.y && vIW.z < uNear.w) discard;')
       .replace('#include <fog_fragment>', '#ifdef USE_FOG\n gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, hazeFactor(vFogDepth, vIW.y, fogNear, fogFar));\n#endif');
+    if (det) f = f.replace('#include <color_fragment>', `#include <color_fragment>
+{
+  // aggregate/stain detail at street scale + patchiness at block scale, so
+  // town/airport/grass ground is not one blank sheet (r14). Mean ~1.0, so
+  // the land-cover colour and the far backdrop seam are unchanged; fades
+  // out with distance instead of shimmering. Paved classes (vPaved) get
+  // the slab joints in the texture emphasised.
+  float gFade = 1.0 - smoothstep(160.0, 620.0, distance(cameraPosition, vIW));
+  float d1 = texture2D(tGroundDet, vIW.xz / 3.1).r;
+  float d2 = texture2D(tGroundDet, vIW.xz / 27.0 + 0.37).r;
+  float d3 = texture2D(tGroundDet, vIW.xz / 7.7 + 0.71).g;
+  float det = (0.62 + 0.42 * d1) * (0.80 + 0.22 * d2);
+  det *= mix(1.0, 0.90 + 0.16 * d3, vPaved);
+  diffuseColor.rgb *= mix(1.0, det, gFade);
+}`);
+    sh.fragmentShader = f;
   };
-  m.customProgramCacheKey = () => 'island-ground-v1';
+  m.customProgramCacheKey = () => 'island-ground-v2';
   return m;
 }
 const off = k => ({ polygonOffset: true, polygonOffsetFactor: -k, polygonOffsetUnits: -k * 2 });
@@ -96,8 +115,15 @@ export function landColor(lc, x, z, out = _c){
   const C = lcColors(), name = ISLAND_LOOK.lcName[lc];
   if (!name || !C[name]) return null;
   out.copy(C[name]);
+  const urban = name === 'town' || name === 'industrial' || name === 'airport';
   const p = 0.5 + 0.35 * Math.sin(x * 0.021 + Math.sin(z * 0.013) * 2.1) * Math.sin(z * 0.019 + Math.sin(x * 0.017) * 1.7);
-  out.multiplyScalar(0.88 + 0.24 * p);
+  // lot-sized shade steps (sampled at the mesh vertices, so they read as
+  // mottled blocks, not a checkerboard) + a finer ripple: paved ground
+  // varies most, fields and grass less
+  const cell = hash(Math.floor(x / 23), Math.floor(z / 17));
+  const fine = Math.sin(x * 0.19 + Math.sin(z * 0.16) * 2.0) * Math.sin(z * 0.17 + Math.sin(x * 0.15) * 1.8);
+  out.multiplyScalar((urban ? 0.82 + 0.20 * p : 0.88 + 0.24 * p) * (urban ? 0.90 + 0.19 * cell : 0.95 + 0.09 * cell) * (1 + (urban ? 0.055 : 0.03) * fine));
+  if (urban) { const warm = hash(Math.floor(x / 41) + 7, Math.floor(z / 37) - 3); out.r *= 0.97 + 0.06 * warm; out.b *= 1.03 - 0.06 * warm; }
   return out;
 }
 
@@ -177,31 +203,89 @@ function ring(pts){
 }
 function areaOf(p){ let A = 0; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; A += a[0] * b[1] - b[0] * a[1]; } return A / 2; }
 
-// one building: walls with facade UVs (bays, storeys), flat roof
-function building(bf, br, p, base, top, ground, tile){
+// --- building detail helpers (vertex-colour buffer, roof/facade attrs) -----
+const _col = new THREE.Color();
+const colOf = (hex, mul = 1) => { _col.set(hex); return [_col.r * mul, _col.g * mul, _col.b * mul]; };
+const SIGN_COLS = [0x9c3a34, 0x2e4d6e, 0x2e6e5a, 0xb06a30, 0x5c4a72, 0x74624a];
+const PARAPET_COLS = [0x9a938a, 0x8d8a84, 0xa39a8c, 0x7f7d78];
+const SHED_COLS = [0x7a8a94, 0x9a7a5e, 0x8a8d90, 0x6e7f7a];
+function pip(x, z, p){
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const xi = p[i][0], zi = p[i][1], xj = p[j][0], zj = p[j][1];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+  }
+  return c;
+}
+function edgeDist(x, z, p){
+  let d = 1e9;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length], dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2));
+    d = Math.min(d, Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t));
+  }
+  return d;
+}
+// oriented box (axes u/v in plan, y0..y1), top + 4 sides, face-shaded
+function detailBox(b, cx, cz, ux, uz, hu, hv, y0, y1, col, tile){
+  const vx = -uz, vz = ux;
+  const P = (su, sv, y) => [cx + ux * hu * su + vx * hv * sv, y, cz + uz * hu * su + vz * hv * sv];
+  const uv = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const sh = m => [col[0] * m, col[1] * m, col[2] * m];
+  quad(b, P(-1, -1, y1), P(-1, 1, y1), P(1, 1, y1), P(1, -1, y1), uv, sh(1.12), tile);       // top
+  quad(b, P(-1, 1, y0), P(1, 1, y0), P(1, 1, y1), P(-1, 1, y1), uv, sh(0.92), tile);         // +v
+  quad(b, P(1, -1, y0), P(-1, -1, y0), P(-1, -1, y1), P(1, -1, y1), uv, sh(0.78), tile);     // -v
+  quad(b, P(1, 1, y0), P(1, -1, y0), P(1, -1, y1), P(1, 1, y1), uv, sh(0.86), tile);         // +u
+  quad(b, P(-1, -1, y0), P(-1, 1, y0), P(-1, 1, y1), P(-1, -1, y1), uv, sh(0.72), tile);     // -u
+}
+function detailCyl(b, cx, cz, r, y0, y1, col, tile){
+  const seg = 8, uv = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (let i = 0; i < seg; i++) {
+    const a0 = i / seg * Math.PI * 2, a1 = (i + 1) / seg * Math.PI * 2;
+    const x0 = cx + Math.cos(a0) * r, z0 = cz + Math.sin(a0) * r, x1 = cx + Math.cos(a1) * r, z1 = cz + Math.sin(a1) * r;
+    const m = 0.78 + 0.3 * Math.max(0, Math.cos(a0 + 0.31) * 0.55 + Math.sin(a0 + 0.31) * 0.8);
+    quad(b, [x1, y0, z1], [x0, y0, z0], [x0, y1, z0], [x1, y1, z1], uv, [col[0] * m, col[1] * m, col[2] * m], tile);
+    tri(b, [cx, y1, cz], [x1, y1, z1], [x0, y1, z0], [0.5, 0.5], [1, 1], [0, 1], [col[0] * 1.15, col[1] * 1.15, col[2] * 1.15], tile);
+  }
+}
+
+// One island building. bf = facade walls, br = roof, bd = vertex-colour
+// detail (plinth, parapet, tank, shed, columns, signs), all merged into one
+// mesh with three material groups per tile.
+// o: { base, top, ground, tile, arch, levels, area, h (hash 0..1), roofOnly }
+// ground = highest sampled ground on the footprint: the facade's ground
+// floor (v 0..1) starts there, base is buried below the lowest ground, and
+// a concrete plinth covers the wall between, so sloping ground never shows
+// a smeared/clamped facade band or a floating gap (r14).
+export function buildIslandBuilding(bf, br, bd, p, o){
   if (areaOf(p) > 0) p = p.slice().reverse(); // walls face out with this order (see tri())
-  const n = p.length, H = top - ground, floors = FACADE.floorH;
-  // facade u: wall runs of near-straight edges share one u range
-  let s = 0; const us = [0];
-  for (let i = 0; i < n; i++) { const a = p[i], c = p[(i + 1) % n]; s += Math.hypot(c[0] - a[0], c[1] - a[1]); us.push(s); }
-  const ku = 1 / (FACADE.bayW * FACADE.tileBays);
+  const n = p.length, { base, top, ground, tile } = o, H = top - ground, B = ISLAND_LOOK.building;
+  const floors = storeys(H), ranges = edgeURanges(p);   // whole bays per wall run, whole storeys
+  const arch = ARCHETYPES[o.arch % 20] || {};
+  let mx = 0, mz = 0; for (const q of p) { mx += q[0]; mz += q[1]; } mx /= n; mz /= n;
+  const edges = [];
   for (let i = 0; i < n; i++) {
-    const a = p[i], c = p[(i + 1) % n];
-    const ua = us[i] * ku, uc = us[i + 1] * ku;
-    const A0 = [a[0], base, a[1]], C0 = [c[0], base, c[1]], C1 = [c[0], top, c[1]], A1 = [a[0], top, a[1]];
-    const va = (base - ground) / floors, vt = H / floors;
-    // ambient occlusion toward the ground, like city addWallAO
-    const ao0 = [0.55, 0.55, 0.55], ao1 = [1, 1, 1];
-    const nrm = (() => { const dx = c[0] - a[0], dz = c[1] - a[1], L = Math.hypot(dx, dz) || 1; return [-dz / L, 0, dx / L]; })();
-    const pushV = (P, uv, col) => bf.push(P, nrm, uv, col, tile);
-    // a bottom strip to 4 m keeps the AO gradient, then the rest of the wall
-    const ym = Math.min(top, ground + 4);
-    const M0 = [a[0], ym, a[1]], M1 = [c[0], ym, c[1]], vm = (ym - ground) / floors;
-    pushV(A0, [ua, va], ao0); pushV(C0, [uc, va], ao0); pushV(M1, [uc, vm], ao1);
-    pushV(A0, [ua, va], ao0); pushV(M1, [uc, vm], ao1); pushV(M0, [ua, vm], ao1);
-    if (top > ym + 0.01) {
-      pushV(M0, [ua, vm], ao1); pushV(M1, [uc, vm], ao1); pushV(C1, [uc, vt], ao1);
-      pushV(M0, [ua, vm], ao1); pushV(C1, [uc, vt], ao1); pushV(A1, [ua, vt], ao1);
+    const a = p[i], c = p[(i + 1) % n], dx = c[0] - a[0], dz = c[1] - a[1], len = Math.hypot(dx, dz) || 1;
+    edges.push({ a, c, dx: dx / len, dz: dz / len, len, nx: -dz / len, nz: dx / len });
+  }
+  // walls: AO strip from the buried base to aoH above ground, then plain.
+  // aoBase is much lighter than the old 0.55-at-base gradient, whose dark
+  // band over pale ground read as a shadow gap under a floating box.
+  const aoAt = y => { const t = Math.max(0, Math.min(1, (y - ground) / B.aoH)); return B.aoBase + (1 - B.aoBase) * t * (2 - t); };
+  const vAt = y => (y - ground) / H * floors;
+  const yMid = Math.min(top, ground + B.aoH);
+  const strips = yMid > base + 0.05 && yMid < top - 0.05 ? [base, yMid, top] : [base, top];
+  for (let i = 0; i < n; i++) {
+    const e = edges[i], [ua, uc] = ranges[i], nrm = [e.nx, 0, e.nz];
+    for (let k = 0; k + 1 < strips.length; k++) {
+      const y0 = strips[k], y1 = strips[k + 1], c0 = aoAt(y0), c1 = aoAt(y1);
+      const A0 = [e.a[0], y0, e.a[1]], C0 = [e.c[0], y0, e.c[1]], C1 = [e.c[0], y1, e.c[1]], A1 = [e.a[0], y1, e.a[1]];
+      bf.push(A0, nrm, [ua, vAt(y0)], [c0, c0, c0], tile);
+      bf.push(C0, nrm, [uc, vAt(y0)], [c0, c0, c0], tile);
+      bf.push(C1, nrm, [uc, vAt(y1)], [c1, c1, c1], tile);
+      bf.push(A0, nrm, [ua, vAt(y0)], [c0, c0, c0], tile);
+      bf.push(C1, nrm, [uc, vAt(y1)], [c1, c1, c1], tile);
+      bf.push(A1, nrm, [ua, vAt(y1)], [c1, c1, c1], tile);
     }
   }
   // roof
@@ -212,10 +296,87 @@ function building(bf, br, p, base, top, ground, tile){
   for (const t of tris) {
     let [i0, i1, i2] = t;
     const a = p[i0], c = p[i1], d = p[i2];
-    // y of the normal of (a, c, d) with y up: (c-a) x (d-a)
     const ny = (c[1] - a[1]) * (d[0] - a[0]) - (c[0] - a[0]) * (d[1] - a[1]);
     if (ny < 0) [i1, i2] = [i2, i1];
-    for (const i of [i0, i1, i2]) br.push([p[i][0], top, p[i][1]], up, [p[i][0] / 16, p[i][1] / 16], white, tile);
+    for (const i of [i0, i1, i2]) br.push([p[i][0], top, p[i][1]], up, [p[i][0] / 10, p[i][1] / 10], white, tile);
+  }
+  if (o.roofOnly) return;
+  const uv = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  // plinth / 台基: proud of the wall, buried base to skirtTop above the
+  // highest ground, with a cap ledge that catches a shadow line
+  const skirtTopY = Math.min(top - 0.4, ground + B.skirtTop);
+  if (skirtTopY > base + 0.15) {
+    const front = colOf(0x8a857c, 0.92), cap = colOf(0xa39c90);
+    for (const e of edges) {
+      const ox = e.nx * B.skirt, oz = e.nz * B.skirt;
+      const A0 = [e.a[0] + ox, base, e.a[1] + oz], C0 = [e.c[0] + ox, base, e.c[1] + oz];
+      const A1 = [e.a[0] + ox, skirtTopY, e.a[1] + oz], C1 = [e.c[0] + ox, skirtTopY, e.c[1] + oz];
+      quad(bd, A0, C0, C1, A1, uv, front, tile);
+      quad(bd, A1, C1, [e.c[0], skirtTopY, e.c[1]], [e.a[0], skirtTopY, e.a[1]], uv, cap, tile);
+    }
+  }
+  // parapet / 女兒牆 along the real edges: breaks the plain box silhouette
+  if (H >= 5 && o.area >= 50) {
+    const col = colOf(PARAPET_COLS[Math.floor(o.h * PARAPET_COLS.length) % PARAPET_COLS.length], 0.95);
+    const ph = B.parapet, pw = 0.28, y1 = top + ph;
+    for (const e of edges) {
+      if (e.len < 0.6) continue;
+      const ix = -e.nx * pw, iz = -e.nz * pw;
+      quad(bd, [e.a[0], top, e.a[1]], [e.c[0], top, e.c[1]], [e.c[0], y1, e.c[1]], [e.a[0], y1, e.a[1]], uv, col, tile);
+      quad(bd, [e.c[0] + ix, top, e.c[1] + iz], [e.a[0] + ix, top, e.a[1] + iz], [e.a[0] + ix, y1, e.a[1] + iz], [e.c[0] + ix, y1, e.c[1] + iz], uv, colOf(0x8d8a84, 0.8), tile);
+      quad(bd, [e.a[0], y1, e.a[1]], [e.c[0], y1, e.c[1]], [e.c[0] + ix, y1, e.c[1] + iz], [e.a[0] + ix, y1, e.a[1] + iz], uv, colOf(0xa8a29a), tile);
+    }
+  }
+  // roof furniture, only where it provably fits inside the footprint
+  const longest = edges.reduce((a, e) => e.len > a.len ? e : a, edges[0]);
+  if (o.area >= 55) {
+    const h1 = hash(Math.round(mx * 10) + 31, Math.round(mz * 10) - 17);
+    if (h1 < 0.72) {  // water tank / 水塔
+      for (const [fx, fz] of [[0, 0], [0.3, 0.2], [-0.3, -0.15], [0.2, -0.3], [-0.25, 0.3]]) {
+        const x = mx + longest.dx * fx * longest.len * 0.5 - longest.dz * fz * 8, z = mz + longest.dz * fx * longest.len * 0.5 + longest.dx * fz * 8;
+        if (pip(x, z, p) && edgeDist(x, z, p) > 1.45) { detailCyl(bd, x, z, 1.0, top, top + 1.7, colOf(0xb9c0c4), tile); break; }
+      }
+    }
+    if (o.levels <= 8 && h1 > 0.45) {  // rooftop shed / 頂樓加蓋
+      const w = Math.min(7, longest.len * 0.42), d = Math.min(5, Math.sqrt(o.area) * 0.34);
+      const x = mx - longest.dx * longest.len * 0.14, z = mz - longest.dz * longest.len * 0.14;
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su, sv]) =>
+        [x + longest.dx * w / 2 * su - longest.dz * d / 2 * sv, z + longest.dz * w / 2 * su + longest.dx * d / 2 * sv]);
+      if (corners.every(([cx, cz]) => pip(cx, cz, p) && edgeDist(cx, cz, p) > 0.35))
+        detailBox(bd, x, z, longest.dx, longest.dz, w / 2, d / 2, top, top + 2.3, colOf(SHED_COLS[Math.floor(h1 * 97) % SHED_COLS.length]), tile);
+    }
+    const nAC = o.area > 160 ? 2 : 1;  // roof AC boxes
+    for (let i = 0; i < nAC; i++) {
+      const a = hash(Math.round(mx * 10) + i * 57, Math.round(mz * 10) - i * 23) * Math.PI * 2;
+      const x = mx + Math.cos(a) * Math.sqrt(o.area) * 0.26, z = mz + Math.sin(a) * Math.sqrt(o.area) * 0.26;
+      if (pip(x, z, p) && edgeDist(x, z, p) > 0.85)
+        detailBox(bd, x, z, longest.dx, longest.dz, 0.48, 0.3, top, top + 0.68, colOf(0xc9ccca, 0.92), tile);
+    }
+  }
+  // street face (longest edge as proxy): 騎樓 colonnade + restrained signs
+  const e = longest, midX = (e.a[0] + e.c[0]) / 2, midZ = (e.a[1] + e.c[1]) / 2;
+  const colonnade = arch.arcade && o.levels <= 8 && e.len > 8;
+  if (colonnade) {
+    const col = colOf(0xb8ab96), nCol = Math.max(2, Math.round(e.len / 5.0));
+    for (let i = 0; i <= nCol; i++) {
+      const t = 0.04 + 0.92 * i / nCol;
+      const x = e.a[0] + (e.c[0] - e.a[0]) * t + e.nx * 0.3, z = e.a[1] + (e.c[1] - e.a[1]) * t + e.nz * 0.3;
+      detailBox(bd, x, z, e.dx, e.dz, 0.19, 0.19, ground - 0.3, ground + 3.5, col, tile);
+    }
+    detailBox(bd, midX + e.nx * 0.3, midZ + e.nz * 0.3, e.dx, e.dz, e.len * 0.47, 0.24, ground + 3.15, ground + 3.9, colOf(0xa89a84), tile);
+  }
+  const hSign = hash(Math.round(mx * 10) - 41, Math.round(mz * 10) + 53);
+  if ((arch.sign || 0) > 0.35 && hSign < arch.sign * 0.85 && e.len > 7 && o.levels >= 2 && H > 6) {
+    const col = colOf(SIGN_COLS[Math.floor(hSign * 211) % SIGN_COLS.length], 0.92);
+    // horizontal sign band over the shopfront (on the colonnade beam face
+    // when there is one, flush on the wall otherwise)
+    const so = colonnade ? 0.58 : 0.12;
+    detailBox(bd, midX + e.nx * so, midZ + e.nz * so, e.dx, e.dz, Math.min(e.len * 0.42, 9), 0.1, ground + 3.05, ground + 3.95, col, tile);
+    if (hSign < 0.5) {  // vertical sign sticking out at one end
+      const x = e.a[0] + (e.c[0] - e.a[0]) * 0.9, z = e.a[1] + (e.c[1] - e.a[1]) * 0.9;
+      detailBox(bd, x + e.nx * 0.62, z + e.nz * 0.62, e.nx, e.nz, 0.55, 0.09,
+        ground + 2.4, Math.min(top - 0.4, ground + 6.4), col, tile);
+    }
   }
 }
 // oriented box around a footprint (for the collider): longest edge sets the turn
@@ -242,7 +403,12 @@ export class Island {
     this.facadeMat = opts.facadeMat; this.roofMat = opts.roofMat;
     this.groundMat = groundMaterial();
     this.roadMat = new THREE.MeshStandardMaterial(pbrOptions('asphalt', roadTexture(), { vertexColors: true, roughness: 0.95, ...off(3) }));
-    this.pavedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...off(2) });
+    // paths/aprons/ballast/sidewalk bands: vertex colour x slab detail, so
+    // they are not flat colour sheets either
+    this.pavedMat = new THREE.MeshStandardMaterial({ map: detailTexture(), vertexColors: true, roughness: 0.95, ...off(2) });
+    // building detail (plinth/parapet/tank/signs): one extra material group
+    // in the per-tile building mesh, colours baked per vertex
+    this.detailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.08 });
     this.concreteMat = withFill(new THREE.MeshStandardMaterial(pbrOptions('concrete', concreteTexture(), { color: 0xe2ded6, roughness: 0.95 })), ISLAND.bridgeFill);
     this.waterMat = waterMaterial();
     this.tiles = new Map();  // key -> { tx, tz, d (data), ground, detail, body, colliders, state }
@@ -388,7 +554,7 @@ export class Island {
   buildGround(e){
     const t = e.d, cx = t.cx, cz = t.cz, n = NG, step = ISLAND.demCell;
     const g = new THREE.PlaneGeometry(T, T, n, n); g.rotateX(-Math.PI / 2);
-    const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+    const p = g.attributes.position, col = new Float32Array(p.count * 3), pavedA = new Float32Array(p.count), c = new THREE.Color();
     const H = new Float32Array(p.count);
     const cl = v => Math.max(-T / 2 + 0.01, Math.min(T / 2 - 0.01, v)); // stay inside this tile's own grid
     for (let k = 0; k < p.count; k++) H[k] = this.heightAt(cx + cl(p.getX(k)), cz + cl(p.getZ(k)));
@@ -400,8 +566,11 @@ export class Island {
       const hx = (H[i * (n + 1) + Math.min(n, j + 1)] - H[i * (n + 1) + Math.max(0, j - 1)]) / (2 * step);
       const hz = (H[Math.min(n, i + 1) * (n + 1) + j] - H[Math.max(0, i - 1) * (n + 1) + j]) / (2 * step);
       const slope = Math.hypot(hx, hz);
-      groundColor(this.data.landAt(x, z), h, slope, x, z, c);
+      const lcHere = this.data.landAt(x, z);
+      groundColor(lcHere, h, slope, x, z, c);
       col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
+      const lcName = ISLAND_LOOK.lcName[lcHere];
+      pavedA[k] = slope > 0.5 ? 0 : (lcName === 'town' || lcName === 'industrial' || lcName === 'airport') ? 1 : lcName === 'farm' ? 0.25 : 0;
       const y = this.yOf(h, x, z);
       if (y === h) anyVisible = true;
       p.setY(k, y - low);
@@ -411,6 +580,7 @@ export class Island {
     e.groundDone = true;
     if (!anyVisible) { g.dispose(); return; }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('aPaved', new THREE.BufferAttribute(pavedA, 1));
     g.computeVertexNormals(); g.computeBoundingSphere();
     const m = new THREE.Mesh(g, this.groundMat); m.position.set(cx, 0, cz); m.receiveShadow = true;
     m.userData.islandGround = true;
@@ -424,7 +594,7 @@ export class Island {
   buildFar(e){
     const t = e.d, cx = t.cx, cz = t.cz, H = this.heightAt, ex = this.exclude, L = ISLAND_LOOK;
     const b = new Buf({ position: 3, normal: 3, color: 3 });
-    const WALLS = [[0.80, 0.77, 0.71], [0.72, 0.72, 0.70], [0.86, 0.84, 0.80], [0.66, 0.62, 0.56], [0.62, 0.66, 0.70], [0.70, 0.52, 0.44]];
+    const WALLS = [[0.44, 0.42, 0.38], [0.38, 0.38, 0.37], [0.50, 0.48, 0.44], [0.36, 0.33, 0.29], [0.34, 0.37, 0.40], [0.40, 0.28, 0.23]];
     for (const bd of t.buildings.concat(t.fill || [])) {
       const p = ring(bd.pts); if (!p) continue;
       const A = Math.abs(areaOf(p)); if (A < 40) continue;
@@ -435,8 +605,8 @@ export class Island {
       const type = BUILDING_TYPES[bd.type] || 'yes';
       if (type === 'roof') continue;
       const hgt = Math.min(320, bd.height > 2 ? bd.height : bd.levels ? bd.levels * 3.2 : (L.defaultHeight[type] ?? (A > 1500 ? 9 : 7.5)));
-      const y0 = gy - 0.8, y1 = gy + hgt, h = hash(Math.round(mx * 10), Math.round(mz * 10));
-      const w = WALLS[Math.floor(h * WALLS.length)], lo = [w[0] * 0.78, w[1] * 0.78, w[2] * 0.78], roof = [0.55, 0.55, 0.54];
+      const y0 = gy - 1.6, y1 = gy + hgt, h = hash(Math.round(mx * 10), Math.round(mz * 10));
+      const w = WALLS[Math.floor(h * WALLS.length)], lo = [w[0] * 0.86, w[1] * 0.86, w[2] * 0.86], roof = [0.27, 0.27, 0.26];
       const ccw = areaOf(p) > 0;
       for (let i = 0; i < p.length; i++) {
         const a = p[i], c = p[(i + 1) % p.length];
@@ -469,6 +639,7 @@ export class Island {
     const water = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const walls = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const roofs = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
+    const bdetail = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const g = (x, z) => H(cx + x, cz + z);
     // what this build includes depends on the distance now; update() builds
     // the tile again when the player comes closer (minor roads, road lines, buildings)
@@ -517,7 +688,9 @@ export class Island {
       const minor = W < 3;
       if (minor && !nearMinor) continue;
       const rank = L.roadRank[HIGHWAY_TYPES[r.hw]] ?? 0;
-      roadCol.set(minor ? L.pathColor : 0xffffff); cc[0] = roadCol.r; cc[1] = roadCol.g; cc[2] = roadCol.b;
+      roadCol.set(minor ? L.pathColor : 0xffffff);
+      if (!minor) roadCol.multiplyScalar(L.roadEdge.tint);   // asphalt photo reads pale at noon
+      cc[0] = roadCol.r; cc[1] = roadCol.g; cc[2] = roadCol.b;
       for (const [pts, dk] of runs(r.pts, r.deck, !!(r.flags & 1))) {
         const lift = L.roadLift + rank * 0.012;
         if ((r.flags & 1) && dk) {
@@ -528,6 +701,16 @@ export class Island {
           this.piers(bridges, pts, ys, w, g);
           solidList.push({ kind: 'deck', pts, ys, w: w + 1.2 });
         } else {
+          // sidewalk/shoulder + kerb-shadow bands under the carriageway, so
+          // the ribbon meets the ground with an edge (r14: roads floated on
+          // a blank pale plane). Same paved mesh: no extra draw call.
+          const E = L.roadEdge;
+          if (!minor) {
+            ribbon(paved, pts, w + (w >= 12 ? E.walkWide : E.walk), (x, z) => g(x, z) + lift - 0.07, E.walkCol, 3.1, 8);
+            ribbon(paved, pts, w + E.kerb, (x, z) => g(x, z) + lift - 0.035, E.kerbCol, 3.1, 8);
+          } else {
+            ribbon(paved, pts, w + 0.7, (x, z) => g(x, z) + lift - 0.03, [0.42, 0.38, 0.31], 3.1, 8);
+          }
           ribbon(minor ? paved : roads, pts, w, (x, z) => g(x, z) + lift, cc, minor ? 2 : 4, 8);
           const M = L.marks;
           if (!minor && nearMinor && w >= M.minWidth && pts.length >= 4) {
@@ -582,6 +765,7 @@ export class Island {
       } else if (kind === 'runway' || kind === 'taxiway') {
         const w = a.width > 5 ? a.width : kind === 'runway' ? 45 : 18;
         const col = kind === 'runway' ? L.runway : L.taxiway;
+        ribbon(paved, P, w + (kind === 'runway' ? 7 : 3.5), (x, z) => g(x, z) + L.roadLift - 0.05, [0.38, 0.39, 0.36], 3.1, 12);
         ribbon(roads, P, w, (x, z) => g(x, z) + L.roadLift + (kind === 'runway' ? 0.02 : 0.01), col, 6, 12);
         if (kind === 'runway') {
           // centreline dashes and edge lines
@@ -604,18 +788,29 @@ export class Island {
         if (ex(cx + mx, cz + mz)) continue;
         if (this.keepClear && this.keepClear(cx + mx, cz + mz, p, cx, cz)) continue;   // MRT station footprints (src/mrt.js)
         const A = Math.abs(areaOf(p)); if (A < FACADE.minArea * 4) continue;
+        // ground sampled along every edge (<=6 m apart), not just corners:
+        // a dip mid-edge used to drop below the wall base and show a gap
         let gmin = 1e9, gmax = -1e9;
-        for (const q of p) { const y = g(q[0], q[1]); gmin = Math.min(gmin, y); gmax = Math.max(gmax, y); }
-        const yc = g(mx, mz); gmin = Math.min(gmin, yc); gmax = Math.max(gmax, yc);
+        const sample = (x, z) => { const y = g(x, z); gmin = Math.min(gmin, y); gmax = Math.max(gmax, y); };
+        for (let i = 0; i < p.length; i++) {
+          const a = p[i], c = p[(i + 1) % p.length], len = Math.hypot(c[0] - a[0], c[1] - a[1]);
+          const steps = Math.max(1, Math.ceil(len / 6));
+          for (let k = 0; k < steps; k++) sample(a[0] + (c[0] - a[0]) * k / steps, a[1] + (c[1] - a[1]) * k / steps);
+        }
+        sample(mx, mz);
         // an OSM outline over the sea (the Taipei basin is flat at 0 m, so go by land cover, not height)
         if (gmax < 0.3 && this.data.landAt(cx + mx, cz + mz) === LC.sea) continue;
         const type = BUILDING_TYPES[b.type] || 'yes';
         const levels = b.levels || 0;
         const hgt = Math.min(320, b.height > 2 ? b.height : levels ? levels * 3.2 : (L.defaultHeight[type] ?? (A > 1500 ? 9 : 7.5)));
         const roof = type === 'roof';
-        const top = gmax + hgt, base = roof ? gmax + hgt - 0.4 : gmin - 0.6;
-        const tile = atlasTileUV(...archetypeFor(type, levels || Math.round(hgt / 3.2), A, hash(Math.round(mx * 10), Math.round(mz * 10))));
-        building(walls, roofs, p, base, top, gmax, tile);
+        const top = gmax + hgt, base = roof ? gmax + hgt - 0.4 : gmin - L.building.bury;
+        const [arch, variant] = archetypeFor(type, levels || Math.round(hgt / 3.2), A, hash(Math.round(mx * 10), Math.round(mz * 10)));
+        buildIslandBuilding(walls, roofs, bdetail, p, {
+          base, top, ground: gmax, tile: atlasTileUV(arch, variant), arch,
+          levels: levels || Math.round(hgt / 3.2), area: A,
+          h: hash(Math.round(mx * 10), Math.round(mz * 10)), roofOnly: roof,
+        });
         if (!roof && hgt >= 2.5) solidList.push({ kind: 'bld', p, y0: gmin - 0.6, y1: top });
         nb++;
         if (nb % 120 === 0) yield;
@@ -627,8 +822,8 @@ export class Island {
     add(roads, this.roadMat); add(paved, this.pavedMat);
     add(bridges, this.concreteMat, true);
     if (walls.n) {
-      const geo = mergeTwo(roofs, walls);
-      const m = new THREE.Mesh(geo, [this.roofMat, this.facadeMat]); m.castShadow = true; m.receiveShadow = true; grp.add(m);
+      const geo = mergeGroups([roofs, walls, bdetail]);
+      const m = new THREE.Mesh(geo, [this.roofMat, this.facadeMat, this.detailMat]); m.castShadow = true; m.receiveShadow = true; grp.add(m);
     }
     if (e.detail) {
       // a closer rebuild replaces the earlier one; its colliders are made again
@@ -727,15 +922,17 @@ function dashed(pts, on, gap){
   if (cur) out.push(new Float32Array(cur));
   return out;
 }
-// roofs (material 0) then walls (material 1) in one geometry
-function mergeTwo(roofs, walls){
-  const g = new THREE.BufferGeometry(), n0 = roofs.n, n1 = walls.n;
-  for (const [k, s] of Object.entries(walls.attrs)) {
-    const a = new Float32Array((n0 + n1) * s); a.set(roofs.d[k].subarray(0, n0 * s)); a.set(walls.d[k].subarray(0, n1 * s), n0 * s);
-    g.setAttribute(k, new THREE.BufferAttribute(a, s));
+// several buffers in one geometry, one material group each, in order
+function mergeGroups(bufs){
+  const g = new THREE.BufferGeometry();
+  const total = bufs.reduce((s, b) => s + b.n, 0);
+  for (const [k, sz] of Object.entries(bufs[0].attrs)) {
+    const a = new Float32Array(total * sz); let off = 0;
+    for (const b of bufs) { a.set(b.d[k].subarray(0, b.n * sz), off); off += b.n * sz; }
+    g.setAttribute(k, new THREE.BufferAttribute(a, sz));
   }
-  if (n0) g.addGroup(0, n0, 0);
-  g.addGroup(n0, n1, 1);
+  let start = 0;
+  bufs.forEach((b, i) => { if (b.n) g.addGroup(start, b.n, i); start += b.n; });
   g.computeBoundingSphere(); g.computeBoundingBox();
   return g;
 }

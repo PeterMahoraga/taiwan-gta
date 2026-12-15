@@ -29,10 +29,19 @@ import { treeMaterial, leafColor } from './trees.js';
 // rejected on carriageways (any road, not just their own), inside building
 // outlines (OSM + islandFill blocks), on bridges/tunnels/motorway mainline
 // and link ramps, in water, too close to a junction, under a low bridge
-// deck, and wherever opts.exclude / opts.keepClear say no (the Taipei data
-// rect, MRT station entrances). Lamps/trees also need an urban context
-// (town/industrial/park land cover or a building nearby), so a rural
-// 省道 through farmland stays dark like the real thing.
+// deck, on airside pavement (runway/taxiway/apron, with clearance), and
+// wherever opts.exclude / opts.keepClear say no (the Taipei data rect,
+// MRT station entrances). Lamps/trees also need an urban context
+// (town/industrial/park/airport land cover or a building nearby), so a
+// rural 省道 through farmland stays dark like the real thing, while an
+// airport's landside roads （敦化北路/民權東路/航站聯外道） are dressed and
+// its airside is not. Alley classes (service/living_street/pedestrian)
+// generate too: most Taipei 巷弄 are OSM service roads, and excluding
+// them left a player in one with no lamp/tree/sidewalk in sight (r14).
+// A candidate whose kerbside spot is killed by a building front or a
+// parallel lane retries a step in/out and a few metres along the road
+// before giving up, and every urban way long enough gets at least one
+// slot attempt however the spacing phase falls.
 //
 // Rebuilds are time-sliced: the first build and a teleport (>350 m) fill
 // synchronously, ordinary movement rebuilds in ~5 ms slices per update()
@@ -62,7 +71,9 @@ const hash2 = (a, b) => {
 const CARRIAGEWAY = new Set(['motorway', 'trunk', 'primary', 'secondary',
   'tertiary', 'residential', 'unclassified', 'service', 'living_street',
   'pedestrian', 'other']);
-const URBAN_LC = new Set([LC.town, LC.industrial, LC.park]);
+// airport land cover counts as urban so landside roads are dressed;
+// the airside itself is kept clear by the aero clearance checks below
+const URBAN_LC = new Set([LC.town, LC.industrial, LC.park, LC.airport]);
 const CELL = 32, BCELL = 16;
 const BUDGET_MS = 5;   // rebuild slice per update(), as ISLAND_LOOK.budgetMs
 
@@ -120,7 +131,7 @@ export class StreetFurniture {
     this.tileSig = null;
     this.checkT = 0;
     this.night = 0; this.nightTarget = 0;
-    this.items = { lamps: [], trees: [], crossings: [] };
+    this.items = { lamps: [], trees: [], crossings: [], sidewalkPts: [] };
     this.stats = { lamps: 0, trees: 0, crossings: 0, sidewalkSegs: 0,
       sidewalkLen: 0, drawCalls: 0, triangles: 0, capped: { lamps: 0, trees: 0 },
       rebuilds: 0, rebuildMs: 0, radius: this.cfg.radius, night: 0, tiles: 0,
@@ -211,7 +222,7 @@ export class StreetFurniture {
     // treeMaterial() is shared with the city trees: leave it alone
     for (const m of [this.poleMat, this.headMat, this.glowMat,
       this.sidewalkMat, this.markMat]) m.dispose();
-    this.items = { lamps: [], trees: [], crossings: [] };
+    this.items = { lamps: [], trees: [], crossings: [], sidewalkPts: [] };
   }
 
   // ---- streaming -------------------------------------------------------------
@@ -242,32 +253,56 @@ export class StreetFurniture {
       this.rebuild(focus);
       return;
     }
-    if (dist > this.cfg.rebuildMove && !this._pending)
+    const startPending = () => {
+      const sig = this._sigNear(focus);
       this._pending = { gen: this._rebuildGen(focus),
-        centre: { x: Math.round(focus.x), z: Math.round(focus.z) } };
+        centre: { x: Math.round(focus.x), z: Math.round(focus.z) },
+        sig, sigTiles: sig ? sig.split(';').length : 0 };
+    };
+    // tiles streaming in (or islandFill blocks appearing) under a player who
+    // has not moved far enough to trigger a rebuild on distance alone.
+    // Checked even while a rebuild is pending: a pending build that started
+    // before its tiles arrived would otherwise swap in an empty set and
+    // only then start again. dt<=0 (paused frame) still counts a frame, so
+    // the check cannot be starved.
+    this.checkT -= dt > 0 ? dt : 1 / 60;
+    if (this.checkT <= 0) {
+      this.checkT = 0.25;
+      const sig = this._sigNear(focus);
+      const empty = !this.stats.lamps && !this.stats.trees &&
+        !this.stats.sidewalkSegs;
+      if (sig && empty && sig !== this.tileSig) {
+        // arrived/teleported before the tiles did and the set on screen is
+        // empty: fill synchronously now the data is here, do not make the
+        // player wait out a time-sliced rebuild of an empty street
+        this._pending = null;
+        this.rebuild(focus);
+        return;
+      }
+      if (sig !== this.tileSig && !this._pending) startPending();
+      else if (this._pending && sig !== this._pending.sig &&
+          (sig ? sig.split(';').length : 0) > this._pending.sigTiles)
+        startPending();   // more tiles than the pending build started with
+    }
+    if (dist > this.cfg.rebuildMove && !this._pending) startPending();
     if (this._pending) {
-      // driving fast: the pending centre is already stale, start over there
+      // Driving fast: only abandon the pending build when its centre is so
+      // far behind that the swapped set would barely cover the player.
+      // Restarting at rebuildMove*2.2 starved the swap entirely in dense
+      // districts, where a rebuild takes many 5 ms slices: the centre kept
+      // going stale before the build ever finished.
       if (Math.hypot(focus.x - this._pending.centre.x,
-          focus.z - this._pending.centre.z) > this.cfg.rebuildMove * 2.2)
-        this._pending = { gen: this._rebuildGen(focus),
-          centre: { x: Math.round(focus.x), z: Math.round(focus.z) } };
+          focus.z - this._pending.centre.z) > Math.max(320, this.cfg.radius * 0.8))
+        startPending();
       this._deadline = performance.now() + BUDGET_MS;
       if (this._pending.gen.next().done) this._pending = null;
       this.stats.pending = !!this._pending;
-      return;
     }
-    // tiles streaming in (or islandFill blocks appearing) under a player who
-    // has not moved far enough to trigger a rebuild on distance alone
-    this.checkT -= dt || 0;
-    if (this.checkT <= 0) {
-      this.checkT = 0.5;
-      const sig = this.tilesNear(focus)
-        .map(t => t.tx + ',' + t.tz + ':' + (t.fill ? t.fill.length : 0))
-        .sort().join(';');
-      if (sig !== this.tileSig)
-        this._pending = { gen: this._rebuildGen(focus),
-          centre: { x: Math.round(focus.x), z: Math.round(focus.z) } };
-    }
+  }
+  _sigNear(focus) {
+    return this.tilesNear(focus)
+      .map(t => t.tx + ',' + t.tz + ':' + (t.fill ? t.fill.length : 0))
+      .sort().join(';');
   }
   // build everything around focus now (teleport, quality change, tests)
   rebuild(focus) {
@@ -369,16 +404,20 @@ export class StreetFurniture {
       : () => {};
     const R = this.cfg.radius, cx = Math.round(focus.x), cz = Math.round(focus.z);
     const tiles = this.tilesNear(focus);
-    const tileSig = tiles.map(t => t.tx + ',' + t.tz + ':' + (t.fill ? t.fill.length : 0))
-      .sort().join(';');
+    const tileSig = this._sigNear(focus);
     const nearBox = (b, m) => {
       const dx = Math.max(b[0] - cx, 0, cx - b[1]), dz = Math.max(b[2] - cz, 0, cz - b[3]);
       return dx * dx + dz * dz <= (R + m) * (R + m);
     };
-    const roads = [], buildings = [];
+    const roads = [], stubRoads = [], buildings = [];
     for (const t of tiles) {
       const c = this.tileCache(t);
-      for (const r of c.roads) if (r.len >= 6 && nearBox(r.bbox, 70)) roads.push(r);
+      for (const r of c.roads) {
+        if (!nearBox(r.bbox, 70)) continue;
+        // short stubs generate nothing, but they are still carriageway a
+        // lamp/tree must stay off (an alley tree landed on one, r14 test)
+        if (r.len >= 6) roads.push(r); else stubRoads.push(r);
+      }
       for (const b of c.buildings) if (nearBox(b.bbox, 90)) buildings.push(b);
       if (over()) yield;
     }
@@ -411,8 +450,9 @@ export class StreetFurniture {
         }
         return;
       }
-      const x0 = Math.min(s.ax, s.bx) - s.half - 1.5, x1 = Math.max(s.ax, s.bx) + s.half + 1.5;
-      const z0 = Math.min(s.az, s.bz) - s.half - 1.5, z1 = Math.max(s.az, s.bz) + s.half + 1.5;
+      const grow = s.grow || 1.5;
+      const x0 = Math.min(s.ax, s.bx) - s.half - grow, x1 = Math.max(s.ax, s.bx) + s.half + grow;
+      const z0 = Math.min(s.az, s.bz) - s.half - grow, z1 = Math.max(s.az, s.bz) + s.half + grow;
       const dx = Math.max(x0 - cx, 0, cx - x1), dz = Math.max(z0 - cz, 0, cz - z1);
       if (dx * dx + dz * dz > (R + 45) * (R + 45)) return;
       for (let a = Math.floor(x0 / CELL); a <= Math.floor(x1 / CELL); a++)
@@ -423,11 +463,10 @@ export class StreetFurniture {
         }
     };
     let gi = 0;
-    for (const r of roads) {
+    for (const r of roads.concat(stubRoads)) {
       if (r.tunnel || !CARRIAGEWAY.has(r.hw)) continue;
       const cum = this.cumOf(r);
       for (let k = 1; k < cum.length; k++) {
-        if (cum[k] - cum[k - 1] < 0.3) continue;
         addSeg({ ax: r.ox + r.pts[k * 2 - 2], az: r.oz + r.pts[k * 2 - 1],
           bx: r.ox + r.pts[k * 2], bz: r.oz + r.pts[k * 2 + 1], half: r.w / 2, road: r,
           bridge: r.bridge,
@@ -435,7 +474,15 @@ export class StreetFurniture {
       }
       if ((++gi & 63) === 0 && over()) yield;
     }
-    // rails and airfield strips are carriageways too (never plant on them)
+    // rails and airfield strips are carriageways too (never plant on them).
+    // Runway/taxiway centrelines (aero kind 0/1) go into the segment grid
+    // grown by the largest airside clearance, so one cell lookup finds
+    // every strip within tree-clearance of a candidate; apron/helipad
+    // outlines (kind 2/4) are polygons and are tested as such. Kind 3
+    // (aerodrome boundary) is deliberately not airside: landside terminal
+    // roads sit inside it and must still get furniture.
+    const airsidePolys = [];
+    let hasAirside = false;
     for (const t of tiles) {
       for (const r of t.rails) {
         if (r.flags & 2) continue;
@@ -444,10 +491,25 @@ export class StreetFurniture {
             bx: t.cx + r.pts[k], bz: t.cz + r.pts[k + 1], half: 2.6, road: null });
       }
       for (const a of t.aero) {
-        const half = (a.width > 5 ? a.width : 30) / 2;
+        if (a.kind === 2 || a.kind === 4) {
+          if (a.pts.length < 6) continue;
+          let x0 = 1e18, x1 = -1e18, z0 = 1e18, z1 = -1e18;
+          for (let k = 0; k < a.pts.length; k += 2) {
+            const x = t.cx + a.pts[k], z = t.cz + a.pts[k + 1];
+            if (x < x0) x0 = x; if (x > x1) x1 = x;
+            if (z < z0) z0 = z; if (z > z1) z1 = z;
+          }
+          if (nearBox([x0, x1, z0, z1], SF.airside.tree + 4))
+            airsidePolys.push({ pts: a.pts, ox: t.cx, oz: t.cz, bbox: [x0, x1, z0, z1] });
+          continue;
+        }
+        if (a.kind !== 0 && a.kind !== 1) continue;
+        const half = (a.width > 5 ? a.width : a.kind === 0 ? 45 : 18) / 2;
         for (let k = 2; k < a.pts.length; k += 2)
           addSeg({ ax: t.cx + a.pts[k - 2], az: t.cz + a.pts[k - 1],
-            bx: t.cx + a.pts[k], bz: t.cz + a.pts[k + 1], half, road: null });
+            bx: t.cx + a.pts[k], bz: t.cz + a.pts[k + 1], half, road: null,
+            airside: true, grow: SF.airside.tree + 1.5 });
+        hasAirside = true;
       }
     }
     gi = 0;
@@ -473,6 +535,7 @@ export class StreetFurniture {
       let best = 1.5;
       const list = segGrid.get(Math.floor(x / CELL) * 100003 + Math.floor(z / CELL)) || [];
       for (const s of list) {
+        if (s.airside) continue;
         if (skipRoad && s.road === skipRoad) continue;
         if (x < Math.min(s.ax, s.bx) - s.half - 1.5 || x > Math.max(s.ax, s.bx) + s.half + 1.5 ||
             z < Math.min(s.az, s.bz) - s.half - 1.5 || z > Math.max(s.az, s.bz) + s.half + 1.5) continue;
@@ -501,6 +564,31 @@ export class StreetFurniture {
       return true;
     };
     const inBuilding = (x, z) => !buildingClear(x, z, 0);
+    // distance outside the nearest airside pavement (runway/taxiway edge
+    // or apron/helipad outline; negative = on it), capped at the tree
+    // clearance. The segment grid insertion above is grown by that much,
+    // so the candidate's own cell holds every strip that could matter.
+    const airsideClear = (x, z) => {
+      let best = SF.airside.tree + 1;
+      if (!hasAirside && !airsidePolys.length) return best;
+      const list = segGrid.get(Math.floor(x / CELL) * 100003 + Math.floor(z / CELL)) || [];
+      for (const s of list) {
+        if (!s.airside) continue;
+        const d = segDist(x, z, s.ax, s.az, s.bx, s.bz) - s.half;
+        if (d < best) best = d;
+      }
+      for (const b of airsidePolys) {
+        if (x < b.bbox[0] - best || x > b.bbox[1] + best ||
+            z < b.bbox[2] - best || z > b.bbox[3] + best) continue;
+        const lx = x - b.ox, lz = z - b.oz, p = b.pts;
+        if (pointInRing(p, lx, lz)) return -1;
+        for (let k = 0, j = p.length - 2; k < p.length; j = k, k += 2) {
+          const d = segDist(lx, lz, p[j], p[j + 1], p[k], p[k + 1]);
+          if (d < best) best = d;
+        }
+      }
+      return best;
+    };
 
     // junction nodes: vertices shared by 2+ ground roads (as src/ambient.js)
     const nodeRoads = roads.filter(r => !r.bridge && !r.tunnel && !r.link &&
@@ -560,6 +648,7 @@ export class StreetFurniture {
       if (distC(x, z) > R) return false;
       if (this.exclude(x, z) || this.keepClear(x, z, o.keepR)) return false;
       if (this.wetAt(x, z) || !this.urbanAt(x, z, builtCells)) return false;
+      if (o.airside && airsideClear(x, z) < o.airside) return false;
       if (nearNode(x, z, o.nodeExtra)) return false;
       const y = this.groundY(x, z);
       if (roadClear(x, z, y + o.topH, null) < o.roadMargin) return false;
@@ -588,6 +677,39 @@ export class StreetFurniture {
       Math.round((r.oz + r.pts[1]) * 2));
     const ordered = [...roads].sort(roadOrder);
 
+    // Candidate spot search shared by lamps and trees: the kerbside spot
+    // first, then a step further out (past a parallel service lane), then
+    // a step in toward the kerb (in front of a building front), then the
+    // same offsets a few metres along the road (past a junction mouth or
+    // a driveway). Without this, one building outline or parallel lane at
+    // exactly kerb+0.78 m silently deleted the lamp for that whole slot.
+    const trySpot = (r, s0, side, offsets, spacing, o, accept) => {
+      for (const ds of [0, spacing * 0.24, -spacing * 0.24]) {
+        const s = s0 + ds;
+        if (s < 2.5 || s > r.len - 2.5) continue;
+        const p = this.pointAt(r, s);
+        for (const off of offsets) {
+          // left normal is (dz,-dx); side +1 = left kerb
+          const x = p.x + p.dz * off * side, z = p.z - p.dx * off * side;
+          const y = spotOk(x, z, o);
+          if (y === false || (accept && !accept(x, z))) continue;
+          return { x, z, y, p };
+        }
+      }
+      return null;
+    };
+    // slot arc-lengths for one way: phase-staggered by spacing, but a way
+    // shorter than the phase offset still gets one slot near its middle
+    // (OSM splits Taipei streets into many short ways; a 40 m alley whose
+    // phase landed past its end used to get no lamp at all)
+    const slotsOf = (r, spacing, phase) => {
+      const out = [];
+      for (let s = phase * spacing + spacing * 0.5; s < r.len - 3; s += spacing)
+        if (s >= 3) out.push(s);
+      if (!out.length && r.len >= 14) out.push(r.len / 2);
+      return out;
+    };
+
     // ---- lamps ---------------------------------------------------------------
     const lampCand = [], lampGap = gapGrid(16);
     gi = 0;
@@ -595,24 +717,25 @@ export class StreetFurniture {
       const cfg = SF.lamp[r.hw];
       if (cfg && !r.bridge && !r.tunnel && !r.link) {
         const spacing = cfg.spacing * this.cfg.spacingScale;
-        const off = r.w / 2 + SF.lamp.kerbOffset;
+        const base = r.w / 2 + SF.lamp.kerbOffset;
+        const offsets = [base, base + 0.9, base + 1.8, r.w / 2 + SF.lamp.roadMargin];
+        const o = { keepR: 1.2, nodeExtra: 4.5, topH: cfg.height,
+          roadMargin: SF.lamp.roadMargin, buildingMargin: SF.lamp.buildingMargin,
+          airside: SF.airside.lamp };
         let slot = 0;
-        for (let s = phaseOf(r) * spacing + spacing * 0.5; s < r.len - 3; s += spacing, slot++) {
-          if (s < 3) continue;
-          const p = this.pointAt(r, s);
+        for (const s of slotsOf(r, spacing, phaseOf(r))) {
           const sides = cfg.bothSides ? [1, -1]
             : [(slot + (phaseOf(r) > 0.5 ? 1 : 0)) % 2 ? 1 : -1];
+          slot++;
           for (const side of sides) {
-            // left normal is (dz,-dx); side +1 = left kerb
-            const x = p.x + p.dz * off * side, z = p.z - p.dx * off * side;
-            const y = spotOk(x, z, { keepR: 1.2, nodeExtra: 4.5, topH: cfg.height,
-              roadMargin: SF.lamp.roadMargin, buildingMargin: SF.lamp.buildingMargin });
-            if (y === false || !lampGap.ok(x, z, SF.lamp.minGap)) continue;
-            lampGap.add(x, z);
-            lampCand.push({ x, z, y, hw: r.hw, rank: r.rank,
-              yaw: Math.atan2(-p.dz * side, p.dx * side),   // arm toward the road
+            const spot = trySpot(r, s, side, offsets, spacing, o,
+              (x, z) => lampGap.ok(x, z, SF.lamp.minGap));
+            if (!spot) continue;
+            lampGap.add(spot.x, spot.z);
+            lampCand.push({ x: spot.x, z: spot.z, y: spot.y, hw: r.hw, rank: r.rank,
+              yaw: Math.atan2(-spot.p.dz * side, spot.p.dx * side),   // arm toward the road
               height: cfg.height, arm: cfg.arm, glow: cfg.glow,
-              score: distC(x, z) - r.rank * 35 });
+              score: distC(spot.x, spot.z) - r.rank * 35 });
           }
         }
       }
@@ -633,22 +756,26 @@ export class StreetFurniture {
           !((r.hw === 'residential' || r.hw === 'unclassified') && r.w < SF.tree.minRoadWidth)) {
         const spacing = spacing0 * this.cfg.spacingScale;
         const sw = SF.sidewalk.width[r.hw] || 0;
-        const off = r.w / 2 + (sw ? Math.max(1.1, sw - 0.85) : 1.35);
+        const base = r.w / 2 + (sw ? Math.max(1.1, sw - 0.85) : 1.35);
+        const offsets = [base, base + 0.9,
+          Math.max(r.w / 2 + 0.85, base - 0.6), base + 1.8];
+        const o = { keepR: 2.2, nodeExtra: 7, topH: 7,
+          roadMargin: SF.tree.roadMargin, buildingMargin: SF.tree.buildingMargin,
+          airside: SF.airside.tree };
         // staggered half a spacing against the lamps, opposite phase per side
         for (const side of [1, -1]) {
-          const start = ((phaseOf(r) + 0.5 + (side > 0 ? 0 : 0.5)) % 1) * spacing;
-          for (let s = start + spacing * 0.5; s < r.len - 3; s += spacing) {
-            if (s < 3) continue;
-            const p = this.pointAt(r, s);
-            const x = p.x + p.dz * off * side, z = p.z - p.dx * off * side;
-            const y = spotOk(x, z, { keepR: 2.2, nodeExtra: 7, topH: 7,
-              roadMargin: SF.tree.roadMargin, buildingMargin: SF.tree.buildingMargin });
-            if (y === false || slopeAt(x, z) > SF.tree.maxSlope) continue;
-            if (!treeGap.ok(x, z, SF.tree.minGap) || !lampPts.ok(x, z, SF.tree.lampGap)) continue;
-            treeGap.add(x, z);
-            const h = hash2(Math.round(x * 2), Math.round(z * 2));
-            treeCand.push({ x, z, y, hw: r.hw, rank: r.rank, yaw: h * Math.PI * 2,
-              scale: 0.85 + h * 0.4, seed: h, score: distC(x, z) - r.rank * 35 });
+          const phase = (phaseOf(r) + 0.5 + (side > 0 ? 0 : 0.5)) % 1;
+          for (const s of slotsOf(r, spacing, phase)) {
+            const spot = trySpot(r, s, side, offsets, spacing, o,
+              (x, z) => slopeAt(x, z) <= SF.tree.maxSlope &&
+                treeGap.ok(x, z, SF.tree.minGap) &&
+                lampPts.ok(x, z, SF.tree.lampGap));
+            if (!spot) continue;
+            treeGap.add(spot.x, spot.z);
+            const h = hash2(Math.round(spot.x * 2), Math.round(spot.z * 2));
+            treeCand.push({ x: spot.x, z: spot.z, y: spot.y, hw: r.hw, rank: r.rank,
+              yaw: h * Math.PI * 2, scale: 0.85 + h * 0.4, seed: h,
+              score: distC(spot.x, spot.z) - r.rank * 35 });
           }
         }
       }
@@ -661,12 +788,14 @@ export class StreetFurniture {
 
     // ---- sidewalks ---------------------------------------------------------------
     const swBuf = new Buf(32768);
+    const swPts = [];   // segment midpoints, for tests/diagnostics
     let swSegs = 0, swLen = 0;
     gi = 0;
     for (const r of roads) {
       const sw = SF.sidewalk.width[r.hw];
       if (sw && !r.bridge && !r.tunnel && !r.link) {
-        const step = SF.sidewalk.step, inner = r.w / 2 + 0.02, outer = inner + sw;
+        const step = r.rank >= 2 ? SF.sidewalk.step : SF.sidewalk.stepMinor,
+          inner = r.w / 2 + 0.02, outer = inner + sw;
         const topLift = ISLAND_LOOK.roadLift + r.rank * 0.012 + SF.sidewalk.lift;
         let p0 = this.pointAt(r, 0), y0 = this.groundY(p0.x, p0.z) + topLift;
         for (let s = 0; s < r.len - 2; s += step) {
@@ -681,6 +810,10 @@ export class StreetFurniture {
               const mz = pmz - mdx * (inner + sw / 2) * side;
               if (this.exclude(mx, mz) || this.keepClear(mx, mz, sw / 2)) continue;
               if (this.wetAt(mx, mz)) continue;
+              if (airsideClear(mx, mz) < SF.airside.sidewalk) continue;
+              // minor-road bands only where it is actually built up, so a
+              // rural lane does not grow a pavement through farmland
+              if (r.rank < 2 && !this.urbanAt(mx, mz, builtCells)) continue;
               // the band must not run across another carriageway (junction,
               // driveway) or through a building fronting the road edge
               if (roadClear(mx, mz, this.groundY(mx, mz) + 1, r) < 0.1) continue;
@@ -709,6 +842,7 @@ export class StreetFurniture {
                 swBuf.quad(cx, cz, o0, ob0, ob1, o1, SF.sidewalk.kerbColor);
               }
               swSegs++; swLen += s1 - s;
+              swPts.push({ x: mx, z: mz, hw: r.hw });
             }
           }
           p0 = p1; y0 = y1;
@@ -747,6 +881,7 @@ export class StreetFurniture {
         const mid = armPoint(a, clear + SF.crossing.depth / 2);
         if (this.exclude(mid.x, mid.z) || this.keepClear(mid.x, mid.z, 2)) continue;
         if (this.wetAt(mid.x, mid.z)) continue;
+        if (airsideClear(mid.x, mid.z) < SF.airside.crossing) continue;
         // complex junction: another carriageway still crosses the band
         if (roadClear(mid.x, mid.z, this.groundY(mid.x, mid.z) + 1, r) < -r.w / 2 + 1) continue;
         const half = r.w / 2, yLift = ISLAND_LOOK.roadLift + r.rank * 0.012 + 0.035;
@@ -833,7 +968,8 @@ export class StreetFurniture {
     this.centre = { x: cx, z: cz };
     this.group.position.set(cx, 0, cz);
     this.tileSig = tileSig;
-    this.items = { lamps, trees, crossings };
+    this.checkT = Math.min(this.checkT, 0.25);
+    this.items = { lamps, trees, crossings, sidewalkPts: swPts };
     const triOf = im => (im.geometry.index
       ? im.geometry.index.count : im.geometry.attributes.position.count) / 3;
     this.stats = { ...this.stats,

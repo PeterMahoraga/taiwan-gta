@@ -14,9 +14,9 @@ export const TRAIN = {
   psdDoorWidth: 1.6,     // platform screen door opening (wider than the train door)
   vmax: 20,              // m/s (72 km/h)
   accel: 1.0, decel: 1.0, // m/s^2
-  dwell: 25,             // doors open at a station
+  dwell: 12,             // doors open at a station
   doorTime: 2.2,         // doors take this long to open or close
-  headway: 90,           // a train every 90 s each way
+  headway: 30,           // a train every 30 s each way (r14)
   gapBehind: 40,         // a train stops this far behind the train ahead
   lead: 600,             // tunnel drawn past the last station at each end of the map (trains come out of it and go into it)
   stub: 20,              // straight tunnel past a platform end before the curve to the next station
