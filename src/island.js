@@ -172,6 +172,39 @@ function box(b, cx, y0, cz, hx, hy, hz, col){
   quad(b, v[2], v[1], v[5], v[6], U, col); quad(b, v[0], v[3], v[7], v[4], U, col);
 }
 
+// a box turned to angle ang (x/z), centre (cx, cz), half sizes hu, hv: sides col, top colTop
+function obox(b, cx, cz, ang, hu, hv, y0, h, col, colTop){
+  const ca = Math.cos(ang), sa = Math.sin(ang), y1 = y0 + h;
+  const P = (u, v, y) => [cx + u * ca - v * sa, y, cz + u * sa + v * ca];
+  const c = [[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv]];
+  const U = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (let i = 0; i < 4; i++) { const a = c[i], d = c[(i + 1) % 4];
+    // outward wall (same winding as building(): seen from outside)
+    quad(b, P(d[0], d[1], y0), P(a[0], a[1], y0), P(a[0], a[1], y1), P(d[0], d[1], y1), U, col); }
+  quad(b, P(-hu, -hv, y1), P(-hu, hv, y1), P(hu, hv, y1), P(hu, -hv, y1), U, colTop || col);
+}
+// rooftop clutter of a Taiwanese walk-up: stair housing, water tanks and a
+// sheet-metal 頂樓加蓋, picked by the building's hash (r in 0..1)
+const ROOF_X = { stair: [0.3, 0.29, 0.27], tank: [0.42, 0.44, 0.47], tankBlue: [0.08, 0.16, 0.32], sheet: [0.32, 0.33, 0.32],
+  sheetTop: [[0.06, 0.13, 0.26], [0.24, 0.07, 0.05], [0.2, 0.21, 0.2], [0.07, 0.17, 0.12]] };
+function rooftop(b, o, top, r){
+  const ca = Math.cos(o.ang), sa = Math.sin(o.ang), at = (u, v) => [o.x + u * ca - v * sa, o.z + u * sa + v * ca];
+  if (o.hu < 3.2 || o.hv < 3.2) return;
+  const su = r < 0.5 ? -1 : 1, sv = (r * 7) % 1 < 0.5 ? -1 : 1;
+  // stair housing in one corner
+  const sx = su * (o.hu - 2.4), sz = sv * (o.hv - 2.2), [x1, z1] = at(sx, sz);
+  obox(b, x1, z1, o.ang, 1.6, 1.4, top, 2.8, ROOF_X.stair);
+  // one or two water tanks on the stair housing or beside it
+  const tc = (r * 13) % 1 < 0.3 ? ROOF_X.tankBlue : ROOF_X.tank;
+  obox(b, x1, z1, o.ang, 0.6, 0.6, top + 2.8, 1.2, tc);
+  if ((r * 29) % 1 < 0.5) { const [x2, z2] = at(sx - su * 1.6, sz - sv * 2.6); obox(b, x2, z2, o.ang, 0.55, 0.55, top, 1.3, tc); }
+  // 頂樓加蓋: a light sheet-metal room over part of the roof
+  if (r > 0.3 && r < 0.78 && o.hu > 4.5 && o.hv > 4.5) {
+    const hu = o.hu * 0.45, hv = o.hv * 0.7, [x3, z3] = at(-su * (o.hu - hu - 0.6), 0);
+    obox(b, x3, z3, o.ang, hu, hv, top, 2.6, ROOF_X.sheet, ROOF_X.sheetTop[Math.floor((r * 53) % 1 * 4)]);
+  }
+}
+
 // polygon helpers (flat [x,z,...] arrays)
 function ring(pts){
   let n = pts.length / 2;
@@ -456,6 +489,7 @@ export class Island {
     const rails = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const water = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const walls = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
+    const roofx = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const roofs = new Buf({ position: 3, normal: 3, uv: 2, color: 3, tileRect: 4 });
     const g = (x, z) => H(cx + x, cz + z);
     // what this build includes depends on the distance now; update() builds
@@ -634,7 +668,19 @@ export class Island {
         const roof = type === 'roof';
         const top = gmax + hgt, base = roof ? gmax + hgt - 0.4 : gmin - 0.6;
         const tile = atlasTileUV(...archetypeFor(type, levels || Math.round(hgt / 3.2), A, hash(Math.round(mx * 10), Math.round(mz * 10))));
-        building(walls, roofs, p, base, top, gmax, tile);
+        const hb = hash(Math.round(mx * 10) + 17, Math.round(mz * 10) - 5);
+        // tall added blocks: the top storeys stand back from the street (a setback tower)
+        if (b.fill && levels >= 9 && hb < 0.55 && p.length === 4) {
+          const lowTop = gmax + (levels - 3 - Math.floor(hb * 4)) * FACADE.floorH, k = 0.72;
+          const inner = p.map(q => [mx + (q[0] - mx) * k, mz + (q[1] - mz) * k]);
+          building(walls, roofs, p, base, lowTop, gmax, tile);
+          building(walls, roofs, inner, lowTop - 0.2, top, gmax, tile);
+          if (nearMinor) rooftop(roofx, obb(inner), top, hb);
+        } else {
+          building(walls, roofs, p, base, top, gmax, tile);
+          // walk-ups (公寓, 透天) get the rooftop clutter seen all over Taiwan
+          if (nearMinor && !roof && hgt >= 6 && hgt <= 40 && A < 2500 && type !== 'industrial' && type !== 'warehouse') rooftop(roofx, obb(p), top, hb);
+        }
         if (!roof && hgt >= 2.5) solidList.push({ kind: 'bld', p, y0: gmin - 0.6, y1: top });
         nb++;
         if (nb % 120 === 0) yield;
@@ -644,7 +690,7 @@ export class Island {
     const add = (buf, mat, shadow) => { const geo = buf.geometry(); if (!geo) return null; const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; m.castShadow = !!shadow; grp.add(m); return m; };
     add(water, this.waterMat);
     add(roads, this.roadMat); add(paved, this.pavedMat); add(walk, this.walkMat); add(rails, this.railMat);
-    add(bridges, this.concreteMat, true);
+    add(bridges, this.concreteMat, true); add(roofx, this.pavedMat, true);
     if (walls.n) {
       const geo = mergeTwo(roofs, walls);
       const m = new THREE.Mesh(geo, [this.roofMat, this.facadeMat]); m.castShadow = true; m.receiveShadow = true; grp.add(m);
