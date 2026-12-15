@@ -3,11 +3,14 @@ import * as THREE from 'three';
 import { ISLAND, ISLAND_LOOK } from './config/island.js';
 import { LC } from './islandData.js';
 import { fillSteps } from './islandFill.js';
+import { tileNet, sidewalks, buildingTest, junctionTest, freeRuns, roadTest } from './islandNet.js';
+import { ISLAND_STREET } from './config/islandStreet.js';
 import { HIGHWAY_TYPES, BUILDING_TYPES } from './chunkbin.js';
 import { FACADE } from './config/buildings.js';
 import { atlasTileUV } from './textures.js';
 import { HAZE_GLSL } from './haze.js';
 import { pbrOptions } from './pbr.js';
+import { sidewalkTexture, groundDetailTexture } from './textures.js';
 import { roadTexture, concreteTexture } from './textures.js';
 import { waterMaterial } from './waterSurface.js';
 // The rest of Taiwan around the hand-built Taipei city: ground, roads,
@@ -70,15 +73,18 @@ function quad(b, a, bb, c, d, uv, col, extra){ tri(b, a, bb, c, uv[0], uv[1], uv
 export const islandUniforms = { uNear: { value: new THREE.Vector4(1, 1, -1, -1) } };
 function groundMaterial(){
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  const detail = groundDetailTexture();
   m.onBeforeCompile = sh => {
-    sh.uniforms.uNear = islandUniforms.uNear;
+    sh.uniforms.uNear = islandUniforms.uNear; sh.uniforms.uDetail = { value: detail };
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vIW;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvIW = (modelMatrix * vec4(position, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vIW; uniform vec4 uNear;\n' + HAZE_GLSL)
       .replace('void main() {', 'void main() {\n if (vIW.x > uNear.x && vIW.x < uNear.z && vIW.z > uNear.y && vIW.z < uNear.w) discard;')
       .replace('#include <fog_fragment>', '#ifdef USE_FOG\n gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, hazeFactor(vFogDepth, vIW.y, fogNear, fogFar));\n#endif');
+    if (detail) sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uDetail;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb *= mix(vec3(1.0), texture2D(uDetail, vIW.xz * 0.125).rgb * texture2D(uDetail, vIW.zx * 0.021 + 0.37).rgb * 4.0, 0.85);');
   };
-  m.customProgramCacheKey = () => 'island-ground-v1';
+  m.customProgramCacheKey = () => 'island-ground-v2';
   return m;
 }
 const off = k => ({ polygonOffset: true, polygonOffsetFactor: -k, polygonOffsetUnits: -k * 2 });
@@ -243,6 +249,8 @@ export class Island {
     this.groundMat = groundMaterial();
     this.roadMat = new THREE.MeshStandardMaterial(pbrOptions('asphalt', roadTexture(), { vertexColors: true, roughness: 0.95, ...off(3) }));
     this.pavedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...off(2) });
+    // town sidewalks: the same paving as the Taipei data area
+    this.walkMat = new THREE.MeshStandardMaterial(pbrOptions('concrete', sidewalkTexture(), { vertexColors: true, color: 0xe4ddd0, roughness: 0.93, ...off(2) }));
     this.concreteMat = withFill(new THREE.MeshStandardMaterial(pbrOptions('concrete', concreteTexture(), { color: 0xe2ded6, roughness: 0.95 })), ISLAND.bridgeFill);
     this.railMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.1, ...off(2) });
     this.waterMat = waterMaterial();
@@ -443,6 +451,7 @@ export class Island {
     const grp = new THREE.Group(); grp.position.set(cx, 0, cz); grp.userData.island = true;
     const roads = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const paved = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
+    const walk = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const bridges = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const rails = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
     const water = new Buf({ position: 3, normal: 3, uv: 2, color: 3 });
@@ -486,10 +495,22 @@ export class Island {
       }
     }
     yield;
+    // --- street network (junctions): sidewalks, zebras, and markings stop at junctions
+    if (!t.net) {
+      t.net = tileNet(t, (x, z) => ex(cx + x, cz + z), (x, z) => this.cityDeck(cx + x, cz + z), g);
+      const lcAt = (x, z) => { const i = Math.max(0, Math.min(LN - 1, Math.floor((x + T / 2) / ISLAND.lcCell))), j = Math.max(0, Math.min(LN - 1, Math.floor((z + T / 2) / ISLAND.lcCell))); return L.lcName[t.lc[j * LN + i]]; };
+      t.walkways = sidewalks(t.net, lcAt, buildingTest(t.buildings, ISLAND_STREET.sidewalk.width / 2));
+      t.junctionAt = junctionTest(t.net, ISLAND_STREET.zebra.depth + 0.4);
+      // markings of one road stop where they run over another road (dual carriageways, wide crossings)
+      t.otherRoad = roadTest(t.roads.map((r, id) => ({ r, id })).filter(o => !(o.r.flags & 3)).map(({ r, id }) => {
+        const W = L.roadWidth[HIGHWAY_TYPES[r.hw]] ?? 4; return { pts: r.pts, w: r.lanes ? Math.max(W, Math.min(30, r.lanes * 3.3)) : W, id }; }), 0.2);
+      yield;
+    }
     // --- roads
     const roadCol = new THREE.Color(), cc = [0, 0, 0];
     let nRoad = 0;
-    for (const r of t.roads) {
+    for (let ri = 0; ri < t.roads.length; ri++) {
+      const r = t.roads[ri];
       if (r.flags & 2) continue; // tunnel
       const W = L.roadWidth[HIGHWAY_TYPES[r.hw]] ?? 4;
       const w = r.lanes ? Math.max(W, Math.min(30, r.lanes * 3.3)) : W;
@@ -510,7 +531,7 @@ export class Island {
           ribbon(minor ? paved : roads, pts, w, (x, z) => g(x, z) + lift, cc, minor ? 2 : 4, 8);
           const M = L.marks;
           if (!minor && nearMinor && w >= M.minWidth && pts.length >= 4) {
-            const yl = (x, z) => g(x, z) + lift + 0.015, line = (P, c) => ribbon(roads, P, M.line, yl, c, 4, 8);
+            const yl = (x, z) => g(x, z) + lift + 0.015, line = (P, c) => { for (const q of freeRuns(P, (x, z) => t.junctionAt(x, z) || t.otherRoad(x, z, ri), 1)) ribbon(roads, q, M.line, yl, c, 4, 8); };
             if (!(r.flags & 12)) {
               if (w >= M.dbl) for (const s of [-1, 1]) line(offsetLine(pts, s * 0.2), M.yellow);
               else for (const d of dashed(pts, M.dash[0], M.dash[1])) if (d.length >= 4) line(d, M.yellow);
@@ -521,6 +542,25 @@ export class Island {
         nRoad++;
       }
       if (nRoad % 40 === 0) yield;
+    }
+    yield;
+    // --- sidewalks and zebra crossings in town
+    if (nearMinor) {
+      const SW = ISLAND_STREET.sidewalk, Z = ISLAND_STREET.zebra, lift = L.roadLift;
+      for (const wk of t.walkways.walks) {
+        const p = Float32Array.from(wk.pts);
+        ribbon(walk, p, SW.width, (x, z) => g(x, z) + lift + SW.lift, SW.color, 2, 8);
+        // kerb: a darker strip on the road side
+        ribbon(paved, offsetLine(p, -wk.side * (SW.width / 2 - 0.12)), 0.24, (x, z) => g(x, z) + lift + SW.lift + 0.01, SW.curb, 2, 8);
+      }
+      for (const z of t.walkways.zebras) {
+        const nx = -z.dz, nz = z.dx, hd = Z.depth / 2;   // across the road
+        for (let o = -z.w / 2 + 0.6; o <= z.w / 2 - 0.6 + 1e-6; o += Z.stripe + Z.gap) {
+          const c = [z.x + nx * o, z.z + nz * o], a = Z.stripe / 2;
+          const P = (u, v) => { const x = c[0] + z.dx * u + nx * v, zz = c[1] + z.dz * u + nz * v; return [x, g(x, zz) + lift + 0.03, zz]; };
+          quad(roads, P(-hd, -a), P(-hd, a), P(hd, a), P(hd, -a), [[0, 0], [0, 1], [1, 1], [1, 0]], Z.color);
+        }
+      }
     }
     yield;
     // --- rails: ballast, sleepers as a darker band, two rails
@@ -603,7 +643,7 @@ export class Island {
     // --- meshes
     const add = (buf, mat, shadow) => { const geo = buf.geometry(); if (!geo) return null; const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; m.castShadow = !!shadow; grp.add(m); return m; };
     add(water, this.waterMat);
-    add(roads, this.roadMat); add(paved, this.pavedMat); add(rails, this.railMat);
+    add(roads, this.roadMat); add(paved, this.pavedMat); add(walk, this.walkMat); add(rails, this.railMat);
     add(bridges, this.concreteMat, true);
     if (walls.n) {
       const geo = mergeTwo(roofs, walls);

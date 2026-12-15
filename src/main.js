@@ -8,7 +8,10 @@ import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { sampleTimecycle } from './timecycle.js';
 import { buildBase, CityStreamer, setOutskirtsLand } from './city.js';
 import { LANDCOVER } from './config/island.js';
-import { loadNetwork, getNetwork, pointAt, curbSpots, sidewalkLines } from './streets.js';
+import { loadNetwork, getNetwork, pointAt, cumLengths, curbSpots, sidewalkLines } from './streets.js';
+import { IslandRoads } from './islandTraffic.js';
+import { ISLAND_STREET } from './config/islandStreet.js';
+import { ISLAND_LOOK } from './config/island.js';
 import { buildCharacter, NPC_STYLES, HERO_STYLE } from './character.js';
 import { fmtKm, landmarkLine, wantedStyle, tutorialShouldFade, moneyLine } from './hud.js';
 import { waterDepthAt, surfaceTypeAt } from './water.js';
@@ -18,7 +21,7 @@ import { Traffic, applyTrafficLights, loadTrafficModels, isScooter, TRAFFIC_NAME
 import { loadKenneyCars } from './assets.js';
 import { loadDrivableCar, KENNEY_SCALE, WHEELS } from './playercar.js';
 import { HANDLING } from './config/handling.js';
-import { createCar } from './vehicle/carPhysics.js';
+import { createCar, chassisColliders, longGeom, CarPhysics } from './vehicle/carPhysics.js';
 import { ChaseCamera } from './camera/chaseCamera.js';
 import { createFollowGround, FallGuard } from './physics/worldGround.js';
 import { BigMap } from './ui/bigMap.js';
@@ -164,7 +167,7 @@ const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterVisual, occluders=[];
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
-let ground=null, baseGround=null, terrain=null, island=null, islandData=null;
+let ground=null, baseGround=null, terrain=null, island=null, islandData=null, islandRoads=null;
 // the hand-built Taipei (city chunks, street network) and the DEM rectangle around it
 // the hand-built street data round NTUT (data/chunks/index.json areaBoundsMeters,
 // set in init); the island tiles fill everything outside it
@@ -286,9 +289,57 @@ function removeParked(e){
   world.removeRigidBody(e.body);
   unregisterOccluder(e.v.group);
 }
+const NPC_COUNT=22;
+// Sidewalks near the player that pedestrians are put on when they are far
+// away: the city's (data area) and the island's town streets (src/islandNet.js
+// sidewalks, kept per tile in world metres).
+let npcPool=[], npcPoolT=9, islandRoadsT=9;
+function islandWalkLines(e){
+  const t=e.d; if(t.walkLines) return t.walkLines;
+  t.walkLines=[];
+  for(const w of t.walkways.walks){
+    const pts=[]; for(let k=0;k<w.pts.length;k+=2) pts.push([t.cx+w.pts[k],t.cz+w.pts[k+1]]);
+    const cum=cumLengths(pts), len=cum[cum.length-1];
+    if(len>=ISLAND_STREET.walkMin) t.walkLines.push({road:{pts},cum,len,off:0,terrain:true,mid:pointAt(pts,cum,len/2)});
+  }
+  return t.walkLines;
+}
+function refreshNpcPool(f){
+  const pool=[];
+  if(inCityRect(f.x,f.z,200)) for(const l of sidewalkLines(f.x,f.z,240)) pool.push(l);
+  if(island) for(const e of island.tiles.values()){
+    if(!e.d||!e.d.walkways||e.dist>400) continue;
+    for(const l of islandWalkLines(e)) if(Math.hypot(l.mid.x-f.x,l.mid.z-f.z)<260) pool.push(l);
+  }
+  npcPool=pool;
+}
+const _npcDir=new THREE.Vector3();
+// a pedestrian far from the player walks on again on a sidewalk 50-170 m
+// away, behind the camera where there is one
+function recycleNPC(n,f){
+  if(!npcPool.length) return false;
+  camera.getWorldDirection(_npcDir);
+  let best=null, bs=-1e9, maxLen=1;
+  for(const l of npcPool) if(l.len>maxLen) maxLen=l.len;
+  // lines picked in proportion to their length, and away from lines that already have people
+  for(let k=0,tries=0;k<12&&tries<80;tries++){
+    const l=npcPool[Math.floor(Math.random()*npcPool.length)];
+    if(Math.random()*maxLen>l.len) continue;
+    k++;
+    const s=Math.random()*l.len, p=pointAt(l.road.pts,l.cum,s);
+    const x=p.x-p.dz*l.off, z=p.z+p.dx*l.off, dx=x-f.x, dz=z-f.z, d=Math.hypot(dx,dz);
+    if(d<40||d>190) continue;
+    let crowd=0; for(const o of npcs) if(o.line===l&&o!==n) crowd++;
+    const sc=-(dx*_npcDir.x+dz*_npcDir.z)/d+Math.random()*0.5-crowd*0.35*60/Math.max(30,l.len);
+    if(sc>bs){ bs=sc; best={l,s}; }
+  }
+  if(!best) return false;
+  n.line=best.l; n.s=Math.max(2,Math.min(best.l.len-2,best.s)); n.dir=Math.random()<0.5?1:-1; n.flee=0;
+  placeNPC(n); return true;
+}
 function spawnNPCs(){
   const lines=sidewalkLines(0,10,260);
-  for(let i=0;i<14&&lines.length;i++){
+  for(let i=0;i<NPC_COUNT&&lines.length;i++){
     const c=buildCharacter(NPC_STYLES[i%NPC_STYLES.length]);
     const line=lines[(i*5)%lines.length];
     const s=(i*37)%Math.max(1,line.len);
@@ -325,11 +376,13 @@ function npcAt(n,s){
   return [p.x-p.dz*n.line.off, p.z+p.dx*n.line.off];
 }
 // metro exit kiosks stand on some sidewalks: NPCs turn round in front of them
-function npcBlocked(n,s){ if(!metro) return false; const [x,z]=npcAt(n,s); return metro.blocked(x,z,0.3); }
+function npcBlocked(n,s){ if(!metro||n.line.terrain) return false; const [x,z]=npcAt(n,s); return metro.blocked(x,z,0.3); }
+// island sidewalk tops: ground + road lift + sidewalk lift (src/island.js)
+const ISLAND_WALK_Y=ISLAND_LOOK.roadLift+ISLAND_STREET.sidewalk.lift;
 function placeNPC(n){
   const p=pointAt(n.line.road.pts,n.line.cum,n.s);
   const x=p.x-p.dz*n.line.off, z=p.z+p.dx*n.line.off;
-  n.c.group.position.set(x,0.15,z);
+  n.c.group.position.set(x,n.line.terrain?heightAt(x,z)+ISLAND_WALK_Y:0.15,z);
   n.c.group.rotation.y=Math.atan2(p.dx*n.dir,p.dz*n.dir);
 }
 function buildDebug(){
@@ -574,7 +627,7 @@ function vehicleCandidate(p){
   if(scooterBody&&(!combat||!combat.scooterBurnt)) consider(flat(scooterBody.translation()),VEH_RANGE.scooter+0.4,{kind:'scooter',from:'own'});
   for(const e of parked){ if(e.burnt) continue;
     consider(flat(e.v.group.position),e.kind==='scooter'?VEH_RANGE.scooter:VEH_RANGE.car,{kind:e.kind,from:'parked',ref:e,bus:e.type==='bus'}); }
-  if(traffic) for(const c of traffic.cars){ if(c.dead||c.gone) continue;
+  if(traffic) for(const c of traffic.cars){ if(c.dead||c.gone||c.idle) continue;
     const sc=isScooter(c.type);
     consider(flat(c.v.group.position),c.type==='bus'?6:sc?VEH_RANGE.scooter+0.4:VEH_RANGE.traffic,{kind:sc?'scooter':'car',from:'traffic',ref:c,bus:c.type==='bus'}); }
   if(streamer) for(const im of streamer.breakables(p.x,p.z,4)){
@@ -610,9 +663,25 @@ function wearCarSkin(group,skin){
   carVisual.wheels=skin.wheels||[]; carVisual.wheelBaseY=skin.wheelBaseY||null;
   carVisual.doors=skin.doors||[]; carVisual.skinType=skin.type||'sedan';
   if(skin.length) carVisual.length=skin.length; if(skin.width) carVisual.width=skin.width;
+  // a bus drives on its own long chassis and handling; anything else on the sedan's
+  setCarPhysics(skin.type==='bus'?'bus':'sedan');
   for(const w of carVisual.wheels) w.rotation.order='YXZ';
   if(combat) combat.carBurnt=false;
   carDamage.repair(); state.carFlooded=false;
+}
+// swap the player car's chassis box and handling (the body stays the same)
+let carPhysKind='sedan', sedanGeom=null;
+function setCarPhysics(kind){
+  if(kind===carPhysKind) return;
+  const geom=kind==='bus'?longGeom(carVisual.length||11.2,carVisual.width||2.5):sedanGeom, H=kind==='bus'?HANDLING.bus:HANDLING.sedan;
+  const old=[]; for(let i=0;i<carBody.numColliders();i++) old.push(carBody.collider(i));
+  for(const c of old){ if(combat) combat.unregister(c); world.removeCollider(c,false); }
+  const collider=chassisColliders(RAPIER,world,carBody,geom,H);
+  if(combat) for(let i=0;i<carBody.numColliders();i++) combat.register(carBody.collider(i),{kind:'playercar'});
+  chase.scale=kind==='bus'?1.9:1;
+  carPhys=new CarPhysics(RAPIER,world,carBody,collider,geom,H);
+  carPhys.surfaceAt=surfaceForCar; carVisual.yOffset=carPhys.yc; carVisual.wheelRadius=geom.wheelRadius;
+  carPhysKind=kind;
 }
 function placeCarBody(pos,yaw,speed){
   carBody.setEnabled(true);
@@ -698,7 +767,6 @@ function cityScooterGroup(im,i){
 }
 // take the vehicle c (from vehicleCandidate); returns false if it can't be driven
 function takeVehicle(c){
-  if(c.bus){ state.vehToast={t:2.5,text:'公車太長，還不能開'}; return false; }
   if(c.from==='own') return true;
   if(c.kind==='car'){
     let group,skin,pos,yaw,speed=0;
@@ -1063,6 +1131,7 @@ async function init(){
       facadeMat:streamer.facadeMat,roofMat:streamer.roofMat});
     island.hidden=hiddenGround;
     if(mrt) island.keepClear=(x,z,p,ox,oz)=>mrt.inStation(x,z,p,ox,oz);
+    islandRoads=new IslandRoads(island,heightAt);
   }
   stage('建築');
   try{ await streamer.loadIndex(); }
@@ -1099,7 +1168,7 @@ async function init(){
   }
   carVisual.wheelRadius=geom.wheelRadius;
   scene.add(carVisual.group);
-  ({body:carBody,phys:carPhys}=createCar(RAPIER,world,geom,HANDLING.sedan,{x:14,y:0,z:12.8,yaw:-1.724}));
+  ({body:carBody,phys:carPhys}=createCar(RAPIER,world,geom,HANDLING.sedan,{x:14,y:0,z:12.8,yaw:-1.724})); sedanGeom=geom;
   carVisual.yOffset=carPhys.yc;
   carPhys.surfaceAt=surfaceForCar;
   carDamage=new VehicleDamage(scene,carVisual);
@@ -1138,7 +1207,7 @@ async function init(){
   const pick=[]; for(const p of spots){ if(pick.every(q=>Math.hypot(q.x-p.x,q.z-p.z)>14)) pick.push(p); if(pick.length>=21) break; }
   spawnParked(pick.filter(p=>!(metro&&metro.blocked(p.x,p.z,2.5))).slice(0,8)); spawnNPCs(); buildDebug(); setupPost();
   for(const n of npcs) registerOccluder(n.c.group);
-  traffic=new Traffic(scene,24,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
+  traffic=new Traffic(scene,30,SPAWN,{keepClear:metro?(x,z,r)=>metro.blocked(x,z,r):null});
   trafficLights=traffic.lights;
   loadTrafficModels().then(()=>traffic.useModels());
   window.__hdriReady=hdriReady;
@@ -1164,8 +1233,8 @@ async function init(){
   $('loading').style.display='none';
   const shotName=params.get('shot');
   if(shotName){ await renderShot(shotName); return; }
-  window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,get jetWeapons(){ return jetWeapons; },groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
-    streamer,traffic,WORLD_SCALE,ready:true,get island(){ return island; },islandData,terrain,teleportTo,heightAt,landAt,npcs,parked,get combat(){ return combat; },get mrt(){ return mrt; },weapons,fx,vehicleCandidate,get carVisual(){ return carVisual; },get scooterVisual(){ return scooterVisual; },
+  window.__game={THREE,state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,get jetWeapons(){ return jetWeapons; },groundHandles,playerCollider,charController,carBody,get carPhys(){ return carPhys; },chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
+    streamer,traffic,WORLD_SCALE,ready:true,get island(){ return island; },get islandRoads(){ return islandRoads; },npcRecycle:()=>{ const f=hero.group.position; refreshNpcPool(f); let k=0; for(const n of npcs){ const g=n.c.group.position; if(Math.hypot(g.x-f.x,g.z-f.z)>200&&recycleNPC(n,f)) k++; } return k; },islandData,terrain,teleportTo,heightAt,landAt,npcs,parked,get combat(){ return combat; },get mrt(){ return mrt; },weapons,fx,vehicleCandidate,get carVisual(){ return carVisual; },get scooterVisual(){ return scooterVisual; },
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
   requestAnimationFrame(loop);
@@ -1540,6 +1609,9 @@ function frame(now,dt,draw){
   streamT+=dt;
   if(streamer&&streamT>0.45){ streamT=0; streamer.update(focus.x,focus.z); }
   // NPC pedestrians (sidewalks, occasional crossing, flee from fast car)
+  npcPoolT+=dt;
+  if(npcPoolT>2){ npcPoolT=0; refreshNpcPool(focus);
+    for(const n of npcs){ const g=n.c.group.position; if(Math.hypot(g.x-focus.x,g.z-focus.z)>200&&(!n.dead||n.deadT>3)){ n.dead=false; n.hp=100; recycleNPC(n,focus); } } }
   for(const n of npcs){
     if(n.dead){
       n.deadT+=dt; n.c.animate(dt,0,true,false,{state:'fall'});
@@ -1560,7 +1632,12 @@ function frame(now,dt,draw){
     placeNPC(n);
     n.c.animate(dt,sp,true);
   }
-  if(traffic){ traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
+  if(traffic){
+    islandRoadsT+=dt;
+    if(islandRoads&&islandRoadsT>1.5){ islandRoadsT=0; if(islandRoads.update()) traffic.setIsland(islandRoads.graph); }
+    camera.getWorldDirection(_npcDir); const vl=Math.hypot(_npcDir.x,_npcDir.z)||1;
+    traffic.view={x:_npcDir.x/vl,z:_npcDir.z/vl};
+    traffic.update(dt,focus); applyTrafficLights(trafficLights,traffic); }
   updateBailers(dt);
   if(combat) combat.update(dt,focus);
   if(fx) fx.update(dt);
@@ -1659,7 +1736,7 @@ function frame(now,dt,draw){
       state.vehCheckT=(state.vehCheckT||0)-dt;
       if(state.vehCheckT<=0){ state.vehCheckT=0.2; state.vehNear=vehicleCandidate(hero.group.position);
         state.mrtNear=mrt&&!mrt.wait?mrt.stationNear(hero.group.position.x,hero.group.position.z):null; }
-      const c=state.vehNear; if(c) txt=c.bus?'公車太長，還不能開':'按 E 上車：'+vehicleName(c);
+      const c=state.vehNear; if(c) txt='按 E 上車：'+vehicleName(c);
       else if(state.mrtNear) txt='按 E 搭捷運：'+state.mrtNear.line.name+' '+state.mrtNear.st.name+' 站';
     }else state.vehNear=null;
     if(state.vehToast&&state.vehToast.t>0){ state.vehToast.t-=dt; txt=state.vehToast.text; }

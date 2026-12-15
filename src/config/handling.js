@@ -81,6 +81,17 @@ export const HANDLING = {
     torqueCurve: [[800, 0.7], [1800, 0.95], [2500, 1.0], [4000, 0.85], [4800, 0.7], [5000, 0]],
     tractionMultiplier: 0.95, suspensionForce: 42000, suspensionDamping: 3600,
     suspensionUpper: 0.14, suspensionLower: -0.16, antiRollBar: 15000, monetaryValue: 900000 },
+  // city bus (12 m): heavy, slow, wide turning circle; the box geometry comes
+  // from src/vehicle/carPhysics.js longGeom
+  bus: { ...base, name: '公車', mass: 11000, turnMass: 70000, dragCoeff: 5.5,
+    centreOfMass: { x: 0, y: -0.75, z: 0 }, maxVelocity: 95, engineAcceleration: 2.8,
+    brakeDeceleration: 7.5, steeringLock: 40, driveType: 'R', engineType: 'D', numberOfGears: 5,
+    idleRpm: 600, peakTorqueRpm: 1400, redlineRpm: 2600,
+    torqueCurve: [[600, 0.75], [1000, 0.92], [1400, 1.0], [2000, 0.9], [2600, 0.75], [2800, 0]],
+    gearRatios: [4.2, 2.6, 1.7, 1.25, 1.0], wheelInertia: 18, steerSpeedScale: 14,
+    tractionMultiplier: 0.95, suspensionForce: 260000, suspensionDamping: 26000,
+    suspensionUpper: 0.12, suspensionLower: -0.14, antiRollBar: 180000, rollInfluence: 0.3,
+    collisionDamageMult: 0.5, monetaryValue: 7000000 },
 };
 
 // Rolling resistance and grip per surface (spec 6.2).

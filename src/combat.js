@@ -66,7 +66,7 @@ export class Combat{
     // people, traffic and street props have no colliders
     const objs = [];
     for (const n of g.npcs()) if (!n.dead) objs.push(n.c.group);
-    if (g.traffic) for (const c of g.traffic.cars) if (!c.gone) objs.push(c.v.group);
+    if (g.traffic) for (const c of g.traffic.cars) if (!c.gone && !c.idle) objs.push(c.v.group);
     const mid = origin.clone().addScaledVector(dir, Math.min(far, best ? best.t : far) * 0.5);
     for (const im of g.breakables(mid.x, mid.z, Math.min(far, best ? best.t : far) * 0.5 + 20)) objs.push(im);
     rc.set(origin, dir); rc.near = t0; rc.far = best ? best.t : far;

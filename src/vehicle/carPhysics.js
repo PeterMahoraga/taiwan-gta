@@ -62,6 +62,14 @@ export function createCar(RAPIER, world, geom, handling, { x = 0, y = 0, z = 0, 
     .setTranslation(x, y + yc + 0.05, z)
     .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
     .setLinearDamping(0.0).setAngularDamping(0.25).setCanSleep(false).setCcdEnabled(true));
+  const collider = chassisColliders(RAPIER, world, body, geom, handling);
+  const phys = new CarPhysics(RAPIER, world, body, collider, geom, handling);
+  return { body, collider, phys };
+}
+// the chassis box (and cabin) of a car body; returns the main collider
+export function chassisColliders(RAPIER, world, body, geom, handling) {
+  const c = geom.chassis, yc = (c.y0 + c.y1) / 2, hy = (c.y1 - c.y0) / 2;
+  const h = handling, com = h.centreOfMass;
   // inertia of a solid box, with the yaw axis set by turnMass
   const w = 2 * c.hx, l = 2 * c.hz, hh = 2 * hy, m = h.mass;
   const inertia = { x: m * (hh * hh + l * l) / 12, y: h.turnMass, z: m * (w * w + hh * hh) / 12 };
@@ -71,8 +79,13 @@ export function createCar(RAPIER, world, geom, handling, { x = 0, y = 0, z = 0, 
   if(geom.cabin){ const k = geom.cabin; // massless: the handling table sets the mass
     world.createCollider(RAPIER.ColliderDesc.cuboid(k.hx, (k.y1 - k.y0) / 2, k.hz).setDensity(0)
       .setTranslation(0, (k.y0 + k.y1) / 2 - yc, k.z || 0).setFriction(0.55).setRestitution(0.1), body); }
-  const phys = new CarPhysics(RAPIER, world, body, collider, geom, handling);
-  return { body, collider, phys };
+  return collider;
+}
+// a long vehicle's geometry (car space, see createCar) from its length and width
+export function longGeom(L, W, H = 3.1, r = 0.5){
+  const zf = L / 2 - 2.3, zr = -L / 2 + 2.6, x = W / 2 - 0.3;
+  return { wheelRadius: r, wheels: [[x, zf], [-x, zf], [x, zr], [-x, zr]].map(([x, z]) => ({ x, y: r, z })),
+    chassis: { hx: W / 2, hz: L / 2, y0: 0.45, y1: H } };
 }
 
 export class CarPhysics {

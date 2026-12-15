@@ -222,3 +222,16 @@ export function canopyTexture(){
   }
   canopyCache=t; return t;
 }
+// Neutral ground detail (linear data, mean ~0.5): speckles and soft patches that
+// break up the flat land-cover colours near the camera. Multiplied by 2 in the shader.
+export function groundDetailTexture(){
+  const t=canvasTex(256,256,(g,w,h)=>{
+    srand(91); g.fillStyle='rgb(128,128,128)'; g.fillRect(0,0,w,h);
+    for(let i=0;i<90;i++){ const v=rnd()<0.5?100:156, r=8+rnd()*26, px=rnd()*w, py=rnd()*h;
+      const gr=g.createRadialGradient(0,0,0,0,0,r); gr.addColorStop(0,`rgba(${v},${v},${v},0.35)`); gr.addColorStop(1,`rgba(${v},${v},${v},0)`);
+      for(const ox of [-w,0,w]) for(const oy of [-h,0,h]){ g.save(); g.translate(ox+px,oy+py); g.fillStyle=gr; g.fillRect(-r,-r,2*r,2*r); g.restore(); } }
+    for(let i=0;i<9000;i++){ const v=90+rnd()*76|0; g.fillStyle=`rgba(${v},${v},${v},0.5)`; g.fillRect(rnd()*w,rnd()*h,1+rnd()*2,1+rnd()*2); }
+  });
+  if(t){ t.colorSpace=THREE.NoColorSpace; }
+  return t;
+}

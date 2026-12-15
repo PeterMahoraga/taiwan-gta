@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { edgeHeight } from './islandTraffic.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getNetwork, cumLengths, pointAt } from './streets.js';
 import { deckClearance } from './elevated.js';
@@ -234,7 +235,8 @@ const laneOffset=(road,lane,scooter=false)=>{
 
 export class Traffic{
   constructor(scene,count=14,center={x:0,z:0},opts={}){
-    this.keepClear=opts.keepClear||null;   // e.g. metro exit kiosks: no signal pole inside
+    this.keepClear=opts.keepClear||null;
+    this.farAway=opts.farAway||560; this.island=null; this.view=null;   // e.g. metro exit kiosks: no signal pole inside
     this.scene=scene; this.wreckTime=opts.wreckTime||30;
     this.cars=[]; this.phase=0; this.phaseT=0;
     const net=getNetwork();
@@ -270,8 +272,11 @@ export class Traffic{
   }
   // distance along travel to the end of the current edge
   remaining(car){ return car.dir>0?car.edge.len-car.s:car.s; }
-  endNode(car){ return this.graph.nodes[car.dir>0?car.edge.b:car.edge.a]; }
-  startNode(car){ return this.graph.nodes[car.dir>0?car.edge.a:car.edge.b]; }
+  endNode(car){ return (car.edge.g||this.graph).nodes[car.dir>0?car.edge.b:car.edge.a]; }
+  startNode(car){ return (car.edge.g||this.graph).nodes[car.dir>0?car.edge.a:car.edge.b]; }
+  // the island roads around the player (src/islandTraffic.js), where cars
+  // come back when they are far away or the city roads are out of reach
+  setIsland(graph){ this.island=graph; }
   place(car){
     const p=pointAt(car.edge.pts,car.edge.cum,car.s);
     const hx=p.dx*car.dir, hz=p.dz*car.dir;
@@ -281,12 +286,13 @@ export class Traffic{
     car.x=p.x-hz*off; car.z=p.z+hx*off; car.hx=hx; car.hz=hz;
     car.horiz=Math.abs(hx)>=Math.abs(hz);
     const e=car.edge; let y=0, slope=0;
-    if(e.lane){ y=laneHeight(e.lane,p.x,p.z);
+    if(e.terrain){ y=edgeHeight(e,car.s); slope=(edgeHeight(e,car.s+car.dir*2)-y)/2; }
+    else if(e.lane){ y=laneHeight(e.lane,p.x,p.z);
       const q=pointAt(e.pts,e.cum,car.s+car.dir*2), s2=Math.abs(car.s+car.dir*2-car.s)||2;
       slope=(laneHeight(e.lane,q.x,q.z)-y)/Math.max(0.5,Math.hypot(q.x-p.x,q.z-p.z)||s2); }
     car.y=y;
     const g=car.v.group; g.rotation.order='YXZ';
-    g.position.set(car.x,0.02+y,car.z);
+    g.position.set(car.x,(e.terrain?0:0.02)+y,car.z);
     g.rotation.y=Math.atan2(hx,hz); g.rotation.x=-Math.atan(slope);
   }
   nextEdge(car){
@@ -300,16 +306,28 @@ export class Traffic{
     if(!choice){ car.lost=true; return; }
     car.edge=choice.e; car.dir=choice.dir; car.s=choice.dir>0?0:choice.e.len;
   }
-  // a fresh car on a main road 180-450 m from the player (out of sight)
+  // a fresh car on a road 150-420 m from the player, out of view where it can
+  // be: city main roads (a share up on the elevated roads) or island roads.
+  // With no road in reach the car waits hidden and tries again.
+  spawnEdge(p){
+    const near=(list,min,max,minLen)=>list.filter(e=>{ if(e.len<minLen||e.deadRamp) return false;
+      const m=e.mid||(e.mid=pointAt(e.pts,e.cum,e.len/2)), d=Math.hypot(m.x-p.x,m.z-p.z); return d>min&&d<max; });
+    const isl=this.island?this.island.edges:[];
+    let cand=this.deckEdges&&this.deckEdges.length&&Math.random()<0.3?near(this.deckEdges,180,900,30):[];
+    if(!cand.length) cand=near(this.graph.edges,150,420,40).concat(near(isl,150,420,25));
+    if(!cand.length) cand=near(this.graph.edges,60,600,30).concat(near(isl,60,600,15));
+    if(!cand.length) return null;
+    const v=this.view;
+    if(v){ const back=cand.filter(e=>{ const m=e.mid, dx=m.x-p.x, dz=m.z-p.z; return (dx*v.x+dz*v.z)/(Math.hypot(dx,dz)||1)<0.25; });
+      if(back.length) cand=back; }
+    return cand[Math.floor(Math.random()*cand.length)];
+  }
   respawn(car,playerPos,keepVisual=false){
     const p=playerPos||{x:0,z:0};
-    const deck=this.deckEdges&&this.deckEdges.length&&Math.random()<0.3;
-    let cand=(deck?this.deckEdges:this.graph.edges).filter(e=>{ if(e.len<(deck?30:40)) return false;
-      const m=pointAt(e.pts,e.cum,e.len/2), d=Math.hypot(m.x-p.x,m.z-p.z); return d>180&&d<(deck?900:450); });
-    if(!cand.length) cand=this.graph.edges.filter(e=>e.len>40);
-    if(!cand.length) return;
-    const e=cand[Math.floor(Math.random()*cand.length)];
+    const e=this.spawnEdge(p);
     if(!keepVisual) this.newVisual(car,randomKind());
+    if(!e){ car.idle=true; car.idleT=0; car.dead=false; car.gone=false; car.v.group.visible=false; car.v.group.position.set(0,-1000,0); return; }
+    car.idle=false; car.v.group.visible=!this.lowHidden||!this.lowHidden(car);
     car.edge=e; car.dir=e.oneway?1:(Math.random()<0.5?1:-1); car.s=e.len*0.5; car.speed=0;
     car.hp=100; car.panic=0; car.dead=false; car.gone=false; car.pop=null; car.deadT=0;
     car.v.group.rotation.set(0,0,0);
@@ -332,6 +350,7 @@ export class Traffic{
       return {wheels:ok?wheels:[],wheelBaseY:ok?wheels.map(w=>w.position.y):null,type:type==='taxi'?'taxi':'kenney',
         length:v.length,width:v.width};
     }
+    if(v.bus) return {wheels:[],length:v.length,width:v.width,type:'bus'};
     return {wheels:[],length:v.length,width:1.85,type:type==='taxi'?'taxi':'sedan'};
   }
   // replace a car's visual (old procedural geometry is disposed; Kenney
@@ -359,7 +378,12 @@ export class Traffic{
     this.phaseT+=dt;
     const durations=[16,3,16,3];
     if(this.phaseT>durations[this.phase]){ this.phaseT=0; this.phase=(this.phase+1)%4; }
+    this.clock=(this.clock||0)+dt;
+    const now=this.clock;
     for(const car of this.cars){
+      if(car.idle){ car.idleT+=dt; if(car.idleT>1) this.respawn(car,playerPos,true); continue; }
+      // far behind the player: comes back on a road near the player
+      if(playerPos&&!car.dead&&Math.hypot(car.x-playerPos.x,car.z-playerPos.z)>this.farAway){ this.respawn(car,playerPos,true); continue; }
       if(car.dead){
         car.deadT+=dt;
         if(car.pop){ const q=car.pop; q.vy-=9.8*dt; q.y+=q.vy*dt;
@@ -369,7 +393,7 @@ export class Traffic{
         continue;
       }
       if(car.panic>0) car.panic-=dt;
-      let target=car.cruise*(car.panic>0?1.9:1);
+      let target=car.cruise*(car.panic>0?1.9:1)*(car.edge.speed||1)*(isScooter(car.type)&&car.edge.speed>1.5?0.7:1);
       const axis=car.horiz?'ew':'ns';
       // stop line before a signalised junction on red/yellow
       const end=this.endNode(car), start=this.startNode(car);
@@ -379,6 +403,12 @@ export class Traffic{
         const light=this.lightFor(axis);
         if(light==='red'||(light==='yellow'&&ahead>14))
           target=Math.min(target,Math.max(0,(ahead-6)*0.55));
+      }
+      // island junctions have no signals: one car at a time crosses (the
+      // first to come within 10 m takes the junction for a few seconds)
+      if(car.edge.terrain&&end.deg>=3&&ahead<16&&!(car.panic>0)){
+        if(end.res&&end.res!==car&&end.resT>now&&!end.res.dead) target=Math.min(target,Math.max(0,(ahead-7)*0.6));
+        else if(ahead<10){ end.res=car; end.resT=now+3.5; }
       }
       // car following (same edge + direction, and the car just past the end)
       for(const o of this.cars){

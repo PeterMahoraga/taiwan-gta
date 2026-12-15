@@ -34,7 +34,8 @@ export class ChaseCamera {
     _fwd.set(0, 0, 1).applyQuaternion(car.quaternion); _fwd.y = 0;
     if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, 1); _fwd.normalize();
     const carYaw = Math.atan2(_fwd.x, _fwd.z);
-    const target = new THREE.Vector3().copy(car.position).add(_v.set(0, C.targetHeight, 0));
+    const sc = this.scale || 1;   // a long vehicle (bus): further back and higher
+    const target = new THREE.Vector3().copy(car.position).add(_v.set(0, C.targetHeight * sc, 0));
     if (this.mode === 'near' || this.mode === 'far') {
       const m = C[this.mode];
       const behind = carYaw + Math.PI + (this.lookBack ? Math.PI : 0);
@@ -44,7 +45,7 @@ export class ChaseCamera {
       this.yaw += wrap(behind - this.yaw) * Math.min(1, dt * k);
       this.dragIdle += dt;
       if (this.dragIdle > C.dragHold) this.dragYaw *= Math.max(0, 1 - dt * 2.5);
-      const want = m.min + (m.max - m.min) * Math.min(1, speed / C.fullPullSpeed);
+      const want = (m.min + (m.max - m.min) * Math.min(1, speed / C.fullPullSpeed)) * sc;
       this.dist += (want - this.dist) * Math.min(1, dt * 1.5);
       const yaw = this.yaw + this.dragYaw;
       const dir = _w.set(Math.sin(yaw) * Math.cos(m.pitch), Math.sin(m.pitch), Math.cos(yaw) * Math.cos(m.pitch));

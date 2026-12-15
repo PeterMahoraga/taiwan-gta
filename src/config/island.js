@@ -28,7 +28,7 @@ export const ISLAND_LOOK = {
   lcName: LANDCOVER, aeroKinds: AERO_KINDS,
   landColors: {
     sea: 0x2b5068, water: 0x3d6a80, forest: 0x2f4a26, scrub: 0x4f6a35, farm: 0x7d8f45, grass: 0x6f8f45,
-    park: 0x5f8a42, town: 0x8a8780, industrial: 0x7c7872, sand: 0xc9b98f, rock: 0x7a756b, airport: 0x8e8c86,
+    park: 0x5f8a42, town: 0x5c5954, industrial: 0x55514b, sand: 0xc9b98f, rock: 0x7a756b, airport: 0x8e8c86,
   },
   ocean: { size: 7000, y: -0.6 },  // water plane that follows the camera (the far plane is 3 km)
   hiddenY: -0.5,                   // flat ground under the city's own ground
@@ -61,12 +61,12 @@ export const ISLAND_LOOK = {
 // They are the game's, not OSM data.
 export const ISLAND_FILL = {
   cell: 4,                 // raster cell (m)
-  kerb: 1.5,               // clear of road edges
+  kerb: 3.4,               // clear of road edges (room for the sidewalk, src/config/islandStreet.js)
   pathHalf: 1.5,           // footways, paths, steps
   railHalf: 4.5,
   buildingGap: 1.5,        // clear of OSM buildings
   between: 1.0,            // between two added blocks (a narrow 防火巷)
-  exactKerb: 0.6,          // exact check: this far past a road's drawn edge
+  exactKerb: 3.0,          // exact check: this far past a road's drawn edge (sidewalk 0.3 + 2.6)
   exactGap: 0.6,           // exact check: this far from any outline
   edge: 8,                 // clear of the tile edge (a neighbour's building may cross it)
   maxDepth: 40,            // only this far from a street (m); deeper inside a block stays open
