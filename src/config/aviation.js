@@ -87,6 +87,7 @@ export const JET = {
   gearDown: 2.2,          // s to raise or lower the gear
   hull: [[0, 0, 6.5, 0.7], [0, 0, 3, 1.1], [0, 0, -1, 1.2], [0, 0.2, -5, 1.0], [3.6, -0.1, -1.5, 0.5], [-3.6, -0.1, -1.5, 0.5], [0, 2.2, -6.2, 0.5]],
   crashSpeed: 8.5,       // r15: forgiving touchdown (was 6)
+  pushBack: 4.5,         // r17: m/s backwards holding Shift at idle on the ground (reverse taxi)
   vRotate: 52,          // r15: 187 km/h (was 74 m/s = 266 km/h)
 };
 

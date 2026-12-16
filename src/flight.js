@@ -80,7 +80,10 @@ export class Aircraft {
       // friction in the ground plane
       const vt = new THREE.Vector3(vp.x, 0, vp.z);
       if(this.kind === 'heli'){
-        const want = vt.clone().multiplyScalar(-m / n / Math.max(dt, 1e-3) * 0.5), cap = 0.7 * N;
+        // r17: hover-taxiing on the skids (W/S or A/D held) loosens the
+        // skid friction so it can creep forwards/backwards and pivot
+        const grip = opt.taxi ? 0.05 : 0.5;
+        const want = vt.clone().multiplyScalar(-m / n / Math.max(dt, 1e-3) * grip), cap = (opt.taxi ? 0.08 : 0.7) * N;
         if(want.length() > cap) want.setLength(cap);
         f.add(want);
       } else {
@@ -90,7 +93,7 @@ export class Aircraft {
         const side = new THREE.Vector3(roll.z, 0, -roll.x);
         const vr = vt.dot(roll), vs = vt.dot(side);
         let fs = -vs * m / n / Math.max(dt, 1e-3) * 0.5; fs = clamp(fs, -0.9 * N, 0.9 * N);
-        const mu = 0.015 + (i > 0 ? opt.brake * 0.55 : 0);
+        const mu = 0.015 + (i > 0 ? opt.brake * 2.1 : 0);   // r17: strong wheel brakes (Shift)
         let fr = -Math.sign(vr) * mu * N; if(Math.abs(vr) < 0.3) fr = -vr * m / n / Math.max(dt, 1e-3) * (opt.brake > 0 ? 0.5 : 0.02);
         f.addScaledVector(side, fs).addScaledVector(roll, fr);
       }
@@ -158,21 +161,33 @@ export class Aircraft {
       wt.set(clamp((pT - pitchNd) * HELI.attitudeK, -1.4, 1.4), -(input.turn || 0) * HELI.yawRate, clamp((rT - rollR) * HELI.attitudeK, -1.4, 1.4));
       const a = clamp((this.rpm - 0.3) / 0.5, 0, 1) * clamp(this.collective * this.rpm * HELI.thrustMax * 1.4, 0.2, 1);
       auth.set(a, a, a);
+      // r17 ground handling: on the skids with the rotor up, A/D pivots the
+      // nose (full yaw authority, no bank) and W/S creeps it forwards /
+      // backwards, so a helicopter summoned on a street is never stuck
+      if(this.contacts >= 2 && this.rpm > 0.5){
+        wt.y = -(input.turn || 0) * 0.55; wt.z = clamp(-rollR * 2, -0.5, 0.5); auth.y = 1;
+        wt.x = clamp(-pitchNd * 2, -0.4, 0.4);   // stay level on the skids, no nose-up drag
+        const Zh = new THREE.Vector3(Z.x, 0, Z.z).normalize();
+        F.addScaledVector(Zh, m * clamp(((input.fwd || 0) * 3.2 - vb.z) * 0.9, -1.6, 1.6) * (input.fwd ? 1 : 0));
+      }
     } else {
       const C = this.cfg;
-      this.throttle = this.engine ? clamp(this.throttle + (input.thr || 0) * 0.85 * dt, 0, 1) : 0;
+      this.throttle = this.engine ? clamp(this.throttle + (input.thr || 0) * ((input.thr || 0) < 0 ? 1.7 : 0.85) * dt, 0, 1) : 0;   // r17: Shift chops the throttle fast so the brakes bite
       if(input.gear && this.contacts === 0) this.gearDown = !this.gearDown;
       this.gear = clamp(this.gear + (this.gearDown ? 1 : -1) * dt / C.gearDown, 0, 1);
       F.addScaledVector(Z, this.throttle * C.thrust);
-      // the airliner on its wheels at idle: Shift backs it up slowly (a push-back from the gate)
-      // (only a fresh press while standing still, so Shift held through a landing roll still brakes)
+      // r17 reverse taxi for every fixed-wing kind (Peter, stuck on
+      // Zhongxiao East Rd in a summoned fighter: 「我要怎麽退後然後左右轉頭」):
+      // Shift brakes; once stopped with the throttle at idle, KEEP holding
+      // Shift and it backs up slowly (push-back / reverse thrust). Holding
+      // Shift through a landing roll brakes first, then reverses after a
+      // 0.6 s standstill, so there is no surprise lurch backwards.
       const back = (input.thr || 0) < 0, V0 = this.v.length();
       this.stillT = V0 < 0.5 && this.contacts > 0 ? (this.stillT || 0) + dt : 0;
       if(!back) this.pushing = false;
-      else if(!this.pushing && !this.backWas && this.stillT > 0.3) this.pushing = !!C.pushBack;
-      this.backWas = back;
-      if(this.pushing && (!this.contacts || this.throttle > 0.01)) this.pushing = false;
-      if(this.pushing) F.addScaledVector(Z, m * clamp((-C.pushBack - vb.z) * 0.8, -1.2, 1.2));
+      else if(!this.pushing && this.stillT > 0.35 && this.throttle < 0.01 && this.gear > 0.95) this.pushing = true;
+      if(this.pushing && (!this.contacts || this.throttle > 0.01 || this.gear < 0.95)) this.pushing = false;
+      if(this.pushing) F.addScaledVector(Z, m * clamp((-(C.pushBack || 4) - vb.z) * 1.4, -2.4, 2.4));
       const V = this.v.length(), qd = 0.5 * RHO * V * V;
       let alpha = 0, beta = 0;
       if(V > 1){
@@ -224,16 +239,27 @@ export class Aircraft {
           - bank * 0.25 * clamp(Math.abs(bank) / (C.maxBank || 1.2), 0, 1)
         : clamp(-bank * 1.5, -0.75, 0.75);
       // coordinated turn: yaw into the bank at g·tan(bank)/V, plus the
-      // weathervane term; without this the nose lagged and turns wallowed
-      const wy = clamp(beta * 3 - 1.35 * G * Math.tan(clamp(bank, -1.1, 1.1)) / Math.max(V, 35),
-        -C.yawRate, C.yawRate);
-      wt.set(wx, air ? wy : 0, air ? wz : 0);
-      auth.set(a, air ? a : 0, air ? a : 0);
+      // weathervane term; without this the nose lagged and turns wallowed.
+      // r17: Q/E and Left/Right are a rudder (input.yaw, + = nose right)
+      // that yaws the nose in the air on top of the coordinated turn.
+      const wy = clamp(beta * 3 - 1.35 * G * Math.tan(clamp(bank, -1.1, 1.1)) / Math.max(V, 35)
+        - (input.yaw || 0) * 0.4, -C.yawRate - 0.4, C.yawRate + 0.4);
+      // r17 ground steering: on the wheels A/D (and the rudder keys) turn
+      // the nose left/right instead of rolling -- strongest at a standstill
+      // (pivot in place, ~30 deg/s, so a plane summoned across a street can
+      // point itself down the road), gentler as taxi/take-off speed builds.
+      // The steered nose wheel below adds the rolling part.
+      const groundYaw = -(rIn + (input.yaw || 0)) * clamp(0.55 - V * 0.02, 0.05, 0.55);
+      wt.set(wx, air ? wy : groundYaw, air ? wz : 0);
+      auth.set(a, air ? a : 1, air ? a : 0);
     }
-    // nose-wheel steering on the ground (A/D): generous at taxi speed
-    const steer = this.kind !== 'heli' ? -(input.roll || 0) * 0.85 * clamp(1 - this.v.length() / 55, 0.15, 1) : 0;
-    const brake = this.kind !== 'heli' && !this.pushing ? (this.throttle < 0.02 || input.brake ? 1 : 0) : 0;
-    const hardest = this.contactForces(env, F, T, dt, { steer, brake });
+    // nose-wheel steering on the ground (A/D + rudder keys): generous at taxi speed
+    const steer = this.kind !== 'heli' ? -((input.roll || 0) + (input.yaw || 0)) * 0.85 * clamp(1 - this.v.length() / 55, 0.15, 1) : 0;
+    // Shift (thr < 0) is the brake while rolling forwards; at idle the
+    // parking brake holds it still until Space spools the throttle up
+    const brake = this.kind !== 'heli' && !this.pushing ? (this.throttle < 0.02 || input.brake || (input.thr || 0) < 0 ? 1 : 0) : 0;
+    const taxi = this.kind === 'heli' && this.contacts >= 2 && this.rpm > 0.5 && (input.fwd || input.turn);
+    const hardest = this.contactForces(env, F, T, dt, { steer, brake, taxi });
     if(hardest < -this.cfg.crashSpeed) this.wreck('落地太重');
     return this.integrate(dt, F, T, wt, auth, env);
   }

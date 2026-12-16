@@ -29,7 +29,7 @@
 </head>
 <body>
 <div id="app"></div>
-<div id="loading">載入北科大周邊…（第十六輪 r16）</div>
+<div id="loading">載入北科大周邊…（第十七輪 r17）</div>
 <script>
 // an error before the game starts (for example no WebGL) shows on the loading screen instead of leaving it waiting
 addEventListener('error',function(e){ var el=document.getElementById('loading'); if(!el||el.style.display==='none') return;
@@ -46,9 +46,9 @@ addEventListener('error',function(e){ var el=document.getElementById('loading');
   <div>C 切換・X 技能</div>
   <div id="clock">12:00</div>
 </div>
-<div class="hud" id="tutorial">出生在國立臺北科技大學校門口<br>WASD 移動・Shift 衝刺・Space 跳躍・E 上下車（路邊和路上的車都能上）<br>1/2/3 拳頭／手槍／衝鋒槍・左鍵攻擊・右鍵瞄準・R 換彈・F3 除錯・Esc 設定<br>捷運站跟著招牌走電扶梯進站、月台按 E 上車・松山機場航廈可走進去到停機坪<br>日常開車擦撞不給星，星星會自己消失（5 星除外）・公車站牌等車按 E 上公車・餐廳藥局銀行可進<br>作弊碼直接打字：FIGHTER 戰鬥機・NOSTAR 消星・FULLHEALTH 滿血護甲・MONEY 給錢・WEAPONS 彈藥・SPORTSCAR 跑車・GODMODE 無敵</div>
+<div class="hud" id="tutorial">出生在國立臺北科技大學校門口<br>WASD 移動・Shift 衝刺・Space 跳躍・E 上下車（路邊和路上的車都能上）<br>1/2/3 拳頭／手槍／衝鋒槍・左鍵攻擊・右鍵瞄準・R 換彈・F3 除錯・Esc 設定<br>捷運站跟著招牌走電扶梯進站、月台按 E 上車・松山機場航廈可走進去到停機坪<br>日常開車擦撞不給星，星星會自己消失（5 星除外）・公車站牌等車按 E 上公車・餐廳藥局銀行可進<br>作弊碼直接打字：FIGHTER 戰鬥機・NOSTAR 消星・FULLHEALTH 滿血護甲・MONEY 給錢・WEAPONS 彈藥・SPORTSCAR 跑車・GODMODE 無敵<br>開飛機：地面 A/D 左右轉向、空白鍵加速、Shift 煞車（停住按住＝倒退）；空中 W/S 機頭、A/D 滾轉、Q/E 轉頭</div>
 <div class="hud" id="debug"></div>
-<div class="hud" id="buildStamp">第十六輪 r16</div>
+<div class="hud" id="buildStamp">第十七輪 r17</div>
 <div class="hud" id="location">忠孝東路三段</div>
 <canvas class="hud" id="minimap" width="336" height="336"></canvas>
 <div class="hud" id="speed"></div>
@@ -64,7 +64,7 @@ addEventListener('error',function(e){ var el=document.getElementById('loading');
   <button id="repairCar">修車（依車況收費）</button>
   <button id="showTutorial">重看教學</button>
   <button id="closeSettings">關閉（Esc）</button>
-  <div style="font-size:13px;opacity:.85">操作：WASD、Shift 衝刺、Space 跳躍／手煞車、E 上下車、開車時 S 按住倒車、C 換鏡頭、B 回頭看、開車時 R 翻車復位、點一下畫面後滑鼠直接轉鏡頭（Esc 放開）、1/2/3 換武器、左鍵攻擊（衝鋒槍按住連射）、右鍵瞄準、步行時 R 換彈、T 推進時間、M 全地圖（點一下設導航點）、F3 除錯。畫質低/中/高會改變串流半徑、細節密度、陰影與車流數量。<br>作弊碼（遊戲中直接打字，不用開選單）：FIGHTER 召喚戰鬥機、HELICOPTER 直升機、NOSTAR 消除星星、FULLHEALTH 滿血＋護甲、HESOYAM 滿血護甲＋$250,000、MONEY +$10,000、WEAPONS 彈藥全滿、SPORTSCAR 跑車、VESPA 機車、TANK 坦克、GODMODE 無敵開關、NOPOLICE 警察不追開關、REPAIR 修車、DAYTIME/NIGHTTIME 切換時間、STARUP 通緝+1星。SA 經典碼 JUMPJET、AEZAKMI、LXGIWYL、AIWPRTON、BAGUVIX 也通。</div>
+  <div style="font-size:13px;opacity:.85">操作：WASD、Shift 衝刺、Space 跳躍／手煞車、E 上下車、開車時 S 按住倒車、C 換鏡頭、B 回頭看、開車時 R 翻車復位、點一下畫面後滑鼠直接轉鏡頭（Esc 放開）、1/2/3 換武器、左鍵攻擊（衝鋒槍按住連射）、右鍵瞄準、步行時 R 換彈、T 推進時間、M 全地圖（點一下設導航點）、F3 除錯。畫質低/中/高會改變串流半徑、細節密度、陰影與車流數量。<br>作弊碼（遊戲中直接打字，不用開選單）：FIGHTER 召喚戰鬥機、HELICOPTER 直升機、NOSTAR 消除星星、FULLHEALTH 滿血＋護甲、HESOYAM 滿血護甲＋$250,000、MONEY +$10,000、WEAPONS 彈藥全滿、SPORTSCAR 跑車、VESPA 機車、TANK 坦克、GODMODE 無敵開關、NOPOLICE 警察不追開關、REPAIR 修車、DAYTIME/NIGHTTIME 切換時間、STARUP 通緝+1星。SA 經典碼 JUMPJET、AEZAKMI、LXGIWYL、AIWPRTON、BAGUVIX 也通。開飛機：地面 A/D 左右轉向（靜止也能原地轉頭）、空白鍵油門加速、Shift 煞車、停住後按住 Shift 倒退、S 拉機頭起飛；空中 W/S 機頭下/上、A/D 滾轉、Q/E 或 ←/→ 方向舵轉頭、G 起落架、停穩後 E 下機。直升機地面 W/S 前進倒退、A/D 轉頭、空白鍵起飛。</div>
 </div>
 <script type="module" src="/src/main.js"></script>
 </body>

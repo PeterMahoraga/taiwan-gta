@@ -105,7 +105,7 @@ function THREEV(a){ const { Z } = a.axes(); return Z; }
   run(j, 90, a => {
     if (touch === null && a.contacts > 0) { touch = a.p.z; vsTouch = a.v.y; }
     const sink = a.agl > 12 ? -3.2 : -1.0;
-    return { pitch: a.contacts ? 0 : clamp((a.v.y - sink) * 0.25, -1, 1), thr: a.contacts ? -1 : (a.speed < 76 ? 1 : -1), roll: clamp(-a.axes().X.y * 3, -1, 1), brake: a.contacts > 0 };
+    return { pitch: a.contacts ? 0 : clamp((a.v.y - sink) * 0.25, -1, 1), thr: a.contacts ? (a.speed > 3 ? -1 : 0) : (a.speed < 76 ? 1 : -1), roll: clamp(-a.axes().X.y * 3, -1, 1), brake: a.contacts > 0 };
   });
   check(!j.crashed && touch !== null, `jet: lands on its wheels (touch-down at ${vsTouch.toFixed(2)} m/s vertical; ${j.crashReason})`);
   check(j.speed < 1 && touch !== null && j.p.z - touch < 2600, `jet: brakes to a stop on the runway (${(j.p.z - (touch ?? 0)).toFixed(0)} m after touch-down)`);
@@ -157,7 +157,7 @@ function THREEV(a){ const { Z } = a.axes(); return Z; }
   run(L, 120, a => {
     if (touch === null && a.contacts > 0) { touch = a.p.z; vsTouch = a.v.y; }
     const sink = a.agl > 15 ? -3.5 : -1.0;
-    return { pitch: a.contacts ? 0 : clamp((a.v.y - sink) * 0.25, -1, 1), thr: a.contacts ? -1 : (a.speed < 76 ? 1 : -1), roll: clamp(-a.axes().X.y * 3, -1, 1), brake: a.contacts > 0 };
+    return { pitch: a.contacts ? 0 : clamp((a.v.y - sink) * 0.25, -1, 1), thr: a.contacts ? (a.speed > 3 ? -1 : 0) : (a.speed < 76 ? 1 : -1), roll: clamp(-a.axes().X.y * 3, -1, 1), brake: a.contacts > 0 };
   });
   check(!L.crashed && touch !== null, `liner: lands on its wheels (touch-down at ${vsTouch.toFixed(2)} m/s vertical; ${L.crashReason})`);
   check(L.speed < 1 && touch !== null && L.p.z - touch < 2400, `liner: brakes to a stop (${(L.p.z - (touch ?? 0)).toFixed(0)} m after touch-down)`);
@@ -206,11 +206,74 @@ for (const [kind, y0, vRot, label] of [['jet', 1.95, JET.vRotate, 'jet'], ['line
     if (touchVs === null && x.contacts > 0) touchVs = x.v.y;
     const sink = x.agl > 14 ? -4.2 : -2.2;    // firmer than a careful flare
     return { pitch: x.contacts ? 0 : clamp((x.v.y - sink) * 0.22, -1, 1),
-      thr: x.contacts ? -1 : (x.speed < (kind === 'jet' ? 66 : 64) ? 1 : -1),
+      thr: x.contacts ? (x.speed > 3 ? -1 : 0) : (x.speed < (kind === 'jet' ? 66 : 64) ? 1 : -1),
       roll: clamp(-x.axes().X.y * 3, -1, 1), brake: x.contacts > 0 };
   });
   check(!b.crashed && touchVs !== null && b.speed < 1.5,
     `${label} novice landing: firm touchdown ${touchVs?.toFixed(1)} m/s, stops, no wreck`);
+}
+
+// ---- r17 ground handling (Peter on Zhongxiao East Rd, fighter at 0 km/h:
+// 「我要怎麽退後然後左右轉頭」) ---------------------------------------------
+const dhDeg = (a, b) => { let d = deg(a - b); return ((d + 540) % 360) - 180; };
+for (const [kind, y0] of [['jet', 1.95], ['liner', 3.05]]) {
+  // standstill pivot: A turns the nose left, D right, without moving off
+  const a = new Aircraft(kind, kind === 'jet' ? 2000 : -2000, y0, 0, 0); a.engine = true;
+  run(a, 2, {});
+  const h0 = a.heading, p0 = a.p.clone();
+  run(a, 3, { roll: -1 });                       // hold A at a standstill
+  const dhA = dhDeg(a.heading, h0);
+  check(!a.crashed && dhA > 35 && a.p.distanceTo(p0) < 6,
+    `${kind} ground: hold A at standstill pivots nose left ${dhA.toFixed(0)}° in 3 s, moved ${a.p.distanceTo(p0).toFixed(1)} m`);
+  const h1 = a.heading;
+  run(a, 3, { roll: 1 });                        // hold D
+  const dhD = dhDeg(a.heading, h1);
+  check(dhD < -35, `${kind} ground: hold D pivots nose right ${dhD.toFixed(0)}° in 3 s`);
+  // reverse: hold Shift (thr -1) from a standstill backs up, capped slow
+  const z0 = a.p.z, x0 = a.p.x, hd = a.heading;
+  let backV = 0;
+  run(a, 6, x => { backV = Math.max(backV, -x.v.dot(THREEV(x))); return { thr: -1 }; });
+  const movedBack = -((a.p.x - x0) * Math.sin(hd) + (a.p.z - z0) * Math.cos(hd));
+  check(!a.crashed && a.pushing && movedBack > 8 && backV < 6,
+    `${kind} ground: hold Shift at idle reverses ${movedBack.toFixed(0)} m in 6 s, max ${(backV * 3.6).toFixed(0)} km/h backwards`);
+  run(a, 4, { thr: 1 });                         // Space spools up, drives forwards again
+  check(a.v.dot(THREEV(a)) > 3, `${kind} ground: Space after reversing drives forwards (${(a.v.dot(THREEV(a)) * 3.6).toFixed(0)} km/h)`);
+  // brake: Shift while taxiing forwards stops it (and only then reverses)
+  run(a, 12, x => ({ thr: x.v.dot(THREEV(x)) > 0.5 ? -1 : 0 }));
+  check(Math.abs(a.v.dot(THREEV(a))) < 1.5, `${kind} ground: Shift brakes the taxi to a stop (${(a.v.dot(THREEV(a)) * 3.6).toFixed(1)} km/h)`);
+  // taxi steering while rolling: A/D bend the path
+  const b = new Aircraft(kind, kind === 'jet' ? 2400 : -2400, y0, -600, 0); b.engine = true;
+  run(b, 10, x => ({ thr: x.speed < 12 ? 1 : -1, roll: x.speed > 6 ? -1 : 0 }));
+  check(!b.crashed && dhDeg(b.heading, 0) > 25 && b.speed > 5,
+    `${kind} taxi: rolling with A held turns the nose ${dhDeg(b.heading, 0).toFixed(0)}° at ${(b.speed * 3.6).toFixed(0)} km/h`);
+}
+// rudder in the air: Q/E yaw the nose without banking much
+{
+  const j = new Aircraft('jet', 0, 600, 0, 0); j.engine = true; j.throttle = 0.5;
+  j.gear = 0; j.gearDown = false; j.v.set(0, 0, 100);
+  run(j, 3, {});
+  const h0 = j.heading;
+  run(j, 4, { yaw: 1 });                          // hold E (rudder right)
+  const dh = dhDeg(j.heading, h0), bank = Math.abs(deg(Math.asin(clamp(j.axes().X.y, -1, 1))));
+  check(!j.crashed && dh < -12 && bank < 25,
+    `jet air: E rudder yaws nose right ${dh.toFixed(0)}° in 4 s, bank only ${bank.toFixed(0)}°`);
+}
+// helicopter on its skids: A/D pivot, S creeps backwards, W forwards
+{
+  const h = new Aircraft('heli', 3000, 1.4, 0, 0); h.engine = true;
+  run(h, 8, {});                                  // rotor up, still on the ground
+  const h0 = h.heading;
+  run(h, 3, { turn: -1 });
+  check(!h.crashed && dhDeg(h.heading, h0) > 30 && h.contacts >= 3,
+    `heli ground: hold A pivots nose left ${dhDeg(h.heading, h0).toFixed(0)}° on the skids`);
+  const p0 = h.p.clone(), hd = h.heading;
+  run(h, 5, { fwd: -1 });
+  const back = -((h.p.x - p0.x) * Math.sin(hd) + (h.p.z - p0.z) * Math.cos(hd));
+  check(!h.crashed && back > 4 && h.contacts >= 3,
+    `heli ground: hold S creeps backwards ${back.toFixed(0)} m on the skids`);
+  run(h, 6, { fwd: 1 });
+  check(!h.crashed && h.v.dot(THREEV(h)) > 1.5,
+    `heli ground: hold W creeps forwards (${(h.v.dot(THREEV(h)) * 3.6).toFixed(0)} km/h)`);
 }
 console.log(fail ? `${fail} FAILED` : 'ALL PASS');
 process.exit(fail ? 1 : 0);

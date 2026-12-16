@@ -316,11 +316,16 @@ export class Aviation {
     if(a.crashed) return '墜毀！' + small(a.crashReason || '');
     if(c.kind === 'heli')
       return kmh + ' km/h' + small('高度 ' + alt + ' m・爬升 ' + a.v.y.toFixed(1) + ' m/s・旋翼 ' + Math.round(a.rpm * 100) + '%')
-        + small('W/S 前進後退　A/D 轉向　空白鍵 上升　Shift 下降' + (a.parked ? '　E 下機' : ''));
-    return kmh + ' km/h' + small('高度 ' + alt + ' m・油門 ' + Math.round(a.throttle * 100) + '%・起落架 ' + (a.gear > 0.99 ? '放下' : a.gear < 0.01 ? '收起' : '收放中'))
+        + small((a.contacts >= 3 ? '地面：W/S 前進/倒退　A/D 左右轉頭　空白鍵 起飛' : 'W/S 前進後退　A/D 轉向　空白鍵 上升　Shift 下降') + (a.parked ? '　E 下機' : ''));
+    // r17: the hint line follows where the plane is -- ground taxi keys
+    // (steer / brake / reverse) on the wheels, flight keys in the air
+    const ground = a.contacts > 0;
+    return kmh + ' km/h' + small('高度 ' + alt + ' m・油門 ' + Math.round(a.throttle * 100) + '%・起落架 ' + (a.gear > 0.99 ? '放下' : a.gear < 0.01 ? '收起' : '收放中') + (a.pushing ? '・倒退中' : ''))
       + (a.stalled ? '<br><span style="font-size:18px;color:#ff5a4a">失速！機頭往下（W）加速</span>' : '')
       + (a.scraping ? '<br><span style="font-size:18px;color:#ffb03a">機腹擦地！放下起落架（G）</span>' : '')
-      + small('W/S 機頭下/上　A/D 滾轉（放開自動回正）　空白鍵/Shift 油門' + (c.kind === 'liner' ? '（油門 0 再按 Shift 後退）' : '') + '　G 起落架' + (a.parked ? '　E 下機' : ''));
+      + small(ground
+        ? '地面：空白鍵 加速前進　Shift 煞車（停住後按住不放＝倒退）　A/D 左右轉向　S 拉機頭起飛' + (a.parked ? '　E 下機' : '')
+        : '空中：W/S 機頭下/上　A/D 滾轉（放開自動回正）　Q/E 方向舵轉頭　空白鍵/Shift 油門　G 起落架');
   }
   // what the maps draw: the airliners and the waiting aircraft
   live(){

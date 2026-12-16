@@ -890,7 +890,9 @@ function takeVehicle(c){
 function toggleVehicle(){
   if(!hero||climbing) return;
   if(state.flying){
-    if(aviation.canExit()) exitAircraft(); else state.airToast=2;
+    // E is also the right rudder (r17): only nag about exiting near the ground
+    if(aviation.canExit()) exitAircraft();
+    else if(aviation.flying.a.agl<6) state.airToast=2;
     return;
   }
   if(state.onBus){ busAction(); return; }
@@ -995,6 +997,40 @@ function cheatSpot(dist){
     }
   return null;
 }
+// r17: an aircraft summoned on a city street sits ON the road, nose along
+// the road (Peter's r16 fighter ended up across Zhongxiao East Rd among
+// the street trees, facing the buildings). Candidates run along the
+// nearest carriageway centreline; the whole airframe footprint (nose,
+// tail, wingtips) must be clear of roofs/walls, and the nose points the
+// way with more clear road ahead. Falls back to cheatSpot off-network.
+function cheatSpotAircraft(kind){
+  const net=getNetwork(); if(!net) return null;
+  const p=hero.group.position;
+  // prefer a main road (Zhongxiao East Rd, not the campus service lane)
+  let n=net.nearest(p.x,p.z,r=>r.main&&!r.bridge&&r.w>=12,220);
+  if(!n.road||n.dist>90) n=net.nearest(p.x,p.z,r=>r.drivable&&!r.bridge,160);
+  if(!n.road||n.dist>60||n.road.w<7) return null;
+  const halfW=kind==='jet'?4.8:3.2, halfL=kind==='jet'?7.6:6.8;
+  const clear=(x,z,yaw)=>{
+    const gy=camGround(x,z), sx=Math.sin(yaw), cz=Math.cos(yaw);
+    for(const [lx,lz] of [[0,0],[0,halfL],[0,-halfL],[halfW,-1.4],[-halfW,-1.4],[0,halfL+16]]){
+      const px=x+sx*lz+cz*lx, pz=z+cz*lz-sx*lx;
+      if(islandData&&!inTaipeiRect(px,pz)&&islandWaterLevel(px,pz)!==null) return false;
+      const hit=world.castRay(new RAPIER.Ray({x:px,y:gy+45,z:pz},{x:0,y:-1,z:0}),50,true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,undefined,playerCollider);
+      if(hit&&gy+45-hit.timeOfImpact>gy+2.2) return false;
+    }
+    return true;
+  };
+  for(const along of [16,-16,30,-30,46,-46,64,-64])
+    for(const sgn of [1,-1]){
+      const x=n.px+n.dirX*along, z=n.pz+n.dirZ*along;
+      const yaw=Math.atan2(n.dirX*sgn,n.dirZ*sgn);
+      if(Math.hypot(x-p.x,z-p.z)<9) continue;   // not on top of the player
+      if(clear(x,z,yaw)) return {x,z,y:camGround(x,z),yaw};
+    }
+  return null;
+}
 function cheatLookAt(spot){   // turn the on-foot camera to the summoned vehicle
   if(state.inVehicle||state.flying) return;
   const h=hero.group.position;
@@ -1002,7 +1038,7 @@ function cheatLookAt(spot){   // turn the on-foot camera to the summoned vehicle
 }
 function summonAircraft(kind,label){
   if(!aviation){ cheatToast(label+'（飛機系統未載入）'); return; }
-  const spot=cheatSpot(kind==='jet'?12:10);
+  const spot=cheatSpotAircraft(kind)||cheatSpot(kind==='jet'?12:10);
   if(!spot){ cheatToast(label+'失敗：前方沒有空地，換個開闊處再試'); return; }
   const c=aviation.add(kind,spot.x,spot.z,spot.yaw,spot.y);
   c.cheat=true; cheatCraft.push(c);
@@ -1857,8 +1893,13 @@ function frame(now,dt,draw){
   }
   if(aviation){
     const k=c=>keys.has(c)?1:0, kind=state.flying?aviation.flying.kind:null;
-    const input=kind==='heli'?{fwd:k('KeyW')-k('KeyS'),turn:k('KeyD')-k('KeyA'),up:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight'))}
-      :kind==='jet'||kind==='liner'?{pitch:k('KeyW')-k('KeyS'),roll:k('KeyD')-k('KeyA'),thr:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight')),gear:!!state.gearPress}:{};
+    // r17 aircraft keys: A/D steer on the ground / roll in the air,
+    // Q/E and Left/Right are the rudder (nose left/right), Space/Shift
+    // throttle up / brake-then-reverse on the ground, W/S (or Up/Down)
+    // pitch. E still exits, but only once parked (toggleVehicle).
+    const rudder=(k('KeyE')+k('ArrowRight'))-(k('KeyQ')+k('ArrowLeft'));
+    const input=kind==='heli'?{fwd:(k('KeyW')+k('ArrowUp'))-(k('KeyS')+k('ArrowDown')),turn:(k('KeyD')-k('KeyA'))+rudder,up:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight'))}
+      :kind==='jet'||kind==='liner'?{pitch:(k('KeyW')+k('ArrowUp'))-(k('KeyS')+k('ArrowDown')),roll:k('KeyD')-k('KeyA'),yaw:Math.max(-1,Math.min(1,rudder)),thr:k('Space')-Math.max(k('ShiftLeft'),k('ShiftRight')),gear:!!state.gearPress}:{};
     state.gearPress=false;
     for(const ev of aviation.update(dt,input,focus))
       if(ev.craft===aviation.flying){ state.crashT=0; state.crashToast=3; }
