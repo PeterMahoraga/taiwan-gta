@@ -54,7 +54,8 @@
     "test-airport": "node tools/test-airport.mjs",
     "test-poi": "node tools/test-poi.mjs",
     "test-life": "node tools/test-life.mjs",
-    "test-scooter": "node tools/test-scooter.mjs"
+    "test-scooter": "node tools/test-scooter.mjs",
+    "test-cheats": "node tools/test-cheats.mjs"
   },
   "type": "module",
   "version": "0.1.0",

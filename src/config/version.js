@@ -4,8 +4,8 @@
 // build shows "local". Round/date are bumped by hand each round.
 const sha = (import.meta.env && import.meta.env.VITE_BUILD_SHA) || 'local';
 export const BUILD = {
-  round: '第十五輪 r15',
-  date: '2026-12-15',
+  round: '第十六輪 r16',
+  date: '2026-12-16',
   sha: String(sha).slice(0, 7),
 };
 export const BUILD_LABEL = `${BUILD.round} · ${BUILD.sha} · ${BUILD.date}`;

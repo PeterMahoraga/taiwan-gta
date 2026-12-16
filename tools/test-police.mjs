@@ -1,7 +1,7 @@
 // node tools/test-police.mjs : police pursuit + SA wanted stars (src/police.js)
-// r15 (Peter: 撞到車就一顆星然後直接被抓、太不自由、學 SA 過幾分鐘星星消失、
-// 除非五顆星): minor crashes give no star, stars decay with time and faster
-// unseen, 5 stars never decay, and arrest needs being boxed in stopped.
+// r15: SA decay (過幾分鐘星星消失、除非五顆星), arrest needs boxed-in stopped.
+// r16 (Peter: 星星還是太容易得到了): everyday driving never stars you;
+// only serious witnessed crimes do, and stars fade faster.
 import { stepUnit, unitsForWanted, POLICE, Police, WantedSystem, WANTED,
   policeMayRam, bustedFine, wastedFine } from '../src/police.js';
 import { wantedStyle } from '../src/hud.js';
@@ -91,44 +91,70 @@ function policeSim(spawnPoint, { wanted = 2, seconds = 12, obstacle = null } = {
     wanted: 0, onFoot: true, inVehicle: false, flying: false });
   ok(pol.units.length === 0, 'wanted cleared: units despawn');
 }
-// ---- r15 wanted system -----------------------------------------------------
+// ---- r16 wanted system (Peter: 星星還是太容易得到了) ---------------------
 {
-  // a minor scrape is not a star (the old dv>~2 m/s impact gave 1 star)
+  // everyday driving is FREE: city-speed shunts into cars/walls/lamp posts
+  // never give a star or even attention, witnessed or not, however often
   const w = new WantedSystem();
-  w.report('collision', { dv: 2.5, witnessed: true });
-  w.report('collision', { dv: 4.0, witnessed: true });   // cooldown: same crash
-  ok(w.stars === 0 && w.attention < 0.2,
-    `minor crash dv=2.5: no star, attention ${w.attention.toFixed(2)}`);
-  for (let i = 0; i < 30 * 30; i++) w.update(1 / 30, { seen: false });
-  ok(w.stars === 0 && w.attention === 0, 'attention fades away');
-  // repeated medium hits do add up to a star
+  for (let k = 0; k < 20; k++){
+    w.report('collision', { dv: 2.5 + (k % 5), witnessed: true });  // dv 2.5-6.5
+    for (let i = 0; i < 5 * 30; i++) w.update(1 / 30, { seen: true });
+  }
+  ok(w.stars === 0 && w.attention === 0,
+    `20 witnessed city crashes (dv<=6.5): zero stars, zero attention`);
+  // deliberate high-speed ramming in view of police slowly builds: dv=17
+  // (61 km/h delta) four times inside ~17 s = 1 star, three is not enough
   const w2 = new WantedSystem();
-  for (let k = 0; k < 3; k++){ w2.report('collision', { dv: 6, witnessed: true });
-    if (k < 2) for (let i = 0; i < 3.2 * 30; i++) w2.update(1 / 30, { seen: true }); }
-  ok(w2.stars === 1, `three witnessed medium crashes (dv=6): 1 star (attention ${w2.attention.toFixed(2)})`);
-  // one very hard hit / a kill is a star at once; unwitnessed counts half
-  const w3 = new WantedSystem(); w3.report('collision', { dv: 15, witnessed: true });
-  const w4 = new WantedSystem(); w4.report('collision', { dv: 8, witnessed: false });
+  for (let k = 0; k < 3; k++){ w2.report('collision', { dv: 17, witnessed: true });
+    for (let i = 0; i < 4.2 * 30; i++) w2.update(1 / 30, { seen: true }); }
+  ok(w2.stars === 0, `three witnessed dv=17 rams: still no star (attention ${w2.attention.toFixed(2)})`);
+  w2.report('collision', { dv: 17, witnessed: true });
+  ok(w2.stars === 1, 'fourth witnessed dv=17 ram in quick succession: 1 star');
+  // unwitnessed violence barely counts; one huge witnessed hit is 0.7 heat
+  const w3 = new WantedSystem(); w3.report('collision', { dv: 22, witnessed: true });
+  const w4 = new WantedSystem(); w4.report('collision', { dv: 22, witnessed: false });
   const w5 = new WantedSystem(); w5.report('kill', {});
-  ok(w3.stars === 1 && w4.stars === 0 && w5.stars === 1,
-    `hard crash dv=15 -> 1 star; unwitnessed dv=8 -> no star; kill -> 1 star`);
+  ok(w3.stars === 0 && w4.attention < 0.2 && w5.stars === 1,
+    `one dv=22 witnessed: attention ${w3.attention.toFixed(2)} no star; unwitnessed ${w4.attention.toFixed(2)}; kill -> 1 star`);
+  // shooting: a burst is one offence; sustained witnessed fire stars you,
+  // firing where no police can see barely registers
   const w6 = new WantedSystem();
-  w6.report('shoot', { witnessed: true });
-  ok(w6.stars === 0, 'one witnessed shot: attention only, no instant star');
-  w6.report('shoot', { witnessed: true }); w6.report('shoot', { witnessed: true });
-  ok(w6.stars === 1, 'sustained witnessed shooting: 1 star');
+  for (let k = 0; k < 11; k++) w6.report('shoot', { witnessed: true });  // 1 s SMG burst, same instant
+  ok(w6.stars === 0 && w6.attention <= 0.31, `SMG burst: one offence, attention ${w6.attention.toFixed(2)}`);
+  for (let k = 0; k < 3; k++){ for (let i = 0; i < 30; i++) w6.update(1 / 30, { seen: true });
+    w6.report('shoot', { witnessed: true }); }
+  ok(w6.stars === 1, 'sustained witnessed shooting over ~3 s: 1 star');
+  const w7 = new WantedSystem();
+  for (let k = 0; k < 4; k++){ w7.report('shoot', { witnessed: false });
+    for (let i = 0; i < 30; i++) w7.update(1 / 30, { seen: false }); }
+  ok(w7.stars === 0 && w7.attention < 0.25, `unwitnessed shooting: attention ${w7.attention.toFixed(2)}, no star`);
+  // hurting people is what counts: punch x3 witnessed, carjack x2, base = 2
+  const wp = new WantedSystem();
+  for (let k = 0; k < 3; k++){ wp.report('punch', { witnessed: true });
+    for (let i = 0; i < 27; i++) wp.update(1 / 30, { seen: true }); }
+  ok(wp.stars === 1, 'three witnessed punches: 1 star');
+  const wc = new WantedSystem(); wc.report('carjack', { witnessed: true });
+  ok(wc.stars === 0, 'one witnessed carjack: attention only');
+  wc.report('carjack', { witnessed: true });
+  ok(wc.stars === 1, 'second witnessed carjack: 1 star');
+  const wb = new WantedSystem(); wb.report('base', {});
+  const wsp = new WantedSystem(); wsp.report('stealPolice', {});
+  ok(wb.stars === 2 && wsp.stars === 1, 'military base trespass: 2 stars; stealing police car: 1 star');
+  // attention fades fast (~18 s for a full point)
+  const wf = new WantedSystem(); wf.report('collision', { dv: 13, witnessed: true });
+  for (let i = 0; i < 8 * 30; i++) wf.update(1 / 30, { seen: false });
+  ok(wf.attention === 0, 'attention from a hard crash gone in 8 s');
 }
 {
   // stars decay with time even while seen; faster unseen; flashing tells
   const seen = new WantedSystem(); seen.setStars(1);
   let t = 0; while (seen.stars > 0 && t < 300){ seen.update(1 / 30, { seen: true }); t += 1 / 30; }
-  ok(t > 40 && t < 60, `1 star seen the whole time: gone in ${t.toFixed(0)} s (SA: 過幾分鐘消失)`);
+  ok(t > 35 && t < 45, `1 star seen the whole time: gone in ${t.toFixed(0)} s (r16: faster than r15's 50)`);
   const hid = new WantedSystem(); hid.setStars(2);
-  ok(hid.flashing === false || true, 'flashing flag exists');
   let th = 0, flashed = false;
   while (hid.stars > 0 && th < 300){ hid.update(1 / 30, { seen: false }); th += 1 / 30;
     if (hid.stars > 0 && hid.flashing) flashed = true; }
-  ok(th < t * 1.6 && flashed, `2 stars unseen: both gone in ${th.toFixed(0)} s, stars flashed while losing them`);
+  ok(th < 35 && flashed, `2 stars unseen: both gone in ${th.toFixed(0)} s, stars flashed while losing them`);
   const w = new WantedSystem(); w.setStars(2);
   w.update(0.1, { seen: true });
   const solid = !w.flashing;
@@ -141,12 +167,12 @@ function policeSim(spawnPoint, { wanted = 2, seconds = 12, obstacle = null } = {
   // 5 stars never decay on their own
   const five = new WantedSystem(); five.setStars(5);
   for (let i = 0; i < 600 * 30; i++) five.update(1 / 30, { seen: false });
-  ok(five.stars === 5 && !five.flashing, '5 stars: still 5 after 10 min unseen (spray/bribe only)');
+  ok(five.stars === 5 && !five.flashing, '5 stars: still 5 after 10 min unseen (spray/bribe/cheat only)');
   // a fresh crime stops the decay clock
   const w7 = new WantedSystem(); w7.setStars(1);
-  for (let i = 0; i < 15 * 30; i++) w7.update(1 / 30, { seen: false });
+  for (let i = 0; i < 8 * 30; i++) w7.update(1 / 30, { seen: false });
   w7.report('kill', {});
-  ok(w7.stars === 2 && w7.decayT > 60, 'new serious crime: star up, decay clock restarted');
+  ok(w7.stars === 2 && w7.decayT > 45, 'new serious crime: star up, decay clock restarted');
 }
 {
   // ram gating + light penalties

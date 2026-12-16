@@ -173,6 +173,19 @@ export function vehicleInventory(){
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 export function buildParkedCar({type='sedan',color=0x8a1f2d}={}){
   const root=new THREE.Group(); root.name='parked-'+type;
+  if(type==='tank'){ // r16 cheat tank: hull, tracks, turret, barrel (procedural)
+    const olive=paint(0x4a5638);
+    const bx=(w,h,d,mat,x,y,z,rx=0)=>{ const m=box(w,h,d,mat,x,y,z); m.rotation.x=rx; root.add(m); return m; };
+    bx(0.7,0.85,7.0,dark,-1.25,0.45,0); bx(0.7,0.85,7.0,dark,1.25,0.45,0);   // tracks
+    bx(2.5,0.75,6.6,olive,0,1.05,0);                                        // hull
+    bx(2.3,0.4,1.4,olive,0,0.85,3.5,-0.5);                                  // glacis
+    bx(1.9,0.65,2.6,olive,0,1.75,-0.4);                                     // turret
+    const barrel=new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.11,4.6,10),dark);
+    barrel.rotation.x=Math.PI/2-0.04; barrel.position.set(0,1.85,2.9);
+    barrel.castShadow=true; root.add(barrel);
+    bx(0.5,0.3,0.8,dark,0,2.2,-0.9);                                        // hatch/cupola
+    return {group:root,length:7.2,width:3.1,wheelRadius:0.45,wheels:[]};
+  }
   const L=type==='bus'?10.5:type==='van'?5.2:type==='sports'?4.5:4.7;
   const W=type==='bus'?2.5:1.86;
   const paintGeos=[],darkGeos=[];

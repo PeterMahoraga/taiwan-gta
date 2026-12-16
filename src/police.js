@@ -94,20 +94,33 @@ export function stepUnit(u, dt, target, opts = {}){
 }
 
 // ---- SA-style wanted stars -------------------------------------------------
-// attention: sub-star heat from minor offences; reaching 1.0 raises a star.
-// It fades in ~25 s, so one scrape (or one shot nobody saw) never stars you.
-// decay: seconds per star lost at 1..4 stars while police can see you;
-// unseen it runs hiddenMult times faster. 5 stars: no decay at all.
+// r16 (Peter: 「星星還是太容易得到了」): everyday driving is FREE. Scrapes,
+// kerbs, lamp posts, wrong-way, red lights and speeding never give a star
+// (there is no traffic-law offence at all). Attention is sub-star heat that
+// only serious, witnessed behaviour builds, and it fades in ~18 s, so it
+// takes sustained deliberate mayhem -- not a bad drive across town -- to
+// reach 1 star. Real stars come from attacking/killing people, shooting,
+// carjacking in view of police, stealing a police car, blowing cars up and
+// trespassing on the military base. decay: seconds per star lost at 1..4
+// stars while police can see you; unseen it runs hiddenMult times faster.
+// 5 stars: no decay at all (Peter's rule, kept).
 export const WANTED = {
-  decaySeen: [0, 50, 65, 85, 110, Infinity],
-  hiddenMult: 2.6,
-  attentionDecay: 1 / 45,   // attention points per second
-  collisionCooldown: 3,     // s: one crash is one offence, however many frames
+  decaySeen: [0, 40, 52, 70, 95, Infinity],
+  hiddenMult: 3.2,
+  attentionDecay: 1 / 22,   // attention points per second (fast fade)
+  collisionCooldown: 4,     // s: one crash is one offence, however many frames
+  shootCooldown: 0.9,       // s: a burst of fire is one offence, not 11/s
+  punchCooldown: 0.8,
+  // collision heat by impact delta-v (m/s): below 8 (a 29 km/h shunt into
+  // a car, wall or lamp post) is NEVER an offence, witnessed or not
+  collisionHeat: dv => dv < 8 ? 0 : dv < 11 ? 0.12 : dv < 15 ? 0.3
+    : dv < 20 ? 0.45 : 0.7,
 };
 export class WantedSystem {
   constructor(){
     this.stars = 0; this.attention = 0; this.t = 0;
     this.decayT = 0; this.seen = false; this.lastCollisionT = -99;
+    this.lastShootT = -99; this.lastPunchT = -99;
     this.lastCrime = '';
   }
   get interval(){ return WANTED.decaySeen[clamp(this.stars, 0, 5)]; }
@@ -136,26 +149,43 @@ export class WantedSystem {
   report(kind, opts = {}){
     let heat = 0;
     const wit = opts.witnessed !== false;
+    if (kind === 'shoot'){
+      if (this.t - this.lastShootT < WANTED.shootCooldown)
+        return { attention: 0, gained: 0, ignored: 'cooldown' };
+      this.lastShootT = this.t;
+    }
+    if (kind === 'punch'){
+      if (this.t - this.lastPunchT < WANTED.punchCooldown)
+        return { attention: 0, gained: 0, ignored: 'cooldown' };
+      this.lastPunchT = this.t;
+    }
     switch (kind){
       case 'collision': {
         if (this.t - this.lastCollisionT < WANTED.collisionCooldown)
           return { attention: 0, gained: 0, ignored: 'cooldown' };
         const dv = Math.abs(opts.dv || 0);
-        // a parking scrape is not a crime; a hard hit is. Unwitnessed
-        // mid-size hits count half (nobody called it in).
-        heat = dv < 4.5 ? (wit ? 0.08 : 0)
-          : dv < 7 ? 0.4 : dv < 10 ? 0.55 : dv < 14 ? 0.85 : 1.15;
-        if (!wit && dv < 14) heat *= 0.5;
+        // r16: only a genuinely violent crash, seen by police, counts at
+        // all -- and even then slowly (four witnessed 54-72 km/h shunts
+        // inside ~18 s for one star). Unwitnessed counts a fifth: nobody
+        // called it in. Hitting street furniture is the same table, so a
+        // lamp post at city speed is free.
+        heat = WANTED.collisionHeat(dv) * (wit ? 1 : 0.2);
         if (heat > 0) this.lastCollisionT = this.t;
         break;
       }
-      case 'shoot': heat = wit ? 0.45 : 0.15; break;
-      case 'punch': heat = wit ? 0.3 : 0.1; break;
+      // r16 heat table (1.0 attention = 1 star; attention fades 1/22 s):
+      // firing a gun nobody police-side saw is nearly free, sustained
+      // witnessed shooting stars you; hurting people is what counts.
+      case 'shoot': heat = wit ? 0.3 : 0.05; break;
+      case 'punch': heat = wit ? 0.4 : 0.12; break;
       case 'kill': heat = 1.15; break;
       case 'explodeCar': heat = 1.0; break;
-      case 'explosion': heat = wit ? 0.7 : 0.35; break;
-      case 'hitPed': heat = (opts.speed || 0) < 6 ? 0.5 : 1.1; break;
-      case 'minor': heat = 0.34; break;
+      case 'explosion': heat = wit ? 0.55 : 0.2; break;
+      case 'hitPed': heat = (opts.speed || 0) < 6 ? 0.45 : 1.1; break;
+      case 'carjack': heat = wit ? 0.55 : 0.15; break;   // taking an occupied car
+      case 'stealPolice': heat = 1.2; break;
+      case 'base': heat = 2.0; break;                    // military-base trespass
+      case 'minor': heat = 0.2; break;
       case 'major': heat = 1.0; break;
       default: heat = 0;
     }
@@ -170,7 +200,7 @@ export class WantedSystem {
     // a fresh offence restarts the current star's decay clock (SA: the
     // flashing stops); a mere scrape only pushes it back a little
     if (gained > 0 || heat >= 0.5) this.decayT = this.interval;
-    else this.decayT = Math.min(this.interval, this.decayT + 10);
+    else this.decayT = Math.min(this.interval, this.decayT + 6);
     return { attention: heat, gained };
   }
   // dt seconds; opts.seen = a police unit can see the player now.

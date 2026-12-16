@@ -45,6 +45,7 @@ import { PlayerWeapons } from './weapons.js';
 import { Combat } from './combat.js';
 import { AmbientPopulation } from './ambient.js';
 import { Police, WantedSystem, bustedFine, wastedFine } from './police.js';
+import { CheatMatcher, CHEAT_HELP } from './cheats.js';
 import { createScooter } from './vehicle/scooterPhysics.js';
 import { Economy, applyEconomyEvents } from './economy.js';
 import { StreetFurniture } from './streetFurniture.js';
@@ -172,6 +173,8 @@ const chase=new ChaseCamera(camera); chase.groundAt=(x,z)=>camGround(x,z);
 const CAR_IDLE={throttle:0,brake:0,steer:0,handbrake:true};
 let scooterBody, scooterController, scooterPhys, scooterVisual, occluders=[];
 const wantedSys=new WantedSystem(); // r15 SA wanted stars (src/police.js)
+const cheatMatcher=new CheatMatcher(); // r16 SA cheat codes (src/cheats.js)
+const cheatCraft=[]; // aircraft summoned by cheat, capped
 let npcs=[], debugGroup=null, lampHeads=null, trafficLights=null, lampGlow=null;
 let streamer=null, traffic=null, baseGroup=null;
 let ambientPop=null, police=null, economy=null, streetFurniture=null, poi=null, life=null;
@@ -409,6 +412,25 @@ function buildDebug(){
   scene.add(debugGroup);
 }
 const keys=new Set();
+// r16 cheat codes: typed during play, SA-style. Registered BEFORE the main
+// key handler so the action keys inside a code (E in HELICOPTER, M in
+// DAYTIME, R in FIGHTER) can be swallowed instead of entering a car /
+// opening the map / reloading; the final letter is always swallowed.
+// Typing MONEY opens the map on the M, then the rest of the code is still
+// read and the map closes again when the cheat fires.
+addEventListener('keydown',e=>{
+  if(e.repeat||e.ctrlKey||e.metaKey||e.altKey) return;
+  const settingsOpen=$('settings')&&$('settings').style.display==='block';
+  if(settingsOpen||!hero) return;
+  const now=performance.now()/1000;
+  if(bigMap&&bigMap.open&&!cheatMatcher.continuesCode(e.key,now)){ cheatMatcher.reset(); return; }
+  const swallows=cheatMatcher.continuesCode(e.key,now);
+  const hit=cheatMatcher.feed(e.key,now);
+  if(hit){ e.preventDefault(); e.stopImmediatePropagation();
+    if(bigMap&&bigMap.open) bigMap.toggle(0,0);
+    applyCheat(hit); }
+  else if(swallows){ e.preventDefault(); e.stopImmediatePropagation(); }
+});
 addEventListener('keydown',e=>{
   if(['Space','ArrowUp','ArrowDown'].includes(e.code)) e.preventDefault();
   // M: full map (game paused while it is open); Esc also closes it
@@ -702,7 +724,7 @@ function vehicleName(c){
   const moving=c.from==='traffic'||c.from==='ambient';
   if(c.kind==='scooter') return moving?'路上的機車':'路邊的機車';
   const t=c.ref.type;
-  return ({...TRAFFIC_NAMES,sports:'跑車'})[t]||(moving?'路上的車':'路邊的車');
+  return ({...TRAFFIC_NAMES,sports:'跑車',tank:'坦克'})[t]||(moving?'路上的車':'路邊的車');
 }
 // player car physics class: taking a bus swaps geometry+handling to the bus
 // (11.2 m, 9500 kg, src/vehicle/carPhysics.js setGeometry), any other car
@@ -835,12 +857,13 @@ function takeVehicle(c){
     }else if(c.from==='police'){
       const u=c.ref; group=u.v.group; pos=group.position.clone(); yaw=yawOf(group.quaternion);
       skin={wheels:u.v.wheels||[],length:u.v.length||4.6,width:u.v.width||1.9,type:'police'};
-      police.removeUnit(u); addWanted(1);
+      police.removeUnit(u); reportCrime('stealPolice');
       state.vehToast={t:3,text:'搶警車！按 V 開始警車任務'};
     }else{
       const car=c.ref, was=Math.max(0,car.speed||0);
       const old=c.from==='ambient'?ambientPop.take(car,hero.group.position):traffic.take(car,hero.group.position);
       spawnRiderOff(old.group.position,yawOf(old.group.quaternion),null);
+      reportCrime('carjack');   // r16: taking an occupied car, if police see it
       group=old.group; pos=group.position.clone(); yaw=yawOf(group.quaternion); speed=was;
       skin=Traffic.skinOf(old,car.type);
       group.rotation.z=0;
@@ -921,6 +944,7 @@ function updateHUD(){
 // time (faster unseen, HUD flashing), 5 stars never decay on their own.
 let crimeToastT=0;
 function reportCrime(kind,opts={}){
+  if(state.noPolice) return {attention:0,gained:0};   // NOPOLICE cheat
   if(opts.witnessed===undefined)
     opts.witnessed=!!(police&&police.stats.nearest<110);
   const r=wantedSys.report(kind,opts);
@@ -928,20 +952,122 @@ function reportCrime(kind,opts={}){
   const now=performance.now()/1000;
   if(r.gained>0)
     state.vehToast={t:3.5,text:'通緝 '+state.wanted+' 星！躲開警察視線，星星會慢慢消失'+(state.wanted>=5?'（5 星不會自己消，去噴漆廠）':'')};
-  else if(state.wanted===0&&wantedSys.attention>=0.65&&now>crimeToastT){
+  else if(state.wanted===0&&wantedSys.attention>=0.75&&now>crimeToastT){
     crimeToastT=now+9;
     state.vehToast={t:2.5,text:'警察注意你了，低調一點就沒事'};
   }
   updateHUD(); return r;
 }
-function addWanted(n){
-  // combat calls onWanted(0)=minor offence, onWanted(1)=serious; tools
-  // and shots call addWanted(2) to set up a pursuit directly
+function addWanted(n,opts){
+  // combat reports offence kinds ('shoot'/'punch'/'kill'/...); legacy
+  // onWanted(0)=minor, onWanted(1)=serious; tools call addWanted(2) to
+  // set up a pursuit directly
+  if(typeof n==='string') return reportCrime(n,opts||{});
   if(n===0) return reportCrime('minor');
   if(n===1) return reportCrime('major');
   wantedSys.addStars(n); state.wanted=wantedSys.stars; updateHUD();
 }
+// ---- r16 cheat effects (codes in src/cheats.js) ----------------------------
+function cheatToast(text){ state.vehToast={t:3.5,text:'作弊碼啟用：'+text}; }
+// a clear spot in front of the player (camera heading on foot, vehicle
+// heading when driving): not inside a building (down-ray hits a roof),
+// not on water, not on a steep slope. Vehicles land nose-away, drivable.
+function cheatSpot(dist){
+  const p=state.flying&&aviation&&aviation.flying?aviation.flying.a.p
+    :state.inVehicle?(state.vehicleKind==='scooter'?scooterVisual:carVisual).group.position
+    :hero.group.position;
+  const yaw=state.flying&&aviation&&aviation.flying
+    ?aviation.flying.a.heading
+    :state.inVehicle?yawOf((state.vehicleKind==='scooter'?scooterVisual:carVisual).group.quaternion)
+    :Math.atan2(-Math.sin(state.camYaw),-Math.cos(state.camYaw));
+  for(const d of [dist,Math.max(7,dist-5),dist+7,dist+15])
+    for(const off of [0.85,-0.85,0.4,-0.4,0,Math.PI]){   // side-ahead first: dead-ahead hides behind street trees at spawn
+      const a=yaw+off, x=p.x+Math.sin(a)*d, z=p.z+Math.cos(a)*d, gy=camGround(x,z);
+      if(islandData&&!inTaipeiRect(x,z)&&islandWaterLevel(x,z)!==null) continue;
+      let slope=0;
+      for(const [dx,dz] of [[4,0],[-4,0],[0,4],[0,-4]])
+        slope=Math.max(slope,Math.abs(camGround(x+dx,z+dz)-gy));
+      if(slope>2.2) continue;
+      const hit=world.castRay(new RAPIER.Ray({x,y:gy+45,z},{x:0,y:-1,z:0}),50,true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,undefined,playerCollider);
+      if(hit&&gy+45-hit.timeOfImpact>gy+2.2) continue;   // roof/wall top: inside a building
+      return {x,z,y:gy,yaw};
+    }
+  return null;
+}
+function cheatLookAt(spot){   // turn the on-foot camera to the summoned vehicle
+  if(state.inVehicle||state.flying) return;
+  const h=hero.group.position;
+  state.camYaw=Math.atan2(-(spot.x-h.x),-(spot.z-h.z));
+}
+function summonAircraft(kind,label){
+  if(!aviation){ cheatToast(label+'（飛機系統未載入）'); return; }
+  const spot=cheatSpot(kind==='jet'?12:10);
+  if(!spot){ cheatToast(label+'失敗：前方沒有空地，換個開闊處再試'); return; }
+  const c=aviation.add(kind,spot.x,spot.z,spot.yaw,spot.y);
+  c.cheat=true; cheatCraft.push(c);
+  while(cheatCraft.length>4){ const old=cheatCraft.shift();
+    if(old!==aviation.flying){ old.hidden=true; old.obj.visible=false;
+      old.body.setEnabled(false);
+      const i=aviation.craft.indexOf(old); if(i>=0) aviation.craft.splice(i,1);
+      scene.remove(old.obj); } }
+  cheatLookAt(spot);
+  cheatToast(label+'已召喚到前方，按 E 駕駛');
+}
+function summonGround(type,label,color){
+  const spot=cheatSpot(type==='tank'?10:type==='sports'?8:6);
+  if(!spot){ cheatToast(label+'失敗：前方沒有空地，換個開闊處再試'); return; }
+  const v=mergeVehicleVisual(type==='scooter'?buildScooter({color,sport:true})
+    :buildParkedCar({type,color}));
+  v.group.position.set(spot.x,spot.y+0.02,spot.z); v.group.rotation.y=spot.yaw;
+  scene.add(v.group);
+  const e=addParked(v,type==='scooter'?'scooter':'car',type);
+  trackLeft(e);
+  cheatLookAt(spot);
+  cheatToast(label+'已召喚到前方，按 E 上車');
+}
+function applyCheat(cheat){
+  switch(cheat.id){
+    case 'fighter': summonAircraft('jet','戰鬥機'); break;
+    case 'heli': summonAircraft('heli','直升機'); break;
+    case 'nostar':
+      wantedSys.clear(); state.wanted=0; state.wantedFlashing=false;
+      if(police) police.clear();
+      cheatToast('通緝星星已消除'); break;
+    case 'fullhealth': case 'hesoyam':
+      state.health=100; state.armor=100;
+      if(cheat.id==='hesoyam') state.money+=250000;
+      cheatToast(cheat.label); break;
+    case 'money': state.money+=10000; cheatToast('金錢 +$10,000（現有 $'+state.money+'）'); break;
+    case 'weapons':
+      if(weapons) WEAPONS.forEach((w,i)=>{ if(w.mag){ weapons.ammo[i]=w.mag; weapons.reserve[i]=999; } });
+      cheatToast('武器彈藥全滿（1/2/3 切換）'); break;
+    case 'sportscar': summonGround('sports','跑車',0xd4243a); break;
+    case 'motorbike': summonGround('scooter','機車',0x2456c8); break;
+    case 'tank': summonGround('tank','坦克',0x4a5638); break;
+    case 'godmode':
+      state.godMode=!state.godMode;
+      cheatToast('無敵模式 '+(state.godMode?'開':'關')); break;
+    case 'nopolice':
+      state.noPolice=!state.noPolice;
+      if(state.noPolice){ wantedSys.clear(); state.wanted=0; if(police) police.clear(); }
+      cheatToast('警察不追 '+(state.noPolice?'開':'關')); break;
+    case 'repair':
+      if(carDamage) carDamage.repair();
+      if(combat){ combat.repairPlayer('car'); combat.repairPlayer('scooter'); }
+      state.carFlooded=false; cheatToast('車輛已修好'); break;
+    case 'day': state.hour=12; cheatToast('切換白天'); break;
+    case 'night': state.hour=22.5; cheatToast('切換夜晚'); break;
+    case 'starup':
+      state.noPolice=false;
+      wantedSys.addStars(1); state.wanted=wantedSys.stars;
+      cheatToast('通緝 +1 星（現 '+state.wanted+' 星）'); break;
+    default: cheatToast(cheat.label);
+  }
+  updateHUD();
+}
 function damagePlayer(amount,cause){
+  if(state.godMode) return;   // GODMODE cheat
   if(state.flying||state.onTrain||state.onMrt||amount<=0) return;
   if(state.armor>0){ const absorbed=Math.min(state.armor,amount*0.6);
     state.armor-=absorbed; amount-=absorbed; }
@@ -1337,7 +1463,7 @@ async function init(){
     breakables:(x,z,r)=>streamer?streamer.breakables(x,z,r):[],
     player:{car:{body:carBody,get visual(){ return carVisual; },get damage(){ return carDamage; }},scooter:{body:scooterBody,get visual(){ return scooterVisual; }}},
     heroPos:()=>state.inVehicle?(state.vehicleKind==='scooter'?scooterVisual:carVisual).group.position:hero.group.position,
-    onWanted:n=>addWanted(n),
+    onWanted:(n,opts)=>addWanted(n,opts),
     onPlayerBlast:(pos,k)=>{ if(state.flying) return;
       if(state.inVehicle){ damagePlayer(18*k,'blast'); return; }
       hero.setState('hit'); damagePlayer(38*k,'blast'); if(grounded){ vy=3+4*k; grounded=false; } },
@@ -1436,7 +1562,7 @@ async function init(){
   if(shotName){ await renderShot(shotName); return; }
   window.__game={state,hero,playerBody,world,RAPIER,metro,trains,bigMap,aviation,get jetWeapons(){ return jetWeapons; },groundHandles,playerCollider,charController,carBody,carPhys,chase,carDamage,scooterBody,scooterController,renderer,scene,camera,
     streamer,traffic,WORLD_SCALE,ready:true,get island(){ return island; },islandData,terrain,teleportTo,heightAt,landAt,npcs,parked,get combat(){ return combat; },get mrt(){ return mrt; },weapons,fx,vehicleCandidate,get carVisual(){ return carVisual; },get scooterVisual(){ return scooterVisual; },
-    buildLabel:BUILD_LABEL,get ambient(){ return ambientPop; },get police(){ return police; },get economy(){ return economy; },get streetFurniture(){ return streetFurniture; },get poi(){ return poi; },get life(){ return life; },get vehicleType(){ return vehicleType; },addWanted,reportCrime,wantedSys,get scooterPhys(){ return scooterPhys; },damagePlayer,busted,takeVehicle,setCarClass,get carClass(){ return carClass; },
+    buildLabel:BUILD_LABEL,get ambient(){ return ambientPop; },get police(){ return police; },get economy(){ return economy; },get streetFurniture(){ return streetFurniture; },get poi(){ return poi; },get life(){ return life; },get vehicleType(){ return vehicleType; },addWanted,reportCrime,wantedSys,applyCheat,cheatMatcher,CHEAT_HELP,get scooterPhys(){ return scooterPhys; },damagePlayer,busted,takeVehicle,setCarClass,get carClass(){ return carClass; },
     stats:()=>streamer?streamer.stats:null};
   window.__ready=true;
   requestAnimationFrame(loop);
@@ -1901,6 +2027,13 @@ function frame(now,dt,draw){
         state.vehToast={t:1.6,text:'警車衝撞攔截！'};
       }
     }
+    // r16: trespassing on the Ching Chuan Kang military base is a serious
+    // crime (2 stars on entry, SA Area-69 style); everyday driving is not
+    { const A=CCK.area, inBase=focus.x>A.x0&&focus.x<A.x1&&focus.z>A.z0&&focus.z<A.z1
+        &&!(state.flying&&focus.y>camGround(focus.x,focus.z)+120);
+      if(inBase&&!state.inBase){ reportCrime('base');
+        state.vehToast={t:4,text:'闖入清泉崗軍事基地！軍方通緝中'}; }
+      state.inBase=inBase; }
     // r15 SA star decay: 1-4 stars always fade with time, faster when no
     // police can see you (stars flash then); 5 stars never fade alone.
     // External changes (spray shop / bribe / tools setting state.wanted)

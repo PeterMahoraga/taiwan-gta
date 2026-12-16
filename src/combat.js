@@ -30,7 +30,7 @@ export class Combat{
     // anyone near the shooter runs, and the police take note
     const hp = g.heroPos(); let scared = false;
     for (const n of g.npcs()) if (!n.dead && n.c.group.position.distanceToSquared(hp) < 35 * 35) { this.scare(n, hp); scared = true; }
-    if (scared) g.onWanted(0);
+    g.onWanted('shoot', scared ? { witnessed: true } : {});   // r16: main decides if police saw it
     if (hit) this.apply(hit, dir, w);
     return hit;
   }
@@ -46,6 +46,7 @@ export class Combat{
     if (best) {
       const pt = best.c.group.position.clone().add(new THREE.Vector3(0, 1.45, 0));
       g.fx.impact(pt, fwd.clone().negate(), 'blood'); sfx.punch();
+      g.onWanted('punch');
       this.damageNPC(best, w.dmg, fwd); return true;
     }
     const hit = this.trace(from, fwd, w.range, 0);
@@ -141,7 +142,7 @@ export class Combat{
       n.dead = true; n.deadT = 0;
       // turn to face where the hit came from, then fall backwards
       n.c.group.rotation.y = Math.atan2(-dir.x, -dir.z);
-      this.g.onWanted(1);
+      this.g.onWanted('kill');
       for (const m of this.g.npcs()) if (m !== n && !m.dead && m.c.group.position.distanceTo(n.c.group.position) < 40) this.scare(m, n.c.group.position);
     }
   }
@@ -157,7 +158,7 @@ export class Combat{
     car.dead = true; car.deadT = 0; car.speed = 0; car.pop = { y: 0, vy: 5.5, rx: (Math.random() - 0.5) * 0.5 };
     this.burn(car.v.group);
     this.explode(car.v.group.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 1);
-    this.g.onWanted(1);
+    this.g.onWanted('explodeCar');
   }
   damageParked(e, dmg){
     if (e.burnt) return;
@@ -197,7 +198,7 @@ export class Combat{
     g.fx.explosion(pos, scale);
     const hp = g.heroPos(), dh = hp.distanceTo(pos);
     sfx.explosion(Math.max(0.25, 1 - dh / 120));
-    g.onWanted(0);
+    g.onWanted('explosion');
     const push = (b, k = 1) => {
       if (!b || b === skipBody || !b.isEnabled() || !b.isDynamic()) return;
       const t = b.translation(), d = Math.hypot(t.x - pos.x, t.y - pos.y, t.z - pos.z);
